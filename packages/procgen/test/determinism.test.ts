@@ -7,14 +7,16 @@ import { allExamples } from "./helpers.js";
 /**
  * Golden GLB hashes. If a deliberate design change alters bytes, re-pin these (and say so in the
  * change description): they guard against accidental non-determinism and silent drift.
+ * Re-pinned for generator 0.2.0 (distinct LOD levels): LOD0 geometry is unchanged; the bytes differ only
+ * in sset.generator and the embedded stats.lodTriangles.
  */
 const GOLDEN: Record<string, string> = {
-  "castle/classic": "sha256:96e55d86d08fc4eb286c0e1f0240efd5a29d76d2fc055b27336098c02237383e",
-  "creature/dragon": "sha256:e34eae9dd93777905adc0b27afda4d0f10817d50f61beff38f10f5d687946f42",
-  "vehicle/kart": "sha256:355ee9e637fba06ddf44ad6ea04cea6d2324aaa82689352d63710f4a24814227",
-  "race-track/circuit": "sha256:3283ddeefb32cdc021ebc859a5b6bae9f6c17d4aed90416ea702f43ff3ec8950",
-  "scatter/forest": "sha256:1b8d1839e6a08673337d827847c40ebb81013478b223741b5faab95556ab69b6",
-  "avatar/bean": "sha256:c02cbe6edc671cf613d1079fe4e4754ba37e5d6efd54f925c9466fb31a0611d3",
+  "castle/classic": "sha256:5a2b806e086e94e0db4bcea910d1ce0aa0b6413db809e3b4e4dd8290f4aa153f",
+  "creature/dragon": "sha256:df8e53f55f88f4a335d3c1c33dbe7f994314fb448f3e45d07ba11aad41ca4436",
+  "vehicle/kart": "sha256:eef770cc1d81154e823ed149db4ea055830c16aeb9ff253f9de39ba731971863",
+  "race-track/circuit": "sha256:9113a90535109f0992ee25fa0baa987ccb4fa16774199ab47615ec08413f49e3",
+  "scatter/forest": "sha256:05e16183d82e24f39dfc1c777311d5b9cae4182393c424787a557b7b4e23dbfa",
+  "avatar/bean": "sha256:96af9a8c2a4b5c5d389bff0bc2f650244e5cfd7ab09331a77e02ad672d7c1803",
 };
 
 describe("determinism", () => {

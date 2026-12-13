@@ -3,18 +3,35 @@
  */
 import { heightAt } from "@buildparty/simulation";
 import type { MeshBuilder } from "../mesh/builder.js";
+import { fromQuat } from "../mesh/matrix.js";
 import { hypot } from "../util/dmath.js";
 import type { V3 } from "../mesh/types.js";
 import type { BuildContext } from "./types.js";
 
-/** Ground height sampler in the root's local frame (root rotation is ignored: keep roots unrotated when draping). */
+/** Ground height sampler in the root's local frame: local (x, z) -> local y of the terrain surface. */
 export type Ground = (x: number, z: number) => number;
 
+/**
+ * Terrain sampler for a root placed at `ctx.position` with `ctx.rotation`.
+ *
+ * Convention (same as `assemble`'s root transform and the worker's placement): world = position +
+ * R(rotation) * local, with R the glTF/protocol quaternion [x, y, z, w] (`fromQuat`). A placement yaw
+ * of θ degrees is `quatFromYawDeg(θ)` = rotation about +Y, right-handed: local +Z (the asset's
+ * front) maps to world (sin θ, 0, cos θ), so yaw 90 turns local +Z to world +X and local +X to
+ * world -Z. The local point (x, 0, z) is transformed to world XZ, the heightfield is sampled there,
+ * and the height is returned relative to the root (`- position.y`). Roots are expected to be
+ * yaw-only (upright); pitch/roll are applied to the XZ mapping but heights stay along world Y.
+ */
 export function groundSampler(ctx: BuildContext): Ground | undefined {
   const hf = ctx.terrain;
   if (!hf) return undefined;
   const [px, py, pz] = ctx.position ?? [0, 0, 0];
-  return (x, z) => heightAt(hf, x + px, z + pz) - py;
+  const q = ctx.rotation;
+  if (!q || (q[0] === 0 && q[1] === 0 && q[2] === 0)) return (x, z) => heightAt(hf, x + px, z + pz) - py;
+  const m = fromQuat(q);
+  // world x = m00 x + m02 z + px, world z = m20 x + m22 z + pz (local y = 0)
+  const m00 = m[0]!, m02 = m[2]!, m20 = m[8]!, m22 = m[10]!;
+  return (x, z) => heightAt(hf, m00 * x + m02 * z + px, m20 * x + m22 * z + pz) - py;
 }
 
 export interface RibbonOptions {

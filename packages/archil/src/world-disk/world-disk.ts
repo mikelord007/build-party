@@ -4,7 +4,7 @@
  *   world.json                               WorldIndex (exportable; rebuildable from revisions/)
  *   revisions/<revisionId>/manifest.json     immutable RevisionManifest (canonical JSON)
  *   revisions/<revisionId>/operations.json   OperationsFile (canonical JSON)
- *   objects|terrain|models|textures|audio|animations|behaviours|recipes|previews/<hex>.<ext>
+ *   objects|terrain|models|textures|audio|animations|behaviours|recipes|previews|collision/<hex>.<ext>
  *   releases/<releaseId>/manifest.json       ReleaseManifest (scrubbed)
  *   saves/<checkpointId>.json                named save: provider checkpoint <-> logical revision
  *   branch.json                              branch identity marker (written on every branch we create)
@@ -27,7 +27,7 @@ import { AlreadyExistsError, ConflictError, IntegrityError, InvalidError, NotFou
 import { contentHash, hashHex, toBytes, utf8, type ContentHash } from "../core/hash.js";
 import { assertName, normalizeKey } from "../core/paths.js";
 import type { BranchInfo, CallOptions, CheckpointTimings, DiskRef, StorageProvider } from "../core/types.js";
-import { BLOB_KIND_NAMES, BLOB_KINDS, blobKeys, blobKindsForAsset, checkBlob, parseBlobKey, type BlobKind, type BlobLimits } from "./blob-kinds.js";
+import { BLOB_KIND_NAMES, BLOB_KINDS, blobKeys, blobLookupKinds, blobKindsForAsset, checkBlob, parseBlobKey, type BlobKind, type BlobLimits } from "./blob-kinds.js";
 import { BlobCache, type BlobCacheOptions } from "./cache.js";
 
 export const WORLD_INDEX_KEY = "world.json";
@@ -135,8 +135,46 @@ function revisionDir(revisionId: string): string {
   return `revisions/${revisionId}`;
 }
 
+export interface WriteRevisionOptions extends CallOptions {
+  updateIndex?: boolean;
+  /**
+   * Hashes the caller already knows are stored on THIS disk/branch (typically every reference of
+   * the parent revision, which was verified when it was written). Only references NOT in this set
+   * (and not already seen by this instance) are checked, each with targeted `stat`s.
+   */
+  knownHashes?: Iterable<string>;
+  /**
+   * `incremental` (default): targeted `stat`s for unknown references only (bounded concurrency).
+   * `full`: list every blob folder and resolve every reference (strict; ignores `knownHashes` and
+   * the in-memory presence set).
+   */
+  verifyDependencies?: "incremental" | "full";
+  /** Concurrent `stat`s for incremental verification (default 8). */
+  concurrency?: number;
+}
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+  return out;
+}
+
 export class WorldDisk {
   readonly cache: BlobCache | undefined;
+  /**
+   * Blobs this instance has seen stored on its disk/branch (hex -> kinds): filled by putBlob,
+   * getBlob, statBlob/locateBlob hits, blobIndex and successful verification. Sound because blobs
+   * are content-addressed, immutable and never deleted by Build Party. Per instance (and so per
+   * branch: `onBranch` starts empty). `forgetPresence()` clears it.
+   */
+  private readonly present = new Map<string, Set<BlobKind>>();
 
   constructor(
     readonly storage: StorageProvider,
@@ -146,43 +184,96 @@ export class WorldDisk {
     this.cache = opts.cache === false ? undefined : new BlobCache(opts.cache ?? {});
   }
 
+  private markPresent(hex: string, kind: BlobKind): void {
+    let set = this.present.get(hex);
+    if (!set) this.present.set(hex, (set = new Set()));
+    set.add(kind);
+  }
+
+  private knownPresent(hex: string, kinds: readonly BlobKind[]): boolean {
+    const set = this.present.get(hex);
+    return Boolean(set && kinds.some((k) => set.has(k)));
+  }
+
+  /** Drop the in-memory verified-present set (e.g. after out-of-band deletions). */
+  forgetPresence(): void {
+    this.present.clear();
+  }
+
   /** Same storage + options, different branch. */
   onBranch(branch: string | undefined): WorldDisk {
     return new WorldDisk(this.storage, branch ? { diskId: this.ref.diskId, branch } : { diskId: this.ref.diskId }, this.opts);
   }
 
   // -------------------------------------------------------------------------------- blobs
+  /**
+   * Store a content-addressed blob. With create-only writes (Archil `If-None-Match: *`, local hard
+   * link) the happy path is ONE round trip; only when the key already exists do we `stat` it, and
+   * an existing object of the wrong size (a truncated/corrupt earlier write) is replaced. Without
+   * create-only support: stat, then write.
+   */
   async putBlob(kind: BlobKind, data: Uint8Array | string, o: CallOptions & { mime?: string } = {}): Promise<PutBlobResult> {
     const bytes = toBytes(data);
     const { ext, mime } = checkBlob(kind, bytes, { ...(o.mime ? { mime: o.mime } : {}), ...(this.opts.limits ? { limits: this.opts.limits } : {}) });
     const hash = contentHash(bytes);
     const key = `${BLOB_KINDS[kind].dir}/${hashHex(hash)}.${ext}`;
-    const existing = await this.storage.stat(this.ref, key, o);
-    if (existing && existing.size === bytes.byteLength) return { hash, kind, key, size: bytes.byteLength, mime, created: false };
-    const useIfAbsent = this.storage.capabilities.conditionalCreate && !existing;
-    try {
-      await this.storage.write(this.ref, key, bytes, { ...o, contentType: mime, ...(useIfAbsent ? { ifAbsent: true } : {}) });
-    } catch (e) {
-      // Lost a race with an identical writer: content-addressed, so the existing object is ours.
-      if (!(e instanceof StorageError && e.code === "AlreadyExists")) throw e;
-      return { hash, kind, key, size: bytes.byteLength, mime, created: false };
+    const result = (created: boolean): PutBlobResult => {
+      if (created) this.cache?.set(hashHex(hash), bytes);
+      this.markPresent(hashHex(hash), kind);
+      return { hash, kind, key, size: bytes.byteLength, mime, created };
+    };
+    const callOpts: CallOptions = { ...(o.signal ? { signal: o.signal } : {}), ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}) };
+    if (this.storage.capabilities.conditionalCreate) {
+      try {
+        await this.storage.write(this.ref, key, bytes, { ...callOpts, contentType: mime, ifAbsent: true });
+        return result(true);
+      } catch (e) {
+        if (!(e instanceof StorageError && e.code === "AlreadyExists")) throw e;
+      }
+      // Exists (identical writer won a race, or an earlier import): content-addressed, so it is ours
+      // unless its size is wrong.
+      const existing = await this.storage.stat(this.ref, key, callOpts);
+      if (existing && existing.size === bytes.byteLength) return result(false);
+      await this.storage.write(this.ref, key, bytes, { ...callOpts, contentType: mime });
+      return result(true);
     }
-    this.cache?.set(hashHex(hash), bytes);
-    return { hash, kind, key, size: bytes.byteLength, mime, created: true };
+    const existing = await this.storage.stat(this.ref, key, callOpts);
+    if (existing && existing.size === bytes.byteLength) return result(false);
+    try {
+      await this.storage.write(this.ref, key, bytes, { ...callOpts, contentType: mime });
+    } catch (e) {
+      if (!(e instanceof StorageError && e.code === "AlreadyExists")) throw e;
+      return result(false);
+    }
+    return result(true);
   }
 
-  /** Key of a stored blob, or null. Checks only `kinds` (all kinds when omitted). */
+  /**
+   * Key of a stored blob, or null. Checks only `kinds` (all kinds when omitted). All candidate keys
+   * are probed concurrently; the first kind/format in order wins.
+   */
   async locateBlob(hash: string, kinds: readonly BlobKind[] = BLOB_KIND_NAMES, o?: CallOptions): Promise<{ key: string; kind: BlobKind } | null> {
-    for (const kind of kinds) {
-      for (const key of blobKeys(kind, hash)) {
-        if (await this.storage.exists(this.ref, key, o)) return { key, kind };
+    const hit = await this.statBlob(hash, kinds, o);
+    return hit ? { key: hit.key, kind: hit.kind } : null;
+  }
+
+  /** Like `locateBlob`, with the stored size. One concurrent round of `stat` calls. */
+  async statBlob(hash: string, kinds: readonly BlobKind[] = BLOB_KIND_NAMES, o?: CallOptions): Promise<{ key: string; kind: BlobKind; size: number } | null> {
+    const candidates = kinds.flatMap((kind) => blobKeys(kind, hash).map((key) => ({ key, kind })));
+    const stats = await Promise.all(candidates.map((c) => this.storage.stat(this.ref, c.key, o)));
+    for (let i = 0; i < candidates.length; i++) {
+      const st = stats[i];
+      if (st) {
+        this.markPresent(hashHex(hash), candidates[i]!.kind);
+        return { ...candidates[i]!, size: st.size };
       }
     }
     return null;
   }
 
+  /** `kind` given: that kind (plus legacy locations, e.g. collision meshes under terrain/). */
   async hasBlob(hash: string, kind?: BlobKind, o?: CallOptions): Promise<boolean> {
-    return (await this.locateBlob(hash, kind ? [kind] : BLOB_KIND_NAMES, o)) !== null;
+    return (await this.locateBlob(hash, kind ? blobLookupKinds(kind) : BLOB_KIND_NAMES, o)) !== null;
   }
 
   /** Read a blob and verify its sha256 (cache hits were verified on fill). */
@@ -190,12 +281,13 @@ export class WorldDisk {
     const hex = hashHex(hash);
     const hit = this.cache?.get(hex);
     if (hit) return hit;
-    const loc = await this.locateBlob(hash, kind ? [kind] : BLOB_KIND_NAMES, o);
+    const loc = await this.locateBlob(hash, kind ? blobLookupKinds(kind) : BLOB_KIND_NAMES, o);
     if (!loc) throw new NotFoundError(`blob sha256:${hex.slice(0, 12)}… not found${kind ? ` as ${kind}` : ""}`);
     const bytes = await this.storage.read(this.ref, loc.key, o);
     const actual = contentHash(bytes);
     if (actual !== `sha256:${hex}`) throw new IntegrityError(`blob ${loc.key} is corrupt: content hash ${actual.slice(0, 19)}… does not match its name`);
     this.cache?.set(hex, bytes);
+    this.markPresent(hex, loc.kind);
     return bytes;
   }
 
@@ -210,6 +302,7 @@ export class WorldDisk {
         if (!p) continue;
         const arr = out.get(p.hex) ?? [];
         arr.push({ key: obj.key, kind: p.kind, size: obj.size });
+        this.markPresent(p.hex, p.kind);
         out.set(p.hex, arr);
       }
     }
@@ -236,24 +329,27 @@ export class WorldDisk {
    * create-only writes where the provider supports them (race-free), else check-then-write.
    */
   private async writeImmutable(key: string, bytes: Uint8Array, o?: CallOptions): Promise<boolean> {
-    const existing = await this.readDocIfExists(key, o).catch((e) => {
-      if (e instanceof IntegrityError) return { bytes: new Uint8Array(), value: null };
-      throw e;
-    });
-    if (existing) {
-      if (Buffer.compare(Buffer.from(existing.bytes), Buffer.from(bytes)) === 0) return false;
-      throw new ConflictError(`${key} already exists with different content (immutable)`);
-    }
+    const same = (other: Uint8Array) => Buffer.compare(Buffer.from(other), Buffer.from(bytes)) === 0;
     if (this.storage.capabilities.conditionalCreate) {
+      // Create-only put first: ONE round trip when the document is new (the common case); only on
+      // AlreadyExists do we read it back to tell "identical" (idempotent) from "different" (Conflict).
       try {
         await this.storage.write(this.ref, key, bytes, { ...o, contentType: "application/json", ifAbsent: true });
         return true;
       } catch (e) {
         if (!(e instanceof StorageError && e.code === "AlreadyExists")) throw e;
-        const now = await this.readDoc(key, o);
-        if (Buffer.compare(Buffer.from(now.bytes), Buffer.from(bytes)) === 0) return false;
-        throw new ConflictError(`${key} was created concurrently with different content`);
+        const now = await this.storage.read(this.ref, key, { ...o, maxBytes: MAX_JSON_DOC_BYTES });
+        if (same(now)) return false;
+        throw new ConflictError(`${key} already exists with different content (immutable)`);
       }
+    }
+    const existing = await this.storage.read(this.ref, key, { ...o, maxBytes: MAX_JSON_DOC_BYTES }).catch((e) => {
+      if (e instanceof StorageError && e.code === "NotFound") return null;
+      throw e;
+    });
+    if (existing) {
+      if (same(existing)) return false;
+      throw new ConflictError(`${key} already exists with different content (immutable)`);
     }
     await this.storage.writeAtomic(this.ref, key, bytes, { ...o, contentType: "application/json" });
     return true;
@@ -288,10 +384,48 @@ export class WorldDisk {
   }
 
   /**
-   * Validate (protocol schemas), verify every referenced blob exists on THIS disk, then write
-   * operations.json and the immutable manifest.json (commit point), then advance world.json.
+   * References of `manifest` that are not stored on this disk. Incremental (default): skips
+   * `knownHashes` and blobs this instance already saw, then targeted `stat`s per remaining
+   * reference with bounded concurrency — never a folder listing. Full: one listing per blob folder.
    */
-  async writeRevision(manifestInput: unknown, operationsInput: unknown, o: CallOptions & { updateIndex?: boolean } = {}): Promise<WriteRevisionResult> {
+  async missingDependencies(manifest: RevisionManifest, o: Pick<WriteRevisionOptions, "knownHashes" | "verifyDependencies" | "concurrency" | "signal" | "timeoutMs"> = {}): Promise<string[]> {
+    const call: CallOptions = { ...(o.signal ? { signal: o.signal } : {}), ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}) };
+    const refs = WorldDisk.manifestRefs(manifest);
+    if (o.verifyDependencies === "full") return this.resolveRefs(refs, await this.blobIndex(call)).missing;
+    const known = new Set<string>();
+    for (const h of o.knownHashes ?? []) known.add(hashHex(h));
+    const todo = new Map<string, { hash: string; kinds: BlobKind[] }>();
+    for (const r of refs) {
+      const hex = hashHex(r.hash);
+      if (known.has(hex) || this.knownPresent(hex, r.kinds)) continue;
+      const k = `${hex}|${r.kinds.join(",")}`;
+      if (!todo.has(k)) todo.set(k, { hash: r.hash, kinds: r.kinds });
+    }
+    // Two phases: kind-specific references first; a hash referenced with "any kind" (dependsOn)
+    // is then usually already known present and costs nothing (instead of a stat per kind).
+    const all = [...todo.values()];
+    const specific = all.filter((r) => r.kinds.length < BLOB_KIND_NAMES.length);
+    const limit = Math.max(1, Math.min(32, o.concurrency ?? 8));
+    const missing: string[] = [];
+    const check = async (items: { hash: string; kinds: BlobKind[] }[]) => {
+      const found = await mapLimit(items, limit, (r) => (this.knownPresent(hashHex(r.hash), r.kinds) ? Promise.resolve(true) : this.statBlob(r.hash, r.kinds, call).then((x) => x !== null)));
+      items.forEach((r, i) => {
+        if (!found[i] && !missing.includes(r.hash)) missing.push(r.hash);
+      });
+    };
+    await check(specific);
+    await check(all.filter((r) => r.kinds.length >= BLOB_KIND_NAMES.length));
+    return missing;
+  }
+
+  /**
+   * Validate (protocol schemas), verify every referenced blob exists on THIS disk (incrementally by
+   * default, see `missingDependencies`), then write operations.json and the immutable
+   * manifest.json (commit point, create-only), then advance world.json.
+   * Single-entity edit with `knownHashes` = parent references: 1 `stat` per new blob (0 if this
+   * instance stored it), 2 create-only puts, world.json read + write.
+   */
+  async writeRevision(manifestInput: unknown, operationsInput: unknown, o: WriteRevisionOptions = {}): Promise<WriteRevisionResult> {
     let manifest = parseWith(RevisionManifest, manifestInput, "revision manifest");
     const operations = parseWith(OperationsFile, operationsInput, "operations file");
     if (operations.worldId !== manifest.worldId || operations.branchId !== manifest.branchId) throw new InvalidError("operations file belongs to a different world/branch");
@@ -306,18 +440,22 @@ export class WorldDisk {
     if (declared !== undefined && declared !== operationsHash) throw new IntegrityError("manifest.checksums['operations.json'] does not match the operations file");
     if (declared === undefined) manifest = { ...manifest, checksums: { ...manifest.checksums, "operations.json": operationsHash } };
 
-    const { missing } = this.resolveRefs(WorldDisk.manifestRefs(manifest), await this.blobIndex(o));
-    if (missing.length) throw new MissingDependenciesError(missing);
-
     const dir = revisionDir(manifest.revisionId);
     const manifestBytes = enc(manifest);
     const manifestHash = contentHash(manifestBytes);
-    const existing = await this.readDocIfExists(`${dir}/manifest.json`, o);
-    if (existing && Buffer.compare(Buffer.from(existing.bytes), Buffer.from(manifestBytes)) !== 0) {
-      throw new ConflictError(`revision ${manifest.revisionId} already exists with different content (immutable)`);
+    const call: CallOptions = { ...(o.signal ? { signal: o.signal } : {}), ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}) };
+    const missing = await this.missingDependencies(manifest, o);
+    if (missing.length) throw new MissingDependenciesError(missing);
+    // operations.json, then manifest.json LAST (the commit point). Both are create-only puts: no
+    // pre-read; an existing document is read back only on AlreadyExists (idempotent vs Conflict).
+    await this.writeImmutable(`${dir}/operations.json`, opsBytes, call);
+    let created: boolean;
+    try {
+      created = await this.writeImmutable(`${dir}/manifest.json`, manifestBytes, call);
+    } catch (e) {
+      if (e instanceof ConflictError) throw new ConflictError(`revision ${manifest.revisionId} already exists with different content (immutable)`);
+      throw e;
     }
-    await this.writeImmutable(`${dir}/operations.json`, opsBytes, o);
-    const created = await this.writeImmutable(`${dir}/manifest.json`, manifestBytes, o);
     let indexUpdated = false;
     if (o.updateIndex !== false) indexUpdated = await this.advanceHead(manifest, o);
     return { revisionId: manifest.revisionId, manifestHash, operationsHash, manifestKey: `${dir}/manifest.json`, created, indexUpdated };
@@ -445,7 +583,10 @@ export class WorldDisk {
         continue;
       }
       const v = await this.storage.verify(this.ref, hit.key, r.hash, o);
-      if (!v.ok) this.cache?.delete(hex);
+      if (!v.ok) {
+        this.cache?.delete(hex);
+        this.present.get(hex)?.delete(hit.kind);
+      } else this.markPresent(hex, hit.kind);
       report.files.push({ key: hit.key, expected: r.hash, ...(v.actual ? { actual: v.actual } : {}), ok: v.ok, missing: v.missing });
     }
     report.ok = report.errors.length === 0 && report.files.every((f) => f.ok);

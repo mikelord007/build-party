@@ -80,8 +80,12 @@ export function plate(b: MeshBuilder, outline: V2[], depth = 0.08): void {
 // Battlements
 // ------------------------------------------------------------------------------------------------
 
-/** Merlons along local X from x0 to x1 on top of y, centred on z (count chosen to be >= 0.8 m wide). */
+/**
+ * Merlons along local X from x0 to x1 on top of y, centred on z (count chosen to be >= 0.8 m wide).
+ * Crenellations are dropped at LOD level >= 2 (they do not read at that distance).
+ */
 export function merlonRow(b: MeshBuilder, x0: number, x1: number, y: number, z: number, depth: number, mh: number, minW = 0.8): void {
+  if (b.lod >= 2) return;
   const len = x1 - x0;
   const count = Math.max(1, Math.round(len / (minW * 2.2)));
   const pitch = len / count;
@@ -92,8 +96,9 @@ export function merlonRow(b: MeshBuilder, x0: number, x1: number, y: number, z: 
   }
 }
 
-/** Merlons around a circle (tower top). */
+/** Merlons around a circle (tower top); dropped at LOD level >= 2. */
 export function merlonRing(b: MeshBuilder, r: number, y: number, count: number, mw: number, mh: number, md: number): void {
+  if (b.lod >= 2) return;
   for (let i = 0; i < count; i++) {
     const a = (TAU * (i + 0.5)) / count;
     b.with(() => {
@@ -148,6 +153,11 @@ export function gableRoof(b: MeshBuilder, w: number, h: number, l: number, y0: n
 
 /** Plank deck along +Z from 0 to len, width w, thickness t; planks run across X. */
 export function planks(b: MeshBuilder, w: number, len: number, t: number, plankW = 0.45, gap = 0.05): void {
+  if (b.lod >= 1) {
+    // gaps do not read beyond LOD0 distance: one slab
+    box(b, [-w / 2, -t, gap / 2], [w / 2, 0, len - gap / 2]);
+    return;
+  }
   const n = Math.max(1, Math.round(len / (plankW + gap)));
   const pitch = len / n;
   for (let i = 0; i < n; i++) {
@@ -171,6 +181,16 @@ export function chain(b: MeshBuilder, a: V3, c: V3, links = 5, r = 0.12): void {
   const step = len / count;
   // link outer length = 1.3 x step so neighbours interlock
   const sx = (step * 0.65) / (R + rt);
+  if (b.lod >= 2) {
+    // far away a chain is a thin strand
+    b.with(() => {
+      b.translate(a[0], a[1], a[2]);
+      b.rotateY(yaw);
+      b.rotateX(pitch + HALF_PI);
+      cylinder(b, r, r, len, 3);
+    });
+    return;
+  }
   for (let i = 0; i < count; i++) {
     const p = vAdd(a, vScale(dir, step * (i + 0.5)));
     b.with(() => {
@@ -182,7 +202,7 @@ export function chain(b: MeshBuilder, a: V3, c: V3, links = 5, r = 0.12): void {
       // torus lies in XY; turn it so its plane contains Z and stretch along the chain
       b.rotateY(HALF_PI);
       b.scale(sx, 1, 1);
-      torus(b, R, rt, 6, 3);
+      torus(b, R, rt, b.lod >= 1 ? 4 : 6, 3);
     });
   }
 }
@@ -190,8 +210,8 @@ export function chain(b: MeshBuilder, a: V3, c: V3, links = 5, r = 0.12): void {
 /** Triangular pennant on a pole; pole base at origin, flag pointing +X. */
 export function pennantPole(b: MeshBuilder, poleH: number, flagLen: number, flagH: number, poleMat: string, flagMat: string, use: (b: MeshBuilder, k: string) => void): void {
   use(b, poleMat);
-  cylinder(b, 0.09, 0.07, poleH, 5);
-  cylinder(b, 0.16, 0, 0.25, 5, { y0: poleH });
+  cylinder(b, 0.09, 0.07, poleH, b.seg(5, 3));
+  if (b.lod < 2) cylinder(b, 0.16, 0, 0.25, b.seg(5, 3), { y0: poleH });
   use(b, flagMat);
   b.with(() => {
     b.translate(0.05, poleH - flagH - 0.05, -0.04);
@@ -210,8 +230,10 @@ export function glowRing(b: MeshBuilder, r: number, y: number, h: number, sides:
   cylinder(b, r, r, h, sides, { y0: y });
 }
 
-/** Icicles: small downward cones along a ring. */
+/** Icicles: small downward cones along a ring (half as many at LOD 1, none at LOD 2). */
 export function icicles(b: MeshBuilder, r: number, y: number, count: number, len: number): void {
+  if (b.lod >= 2) return;
+  if (b.lod >= 1) count = Math.ceil(count / 2);
   for (let i = 0; i < count; i++) {
     const a = (TAU * (i + b.rng.float() * 0.4)) / count;
     const l = len * (0.6 + b.rng.float() * 0.6);
@@ -225,6 +247,8 @@ export function icicles(b: MeshBuilder, r: number, y: number, count: number, len
 
 /** Crystal cluster: hexagonal prisms with pointed tips, fanned out. */
 export function crystalCluster(b: MeshBuilder, size: number, count: number): void {
+  // LOD 2 keeps the big central crystal and about half of the small ones
+  if (b.lod >= 2) count = Math.max(1, Math.ceil(count / 2));
   for (let i = 0; i < count; i++) {
     const a = (TAU * i) / count + b.rng.float() * 0.6;
     const tilt = i === 0 ? 0 : 0.35 + b.rng.float() * 0.35;
@@ -233,7 +257,7 @@ export function crystalCluster(b: MeshBuilder, size: number, count: number): voi
     b.with(() => {
       b.rotateY(a);
       b.rotateZ(-tilt);
-      lathe(b, [[r * 0.8, -r], [r, 0], [r, h * 0.72], [0, h]], 6);
+      lathe(b, [[r * 0.8, -r], [r, 0], [r, h * 0.72], [0, h]], b.seg(6, 4));
     });
   }
 }
@@ -241,8 +265,13 @@ export function crystalCluster(b: MeshBuilder, size: number, count: number): voi
 /** Window with frame: dark/glow pane plus a stone sill, facing +Z, centred at x = 0, sill at y = 0. */
 export function archWindow(b: MeshBuilder, w: number, h: number, paneMat: string, trimMat: string | null, use: (b: MeshBuilder, k: string) => void, pointed = false): void {
   use(b, paneMat);
+  if (b.lod >= 2) {
+    // far away an arched window reads as a lit rectangle
+    plate(b, [[-w / 2, 0], [w / 2, 0], [w / 2, h], [-w / 2, h]], 0.06);
+    return;
+  }
   plate(b, pointed ? pointedArchOutline(w, h) : archOutline(w, h, b.seg(4, 2)), 0.06);
-  if (trimMat) {
+  if (trimMat && b.lod < 1) {
     use(b, trimMat);
     boxC(b, 0, -0.06, 0.04, w + 0.3, 0.12, 0.2);
   }
@@ -252,9 +281,13 @@ export function archWindow(b: MeshBuilder, w: number, h: number, paneMat: string
 export function squareWindow(b: MeshBuilder, w: number, h: number, paneMat: string, frameMat: string, use: (b: MeshBuilder, k: string) => void): void {
   use(b, paneMat);
   boxC(b, 0, h / 2, 0.02, w, h, 0.04);
+  if (b.lod >= 2) return; // LOD 2: just the pane
   use(b, frameMat);
-  boxC(b, 0, h / 2, 0.06, w + 0.14, 0.09, 0.06);
-  boxC(b, 0, h / 2, 0.06, 0.09, h, 0.06);
+  if (b.lod < 1) {
+    // cross mullion only up close
+    boxC(b, 0, h / 2, 0.06, w + 0.14, 0.09, 0.06);
+    boxC(b, 0, h / 2, 0.06, 0.09, h, 0.06);
+  }
   boxC(b, 0, -0.02, 0.07, w + 0.24, 0.1, 0.14);
 }
 

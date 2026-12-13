@@ -1,6 +1,6 @@
 {
   "name": "@buildparty/procgen",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Build Party procedural asset source: mesh toolkit, GLB writer/reader, parametric recipes, curated prefab library and CPU preview renderer. Original low-poly art built in code.",
   "type": "module",

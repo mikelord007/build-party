@@ -118,9 +118,13 @@ describe("revisions", () => {
   it("refuses a manifest whose dependency is missing, writing nothing", async () => {
     const { manifest, operations, blobs } = await seedRevision(disk, "rev_1", 1, null);
     await storage.delete(disk.ref, blobs.texture.key);
-    const err = await disk.writeRevision(manifest, operations).catch((e: unknown) => e);
+    // Out-of-band deletion: a fresh instance (incremental, targeted stats) and strict full mode on
+    // the instance that stored the blob (its presence cache trusts its own putBlob) both catch it.
+    const err = await new WorldDisk(storage, disk.ref).writeRevision(manifest, operations).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(MissingDependenciesError);
     expect((err as MissingDependenciesError).missing).toEqual([blobs.texture.hash]);
+    const strict = await disk.writeRevision(manifest, operations, { verifyDependencies: "full" }).catch((e: unknown) => e);
+    expect((strict as MissingDependenciesError).missing).toEqual([blobs.texture.hash]);
     expect(await storage.exists(disk.ref, "revisions/rev_1/manifest.json")).toBe(false);
     expect(await storage.exists(disk.ref, "revisions/rev_1/operations.json")).toBe(false);
   });
@@ -276,5 +280,125 @@ describe("local storage confinement", () => {
     }
     await expect(storage.read(disk.ref, "escape/secret.txt")).rejects.toMatchObject({ code: "Forbidden" });
     await expect(storage.write(disk.ref, "escape/new.txt", "x")).rejects.toMatchObject({ code: "Forbidden" });
+  });
+});
+
+/** BPCM v1 collision mesh (same encoding as @buildparty/procgen `encodeCollisionMesh`). */
+function bpcm(verts: number[], idx: number[]): Uint8Array {
+  const b = new Uint8Array(16 + verts.length * 4 + idx.length * 4);
+  const dv = new DataView(b.buffer);
+  b.set(new TextEncoder().encode("BPCM"), 0);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, verts.length / 3, true);
+  dv.setUint32(12, idx.length, true);
+  verts.forEach((v, i) => dv.setFloat32(16 + i * 4, v, true));
+  idx.forEach((v, i) => dv.setUint32(16 + verts.length * 4 + i * 4, v, true));
+  return b;
+}
+const TRI = bpcm([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]);
+
+describe("collision blobs", () => {
+  it("stores BPCM meshes as collision/<hash>.bin and checks magic, version, header size and indices", async () => {
+    const r = await disk.putBlob("collision", TRI);
+    expect(r.key).toBe(`collision/${hex(r.hash)}.bin`);
+    expect(await disk.getBlob(r.hash, "collision")).toEqual(TRI);
+    await expect(disk.putBlob("collision", new Uint8Array([1, 2, 3]))).rejects.toMatchObject({ code: "Invalid" });
+    await expect(disk.putBlob("collision", TRI.slice(0, TRI.byteLength - 4))).rejects.toMatchObject({ code: "Invalid" });
+    await expect(disk.putBlob("collision", bpcm([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 3]))).rejects.toMatchObject({ code: "Invalid" });
+    await expect(disk.putBlob("collision", bpcm([0, 0, Number.NaN, 1, 0, 0, 0, 1, 0], [0, 1, 2]))).rejects.toMatchObject({ code: "Invalid" });
+    const v2 = TRI.slice();
+    new DataView(v2.buffer).setUint32(4, 2, true);
+    await expect(disk.putBlob("collision", v2)).rejects.toMatchObject({ code: "Invalid" });
+  });
+
+  it("still finds collision meshes stored under terrain/ by older writers", async () => {
+    const legacy = await disk.putBlob("terrain", TRI);
+    expect(legacy.key).toBe(`terrain/${hex(legacy.hash)}.bin`);
+    const noCache = new WorldDisk(storage, disk.ref, { cache: false });
+    expect(await noCache.hasBlob(legacy.hash, "collision")).toBe(true);
+    expect(await noCache.getBlob(legacy.hash, "collision")).toEqual(TRI);
+    expect(await noCache.locateBlob(legacy.hash, ["collision"])).toBeNull();
+  });
+});
+
+describe("putBlob round trips", () => {
+  function counting(): { calls: string[]; wd: WorldDisk } {
+    const calls: string[] = [];
+    const proxy = new Proxy(storage, {
+      get(target, prop, recv) {
+        const v = Reflect.get(target, prop, recv) as unknown;
+        if (typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          calls.push(String(prop));
+          return (v as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    return { calls, wd: new WorldDisk(proxy, disk.ref, { cache: false }) };
+  }
+
+  it("creates with a single create-only write; an existing blob costs one extra stat", async () => {
+    const { calls, wd } = counting();
+    const a = await wd.putBlob("model", glb("one-trip"));
+    expect(a.created).toBe(true);
+    expect(calls).toEqual(["write"]);
+    calls.length = 0;
+    const b = await wd.putBlob("model", glb("one-trip"));
+    expect(b.created).toBe(false);
+    expect(calls).toEqual(["write", "stat"]);
+  });
+
+  it("replaces a truncated object at the content address", async () => {
+    const data = glb("will-be-truncated");
+    const r = await disk.putBlob("model", data);
+    await storage.write(disk.ref, r.key, data.slice(0, 6));
+    const again = await new WorldDisk(storage, disk.ref, { cache: false }).putBlob("model", data);
+    expect(again.created).toBe(true);
+    expect(await new WorldDisk(storage, disk.ref, { cache: false }).getBlob(r.hash)).toEqual(data);
+  });
+});
+
+describe("incremental dependency verification", () => {
+  function counting(): { calls: string[]; wd: WorldDisk } {
+    const calls: string[] = [];
+    const proxy = new Proxy(storage, {
+      get(target, prop, recv) {
+        const v = Reflect.get(target, prop, recv) as unknown;
+        if (typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          calls.push(String(prop));
+          return (v as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    return { calls, wd: new WorldDisk(proxy, disk.ref) };
+  }
+
+  it("a single-entity edit with knownHashes costs a handful of calls and never lists", async () => {
+    await disk.writeWorldIndex(worldIndex());
+    const r1 = await seedRevision(disk, "rev_1", 1, null);
+    await disk.writeRevision(r1.manifest, r1.operations);
+    const r2 = await seedRevision(disk, "rev_2", 2, "rev_1");
+    const parent = WorldDisk.manifestRefs(r1.manifest as never).map((r) => r.hash);
+    const { calls, wd } = counting();
+    const res = await wd.writeRevision(r2.manifest, r2.operations, { knownHashes: parent });
+    expect(res.created).toBe(true);
+    expect(res.indexUpdated).toBe(true);
+    expect(calls).not.toContain("list");
+    expect(calls.filter((c) => c === "write").length).toBe(2); // operations.json + manifest.json, create-only
+    expect(calls.length).toBeLessThanOrEqual(12);
+    // Same instance stored nothing; a writer that putBlob()s its new blobs skips even those stats.
+    const r3 = await seedRevision(wd, "rev_3", 3, "rev_2");
+    calls.length = 0;
+    await wd.writeRevision(r3.manifest, r3.operations, { knownHashes: parent });
+    expect(calls.filter((c) => c === "stat")).toEqual([]);
+    expect(calls.sort()).toEqual(["read", "write", "write", "writeAtomic"]);
+  });
+
+  it("idempotent and Conflict semantics hold with create-only immutable writes", async () => {
+    const r1 = await seedRevision(disk, "rev_1", 1, null);
+    expect((await disk.writeRevision(r1.manifest, r1.operations)).created).toBe(true);
+    expect((await disk.writeRevision(r1.manifest, r1.operations)).created).toBe(false);
+    await expect(disk.writeRevision({ ...r1.manifest, generatorSeeds: { terrain: 9 } }, r1.operations)).rejects.toMatchObject({ code: "Conflict" });
   });
 });

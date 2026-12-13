@@ -19,8 +19,8 @@ export { LocalStorageProvider, type LocalStorageOptions } from "./local/local-st
 export { LocalSandboxProvider, type LocalSandboxOptions } from "./local/local-sandbox.js";
 
 export { ArchilStorageProvider, archilOptionsFromEnv, ARCHIL_AWS_REGIONS, type ArchilStorageOptions } from "./archil/archil-storage.js";
-export { ArchilSandboxProvider, DEFAULT_SANDBOX_IMAGE, type ArchilSandboxOptions } from "./archil/archil-sandbox.js";
-export { ArchilCliCheckpointer, type ArchilCheckpointerOptions } from "./archil/checkpointer.js";
+export { ArchilSandboxProvider, DEFAULT_SANDBOX_IMAGE, classifyDownloadError, type ArchilSandboxOptions } from "./archil/archil-sandbox.js";
+export { ArchilCliCheckpointer, CHECKPOINT_CHAIN_SCRIPT, defaultKeepWarmMs, markerSteps, type ArchilCheckpointerOptions } from "./archil/checkpointer.js";
 
 export * from "./world-disk/blob-kinds.js";
 export { BlobCache, type BlobCacheOptions } from "./world-disk/cache.js";

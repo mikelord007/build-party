@@ -53,7 +53,10 @@ export interface ArchilStorageOptions {
   timeoutMs?: number;
   /** `put` (default): one PUT, atomic + committed on return. `exec-rename`: `.tmp/` PUT + `mv` via serverless disk.exec (root only, ~1.7 s, billed per exec). */
   atomicMode?: "put" | "exec-rename";
-  /** Checkpoints via the in-sandbox CLI. `false` disables checkpoints. Default: enabled. */
+  /**
+   * Checkpoints via the in-sandbox CLI. `false` disables checkpoints. Default: enabled, with a warm
+   * tool sandbox kept for `keepWarmMs` (default 120 s; 0 under test runners). Call `dispose()`.
+   */
   checkpointer?: false | Partial<Omit<ArchilCheckpointerOptions, "client" | "region" | "log">>;
   /** Max retries while createBranch sees 409 "checkpoint not committed" (default 8). */
   branchNotCommittedRetries?: number;
@@ -123,9 +126,14 @@ export class ArchilStorageProvider implements StorageProvider {
     };
   }
 
-  /** Release the checkpoint sandbox, if warm. */
+  /** Wait for queued checkpoints, then release the warm checkpoint sandbox, if any. */
   async dispose(): Promise<void> {
     await this.checkpointer?.dispose();
+  }
+
+  /** Start the warm checkpoint sandbox ahead of a burst of saves (no-op when keep-warm is off). */
+  async prewarmCheckpoints(): Promise<void> {
+    await this.checkpointer?.prewarm();
   }
 
   private run<T>(op: string, tgt: string, idempotent: boolean, o: CallOptions | undefined, fn: (signal: AbortSignal) => Promise<T>, detail?: Record<string, string | number | boolean>, defaultTimeout?: number): Promise<T> {

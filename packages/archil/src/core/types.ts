@@ -76,6 +76,8 @@ export interface CheckpointTimings {
   totalMs: number;
   /** Named steps (Archil: sandbox create, token mint, mount, sync, checkpoint, unmount, revoke, destroy). */
   steps: { step: string; ms: number; ok: boolean }[];
+  /** Archil: the checkpoint ran in an already-warm tool sandbox (no create / destroy on the path). */
+  warm?: boolean;
 }
 
 export interface CheckpointInfo {

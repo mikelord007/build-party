@@ -15,7 +15,20 @@ import { AnimationClip as AnimationClipSchema } from "./animation.js";
 import { NO_COLLISION, childId, round3, tag } from "./common.js";
 import type { AssetSpec, AssetStats, BuildContext, BuiltAsset, CollisionMesh, InstanceBatch, PartInfo, PartSpec } from "./types.js";
 
+/**
+ * Detail factor per candidate LOD level (`MeshBuilder.detail`; the level index is `MeshBuilder.lod`).
+ * A built asset keeps only the levels that are genuinely coarser than the previous kept level
+ * (strictly fewer triangles over all its meshes), so `BuiltAsset.lods[key]` and
+ * `stats.lodTriangles` have 1..3 entries and never contain duplicate levels.
+ */
 export const LOD_DETAILS = [1, 0.5, 0.25] as const;
+
+/** Mesh of `key` at LOD `lod`, clamped to the coarsest level the asset actually has. */
+export function lodMesh(built: Pick<BuiltAsset, "lods" | "meshes">, key: string, lod: number): MeshData | undefined {
+  const levels = built.lods[key];
+  if (levels && levels.length) return levels[Math.max(0, Math.min(lod, levels.length - 1))];
+  return built.meshes[key];
+}
 
 export type BudgetClass = AssetStats["budgetClass"];
 /** Spec 10.5 design budgets (triangles). Protocol limits are the hard cap. */
@@ -28,9 +41,10 @@ interface Normalised {
   params: Record<string, unknown>;
 }
 
-function buildMesh(seed: number, key: string, fn: (b: MeshBuilder) => void, detail: number, gradient: PartSpec["gradient"]): MeshData {
+function buildMesh(seed: number, key: string, fn: (b: MeshBuilder) => void, detail: number, gradient: PartSpec["gradient"], level = 0): MeshData {
   const b = new MeshBuilder(derive(seed, `part:${key}`));
   b.detail = detail;
+  b.lod = level;
   fn(b);
   return b.build(gradient === undefined ? {} : { gradient });
 }
@@ -137,9 +151,11 @@ export function assemble(recipe: Normalised, spec: AssetSpec, ctx: BuildContext,
   // Meshes
   const meshes: Record<string, MeshData> = {};
   const lods: Record<string, MeshData[]> = {};
+  const details: readonly number[] = wantLods ? LOD_DETAILS : [1];
+  const buildLevels = (key: string, fn: (b: MeshBuilder) => void, gradient: PartSpec["gradient"]): MeshData[] => details.map((d, i) => buildMesh(recipe.seed, key, fn, d, gradient, i));
   for (const p of ordered) {
     if (!p.mesh) continue;
-    const levels = (wantLods ? LOD_DETAILS : [1]).map((d) => buildMesh(recipe.seed, p.key, p.mesh!, d, p.gradient));
+    const levels = buildLevels(p.key, p.mesh, p.gradient);
     const issues = validateMesh(levels[0]!);
     if (issues.length) throw new InvalidMeshError(p.key, issues.map((i) => i.message).join("; "));
     if (levels[0]!.indices.length === 0) continue;
@@ -151,7 +167,7 @@ export function assemble(recipe: Normalised, spec: AssetSpec, ctx: BuildContext,
     if (ib.items.length > limits.maxInstancesPerBatch) throw new BudgetExceededError("instancesPerBatch", ib.items.length, limits.maxInstancesPerBatch, ib.batch);
     const key = ib.mesh;
     if (!meshes[key]) {
-      const levels = (wantLods ? LOD_DETAILS : [1]).map((d) => buildMesh(recipe.seed, key, ib.build, d, ib.gradient));
+      const levels = buildLevels(key, ib.build, ib.gradient);
       meshes[key] = levels[0]!;
       lods[key] = levels;
     }
@@ -165,9 +181,20 @@ export function assemble(recipe: Normalised, spec: AssetSpec, ctx: BuildContext,
     instances.push({ batch: ib.batch, mesh: key, transforms, tints, count: ib.items.length });
   }
   for (const [k, fn] of Object.entries(spec.extraMeshes ?? {})) {
-    const levels = (wantLods ? LOD_DETAILS : [1]).map((d) => buildMesh(recipe.seed, k, fn, d, undefined));
+    const levels = buildLevels(k, fn, undefined);
     meshes[k] = levels[0]!;
     lods[k] = levels;
+  }
+  // Collapse duplicate LOD levels: keep a level only when it is strictly coarser (fewer triangles
+  // over every mesh of the asset) than the last kept level. Assets whose recipes cannot simplify
+  // further ship fewer levels instead of byte-identical copies.
+  let levelCount = details.length;
+  if (details.length > 1) {
+    const total = (i: number): number => Object.values(lods).reduce((n, l) => n + l[i]!.indices.length / 3, 0);
+    const keep = [0];
+    for (let i = 1; i < details.length; i++) if (total(i) < total(keep[keep.length - 1]!)) keep.push(i);
+    if (keep.length < details.length) for (const k of Object.keys(lods)) lods[k] = keep.map((i) => lods[k]![i]!);
+    levelCount = keep.length;
   }
 
   // Bounds bottom-up
@@ -271,7 +298,8 @@ export function assemble(recipe: Normalised, spec: AssetSpec, ctx: BuildContext,
   let triangles = 0;
   let vertices = 0;
   let bytes = 0;
-  const lodTriangles = [0, 0, 0];
+  // One entry per kept LOD level (without LODs: [LOD0, 0, 0], as before).
+  const lodTriangles: number[] = new Array<number>(wantLods ? levelCount : 3).fill(0);
   for (const [k, m] of Object.entries(meshes)) {
     const s = meshStats(m);
     triangles += s.triangles;

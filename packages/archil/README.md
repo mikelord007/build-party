@@ -38,7 +38,10 @@ const world = new WorldDisk(storage, { diskId: disk.diskId });
   (plus `instanceof` subclasses). Only `Transient` is retried (bounded, exponential backoff + jitter), and only
   for idempotent operations. Archil 409s without a code are marked `ambiguous`.
 - **`WorldDisk`** — layout, blobs, revisions, index, integrity, releases, saves/branches (below).
-- **Handoff** — `JobOutputManifest` (zod), `readJobOutputManifest`, `importJobOutputs`.
+- **Handoff** — `JobOutputManifest` (zod; accepts the worker's full `job-output.json`: `status`, `result`,
+  `worker`, `timings`, ... are typed loosely and preserved; files stay strict; non-`ok` jobs are refused),
+  `readJobOutputManifest`, `parseJobOutputManifest`, `importJobOutputs(source, manifest, disk, { concurrency,
+  transfer, packMaxBytes, probeNode, limits })` → `{ files, importedBytes, stats }`.
 
 ## Capability matrix
 
@@ -65,10 +68,17 @@ const world = new WorldDisk(storage, { diskId: disk.diskId });
   error messages are scrubbed. The auto mount token from `createDisk` is revoked immediately.
 - Branch files and checkpoint reads use raw S3 (`{disk}.{branch}`, `?versionId=`), because the SDK's
   `Disk` targets root only. Directory-marker keys (`…/`) are filtered from listings.
-- `createCheckpoint`: tool sandbox (no mounts, TTL 10 min, `onTimeout: delete`) → `archil version` →
-  one-use 30-min mount token (env only) → `archil mount [--branch]` → `sync` → `checkpoints create` →
-  `unmount` → revoke → destroy (or keep warm: `checkpointer: { keepWarmMs }`). Step timings are
-  returned in `CheckpointInfo.timings`. The CLI is never installed via `curl | sh`.
+- `createCheckpoint`: warm pool of ONE trusted tool sandbox (no mounts, no env, TTL 10 min,
+  `onTimeout: delete`; lazy, reused for `keepWarmMs` — default 120 s, 0 under test runners —, recycled
+  before its TTL, recreated when lost; `prewarmCheckpoints()`; `dispose()` waits and destroys) →
+  one-use 30-min mount token → ONE exec of a constant `sh -c` script with positional args:
+  `mkdir`, `archil mount [--branch]` (token in that process env only, unset after mounting), `sync`,
+  `checkpoints create`, always `unmount` → revoke the token. `fused: false` runs one exec per step.
+  Step timings (incl. `chain.*` from in-guest markers, `warm`) are returned in `CheckpointInfo.timings`.
+  The CLI is never installed via `curl | sh` (missing CLI → `Unsupported`).
+- `download` of a missing guest file → `NotFound` (the SDK wraps `cat`'s error as a 500; only its
+  `No such file` / `Is a directory` / `Permission denied` diagnostics are reclassified, transport
+  failures stay `Transient`).
 - `createBranch` disambiguates 409 with `getBranch` (exists → `AlreadyExists`; else retry "not committed").
 - `exec`: argv only. The transport needs a string, so argv goes through the single audited
   `quoteArgv` (single-quote every word; NUL refused; `eval`/`exec`/`.` refused as argv[0]), tested
@@ -78,6 +88,18 @@ const world = new WorldDisk(storage, { diskId: disk.diskId });
   instead of ~0.25 s, measured live).
 - `fork` refuses any sandbox with mounts (platform 409 `sandbox_fork_mounted`) and waits for the
   source to leave `pending` afterwards.
+
+## Job output import (handoff)
+
+1. one concurrent round of world-disk `stat`s (already stored? external `dependsOn` present?);
+2. Archil (argv sandboxes): ONE `node -e <constant PROBE_SCRIPT> -- <jobDir> <limits> <pack:bytes:path>...`
+   exec that lstat()s, opens with `O_NOFOLLOW|O_NONBLOCK`, fstat()s (same inode), realpath-confines to the
+   job dir and sha256-hashes every output, returning the bytes (base64) of not-yet-stored outputs within
+   `packMaxBytes` (default 256 KiB; larger outputs download in parallel). Every output is validated before anything is stored. No `node` in the
+   guest → `stat` + per-file downloads;
+3. bounded concurrency (default 6): download (unless packed) → length + sha256 re-checked locally →
+   `putBlob`. A stored blob is skipped only if it exists with the declared size AND the sandbox-side hash
+   equals the manifest hash. `stats` reports the path taken.
 
 ## Local providers (labelled `local`, never presented as Archil)
 
@@ -98,15 +120,22 @@ revisions/<revisionId>/manifest.json         immutable, canonical JSON — the c
 revisions/<revisionId>/operations.json       OperationsFile (hash in manifest.checksums)
 objects/<hex>.json  terrain/<hex>.bin  models/<hex>.glb  textures/<hex>.ktx2  audio/<hex>.ogg
 animations/<hex>.glb  behaviours/<hex>.json  recipes/<hex>.json  previews/<hex>.png|webp
+collision/<hex>.bin                          BPCM v1 meshes (magic, version, header/size, indices checked)
 releases/<releaseId>/manifest.json           ReleaseManifest
 saves/<checkpointId>.json                    save record: provider checkpoint ↔ revision + manifest hash
 branch.json                                  identity marker on branches we create
 ```
 `<hex>` is the 64-hex part of `sha256:<hex>`. Blobs are size/magic/JSON/MIME-checked per kind.
 
-- `putBlob(kind, bytes)` (idempotent, race-safe), `getBlob` (hash-verified; bounded LRU cache), `hasBlob`.
+- `putBlob(kind, bytes)` (idempotent, race-safe; ONE create-only write on the happy path, `stat` only when
+  the key exists, wrong-size objects replaced), `getBlob` (hash-verified; bounded LRU cache), `hasBlob`,
+  `statBlob` (one concurrent round of `stat`s). `collision` lookups also find older meshes under `terrain/`.
 - `writeRevision(manifest, operations)` — protocol schemas; every referenced hash must exist on this
-  disk (`MissingDependenciesError`); operations.json then manifest.json written immutably (identical →
+  disk (`MissingDependenciesError`). Default `verifyDependencies: "incremental"`: references in
+  `knownHashes` (e.g. the parent revision's refs) or already seen by this instance (putBlob / getBlob /
+  stat / verify hits; blobs are immutable and never deleted by us) are skipped; the rest get targeted
+  `stat`s (bounded concurrency) — never a folder listing. `"full"` lists every blob folder (strict).
+  operations.json and manifest.json are create-only puts (read back only on AlreadyExists); operations.json then manifest.json written immutably (identical →
   idempotent, different → `Conflict`); then `world.json` head advances.
 - `readRevision`, `listRevisions`, `readWorldIndex`/`writeWorldIndex`, `rebuildIndex()`,
   `findOrphans()` (report only), `verifyRevision()`.

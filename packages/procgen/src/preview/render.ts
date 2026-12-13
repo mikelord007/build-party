@@ -289,12 +289,12 @@ export function previewItemsFromBuilt(built: BuiltAsset, opts: { lod?: number; c
     const local: Mat = p.key === "root" ? IDENTITY.slice() : fromTRS(r.translation, r.rotation, r.scale);
     const m = p.parent ? mul(world.get(p.parent)!, local) : local;
     world.set(p.key, m);
-    const mesh = built.lods[p.key]?.[lod] ?? built.meshes[p.key];
+    const mesh = levelOf(built, p.key, lod);
     if (mesh && mesh.indices.length) items.push({ mesh, matrix: m });
   }
   if (opts.instances !== false) {
     for (const ib of built.instances) {
-      const mesh = built.lods[ib.mesh]?.[lod] ?? built.meshes[ib.mesh]!;
+      const mesh = levelOf(built, ib.mesh, lod)!;
       for (let i = 0; i < ib.count; i++) {
         const o = i * 8;
         const t = ib.transforms;
@@ -308,4 +308,10 @@ export function previewItemsFromBuilt(built: BuiltAsset, opts: { lod?: number; c
     }
   }
   return items;
+}
+
+/** Mesh of `key` at `lod`, clamped to the coarsest level the asset has (assets may ship 1-3 levels). */
+function levelOf(built: BuiltAsset, key: string, lod: number): MeshData | undefined {
+  const levels = built.lods[key];
+  return levels && levels.length ? levels[Math.max(0, Math.min(lod, levels.length - 1))] : built.meshes[key];
 }

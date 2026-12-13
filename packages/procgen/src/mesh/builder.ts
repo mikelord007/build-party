@@ -40,14 +40,25 @@ export class MeshBuilder {
   private tint: RGB = [1, 1, 1];
   /** Level of detail: 1 = full, lower = fewer segments (see {@link seg}). */
   detail = 1;
+  /**
+   * LOD level index (0 = full, 1, 2 = coarsest). Builders drop small details by level:
+   * level >= 1 drops tiny props (sills, loopholes, icicle density), level >= 2 drops crenellations,
+   * pinnacles, banners and other silhouette-irrelevant pieces (see `recipes/kit.ts`).
+   */
+  lod = 0;
 
   constructor(seed: number | string | Rng = 1) {
     this.rng = typeof seed === "object" ? seed : createRng(seed);
   }
 
-  /** Segment count scaled by the LOD detail factor (never below `min`). */
+  /**
+   * Segment count scaled by the LOD detail factor (never below `min`). At LOD level >= 2 the floor
+   * itself is relaxed to ~60% of `min` (never below 3, never above `min`), so round parts keep
+   * getting coarser instead of clamping to the same count as LOD1.
+   */
   seg(n: number, min = 3): number {
-    return Math.max(min, Math.round(n * this.detail));
+    const floor = this.lod >= 2 ? Math.min(min, Math.max(3, Math.round(min * 0.6))) : min;
+    return Math.max(floor, Math.round(n * this.detail));
   }
 
   /** Register (if `def` given) and switch to a material. */

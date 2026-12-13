@@ -136,7 +136,7 @@ export function towerMesh(b: MeshBuilder, o: TowerOpts): void {
     M.use(b, "wall");
     block(b, r * 1.85, h * 0.42, r * 1.85, h * 0.38);
     M.use(b, "woodDark");
-    for (let s = 0; s < 4; s++) {
+    for (let s = 0; s < (b.lod >= 1 ? 0 : 4); s++) {
       b.with(() => {
         b.rotateY(s * HALF_PI);
         b.translate(0, h * 0.55, r * 0.93);
@@ -210,7 +210,7 @@ export function towerMesh(b: MeshBuilder, o: TowerOpts): void {
       spire(b, rr * 1.12, r * 4.2 * k, n, top);
       // four pinnacles on the corbel
       M.use(b, "trim");
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < (b.lod >= 2 ? 0 : 4); i++) {
         const a = phase + (i * TAU) / 4 + PI / 4;
         b.with(() => {
           b.translate(rr * 1.02 * cos(a), top - 0.1, rr * 1.02 * sin(a));
@@ -256,7 +256,7 @@ export function wallMesh(b: MeshBuilder, len: number, wh: number, t: number, loo
     M.use(b, "wall");
     box(b, [0, wh * 0.55, -t / 2 + 0.15], [len, wh, t / 2 - 0.15]);
     M.use(b, "door");
-    const holes = Math.max(1, Math.round(len / 3));
+    const holes = b.lod >= 1 ? 0 : Math.max(1, Math.round(len / 3));
     for (let i = 0; i < holes; i++) boxC(b, (len * (i + 0.5)) / holes, wh * 0.78, t / 2 - 0.13, 0.45, 0.45, 0.06);
     M.use(b, "roof");
     b.with(() => {
@@ -300,13 +300,13 @@ export function wallMesh(b: MeshBuilder, len: number, wh: number, t: number, loo
           [[-0.45, 0, 0], [0.45, 0, 0], [0.45, 0, 1.5], [-0.45, 0, 1.5]],
           [[-0.4, wh * 0.85, 0], [0.4, wh * 0.85, 0], [0.4, wh * 0.85, 0.3], [-0.4, wh * 0.85, 0.3]],
         ], { capStart: true, capEnd: true });
-        cone(b, 0.35, 0.9, 4, { y0: wh * 0.85, phase: PI / 4 });
+        if (b.lod < 2) cone(b, 0.35, 0.9, 4, { y0: wh * 0.85, phase: PI / 4 });
       });
     }
   }
   if (style === "floating-fantasy") {
     M.use(b, "crystal");
-    const n = Math.max(1, Math.round(len / 5));
+    const n = b.lod >= 2 ? 0 : Math.max(1, Math.round(len / 5));
     for (let i = 0; i < n; i++) {
       b.with(() => {
         b.translate((len * (i + 0.5)) / n, wh * 0.45, t / 2 + 0.02);
@@ -348,9 +348,9 @@ export function gateMesh(b: MeshBuilder, g: GateDims, look: CastleLook, turrets 
     M.use(b, "wall");
     box(b, [-g.w / 2, g.h * 0.35, -g.d / 2], [g.w / 2, g.h * 0.85, g.d / 2]);
     M.use(b, "woodDark");
-    // heavy timber gate opening
-    box(b, [-g.archW / 2 - 0.35, 0, g.d / 2 + 0.25], [-g.archW / 2, g.archH + 0.35, g.d / 2 + 0.65]);
-    box(b, [g.archW / 2, 0, g.d / 2 + 0.25], [g.archW / 2 + 0.35, g.archH + 0.35, g.d / 2 + 0.65]);
+    // heavy timber gate opening (the frame is a close-up detail)
+    if (b.lod < 2) box(b, [-g.archW / 2 - 0.35, 0, g.d / 2 + 0.25], [-g.archW / 2, g.archH + 0.35, g.d / 2 + 0.65]);
+    if (b.lod < 2) box(b, [g.archW / 2, 0, g.d / 2 + 0.25], [g.archW / 2 + 0.35, g.archH + 0.35, g.d / 2 + 0.65]);
     box(b, [-g.archW / 2 - 0.6, g.archH, g.d / 2 + 0.2], [g.archW / 2 + 0.6, g.archH + 0.45, g.d / 2 + 0.7]);
     M.use(b, "door");
     box(b, [-g.archW / 2, 0, g.d / 2 + 0.6], [g.archW / 2, g.archH, g.d / 2 + 0.66]);
@@ -376,13 +376,15 @@ export function gateMesh(b: MeshBuilder, g: GateDims, look: CastleLook, turrets 
     plate(b, outline, 0.05);
   });
   M.use(b, theme === "scifi" ? "glow" : "metal");
-  const bars = 4;
+  const bars = b.lod >= 2 ? 0 : 4;
   for (let i = 0; i < bars; i++) {
     const x = -g.archW / 2 + (g.archW * (i + 0.5)) / bars;
     boxC(b, x, g.archH * 0.62, g.d / 2 + 0.1, 0.14, g.archH * 0.5, 0.1);
   }
-  boxC(b, 0, g.archH * 0.75, g.d / 2 + 0.12, g.archW * 0.9, 0.14, 0.1);
-  boxC(b, 0, g.archH * 0.48, g.d / 2 + 0.12, g.archW * 0.95, 0.14, 0.1);
+  if (b.lod < 2) {
+    boxC(b, 0, g.archH * 0.75, g.d / 2 + 0.12, g.archW * 0.9, 0.14, 0.1);
+    boxC(b, 0, g.archH * 0.48, g.d / 2 + 0.12, g.archW * 0.95, 0.14, 0.1);
+  }
   // voussoir trim around the arch
   M.use(b, "trim");
   b.with(() => {
@@ -401,11 +403,13 @@ export function gateMesh(b: MeshBuilder, g: GateDims, look: CastleLook, turrets 
     box(b, [-g.w / 2, g.h - 0.7, g.d / 2], [g.w / 2, g.h - 0.5, g.d / 2 + 0.06]);
   }
   // heraldic banner above the arch
-  M.use(b, "banner");
-  b.with(() => {
-    b.translate(0, g.archH + 0.5, g.d / 2 + 0.02);
-    extrude(b, [[-0.6, 1.6], [0.6, 1.6], [0.6, 0.35], [0, 0], [-0.6, 0.35]], 0.06);
-  });
+  if (b.lod < 2) {
+    M.use(b, "banner");
+    b.with(() => {
+      b.translate(0, g.archH + 0.5, g.d / 2 + 0.02);
+      extrude(b, [[-0.6, 1.6], [0.6, 1.6], [0.6, 0.35], [0, 0], [-0.6, 0.35]], 0.06);
+    });
+  }
   if (style === "gothic") {
     M.use(b, "roof");
     b.with(() => {
@@ -450,9 +454,11 @@ export function bridgeMesh(b: MeshBuilder, w: number, len: number, look: CastleL
   M.use(b, theme === "scifi" ? "metal" : "wood");
   planks(b, w, len, 0.3, 0.55, 0.06);
   M.use(b, theme === "scifi" ? "glow" : "woodDark");
-  // under-beams
-  box(b, [-w / 2 + 0.1, -0.55, 0.1], [-w / 2 + 0.45, -0.3, len - 0.1]);
-  box(b, [w / 2 - 0.45, -0.55, 0.1], [w / 2 - 0.1, -0.3, len - 0.1]);
+  // under-beams (hidden from afar)
+  if (b.lod < 2) {
+    box(b, [-w / 2 + 0.1, -0.55, 0.1], [-w / 2 + 0.45, -0.3, len - 0.1]);
+    box(b, [w / 2 - 0.45, -0.55, 0.1], [w / 2 - 0.1, -0.3, len - 0.1]);
+  }
   M.use(b, "metal");
   box(b, [-w / 2 - 0.05, -0.32, len - 0.45], [w / 2 + 0.05, 0.08, len - 0.15]);
   if (rails) {
@@ -539,7 +545,7 @@ function keepMesh(b: MeshBuilder, k: KeepGeom, look: CastleLook, towerH: number,
       M.use(b, "wall");
       block(b, w, tierH * 0.75, d, y);
       M.use(b, "woodDark");
-      for (let j = -1; j <= 1; j++) boxC(b, j * w * 0.3, y + tierH * 0.45, d / 2 + 0.02, 0.5, 0.6, 0.06);
+      if (b.lod < 1) for (let j = -1; j <= 1; j++) boxC(b, j * w * 0.3, y + tierH * 0.45, d / 2 + 0.02, 0.5, 0.6, 0.06);
       M.use(b, "roof");
       pagodaRoof(b, Math.max(w, d) * 0.72, tierH * (i === 2 ? 1.1 : 0.5), y + tierH * 0.7);
       y += tierH;
@@ -677,7 +683,7 @@ export function floatingRockMesh(b: MeshBuilder, R: number, depth: number, look:
   }
   // small orbiting rocks hang below
   M.use(b, "rock");
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < (b.lod >= 2 ? 0 : 3); i++) {
     const a = (TAU * i) / 3 + 0.7;
     b.with(() => {
       b.translate(R * 0.85 * cos(a), -depth * (0.55 + 0.2 * i), R * 0.85 * sin(a));

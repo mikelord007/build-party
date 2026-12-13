@@ -9,12 +9,18 @@ import { BudgetExceededError, ProcgenError } from "./errors.js";
 import { type GlbAnimation, type GlbNode, writeGlb } from "./glb/writer.js";
 import { checkGlb, glbBudgetsFromLimits } from "./glb/validate.js";
 import { sampleClip } from "./recipes/animation.js";
+import { lodMesh } from "./recipes/assemble.js";
 import { type RecipeInput, build } from "./recipes/registry.js";
 import type { BuildContext, BuiltAsset } from "./recipes/types.js";
 import { contentHashSync } from "./util/sha256.js";
 import { utf8Encode } from "@buildparty/protocol";
 
-export const PROCGEN_GENERATOR = "@buildparty/procgen 0.1.0";
+/**
+ * Generator id written into every GLB (`asset.generator`) and manifest. Bump it whenever generated
+ * bytes change without a recipe params change (recipe `version`s version the params schema).
+ * 0.2.0: distinct LOD levels (LOD2 drops crenellations/small props, duplicate levels collapsed).
+ */
+export const PROCGEN_GENERATOR = "@buildparty/procgen 0.2.0";
 
 /** Licence statement attached to every generated asset and library entry. */
 export const PROCGEN_LICENCE = {
@@ -62,7 +68,7 @@ export function builtToGlb(built: BuiltAsset, opts: GlbExportOptions = {}): Uint
   const node = (key: string): GlbNode => {
     const e = entityByKey.get(key)!;
     const r = built.rest[key]!;
-    const mesh = built.lods[key]?.[lod] ?? built.meshes[key];
+    const mesh = lodMesh(built, key, lod);
     const extras: Record<string, unknown> = {
       part: key,
       name: e.name,
@@ -87,7 +93,7 @@ export function builtToGlb(built: BuiltAsset, opts: GlbExportOptions = {}): Uint
     offScene.push({
       name: "instance-prototypes",
       extras: { note: "Instance prototypes (not in the scene); per-instance transforms are in BuiltAsset.instances." },
-      children: built.instances.map((ib) => ({ name: `proto-${ib.batch}`, mesh: built.lods[ib.mesh]?.[lod] ?? built.meshes[ib.mesh]!, extras: { batch: ib.batch, count: ib.count } })),
+      children: built.instances.map((ib) => ({ name: `proto-${ib.batch}`, mesh: lodMesh(built, ib.mesh, lod)!, extras: { batch: ib.batch, count: ib.count } })),
     });
   }
   const partKeys = new Set(built.parts.map((p) => p.key));
@@ -97,7 +103,7 @@ export function builtToGlb(built: BuiltAsset, opts: GlbExportOptions = {}): Uint
     offScene.push({
       name: "extra-meshes",
       extras: { note: "Alternate meshes (e.g. crop growth stages), not in the scene." },
-      children: extraKeys.map((k) => ({ name: k, mesh: built.lods[k]?.[lod] ?? built.meshes[k]!, extras: { extraMesh: k } })),
+      children: extraKeys.map((k) => ({ name: k, mesh: lodMesh(built, k, lod)!, extras: { extraMesh: k } })),
     });
   }
   const restForGlb = { ...built.rest, root: { translation: [0, 0, 0] as [number, number, number], rotation: [0, 0, 0, 1] as [number, number, number, number], scale: [1, 1, 1] as [number, number, number] } };

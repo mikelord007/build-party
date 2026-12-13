@@ -12,7 +12,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { Archil, type Sandbox, type SandboxMountSpec } from "disk";
-import { InvalidError, LimitExceededError, StorageError, TimeoutError, UnsupportedError } from "../core/errors.js";
+import { ForbiddenError, InvalidError, LimitExceededError, NotFoundError, StorageError, TimeoutError, UnsupportedError } from "../core/errors.js";
 import { createOperationLog, runOp, sanitizeId, type CallOptions, type OperationLog, type RetryPolicy } from "../core/ops.js";
 import { normalizeGuestPath } from "../core/paths.js";
 import { assertNoSecrets, quoteArgv, validateEnv } from "../core/shell.js";
@@ -60,6 +60,28 @@ function toInfo(s: Sandbox): SandboxInfo {
     ...(live && s.maxTtlSeconds ? { expiresAt: new Date(started.getTime() + s.maxTtlSeconds * 1000).toISOString() } : {}),
   };
 }
+
+/**
+ * The SDK downloads with `cat -- "$path"` in the guest and wraps ANY failure in a
+ * `SandboxFileTransferError` (HTTP-like status 500 -> would map to Transient and be retried).
+ * A failure whose message carries `cat`'s own diagnostic for the path is not transient:
+ * missing -> NotFound, directory -> Invalid, permission -> Forbidden. Transport failures
+ * (connection_closed, output gaps, network) keep their transient mapping.
+ */
+export function classifyDownloadError(e: unknown, path: string, mapError: (e: unknown) => StorageError): StorageError {
+  if (e instanceof StorageError) return e;
+  const err = e as { code?: unknown; cause?: unknown; message?: unknown };
+  const isTransfer = err?.code === "SANDBOX_FILE_TRANSFER_FAILED" || (e as Error)?.name === "SandboxFileTransferError";
+  const causeMsg = String((err?.cause as Error | undefined)?.message ?? err?.message ?? "");
+  if (isTransfer && /^cat: /m.test(causeMsg) && !TRANSPORT_RE.test(causeMsg)) {
+    if (/No such file or directory|Not a directory/i.test(causeMsg)) return new NotFoundError(`sandbox file not found: ${path}`, { provider: "archil", cause: e });
+    if (/Is a directory/i.test(causeMsg)) return new InvalidError(`sandbox path is a directory: ${path}`, { provider: "archil", cause: e });
+    if (/Permission denied/i.test(causeMsg)) return new ForbiddenError(`sandbox file is not readable: ${path}`, { provider: "archil", cause: e });
+  }
+  return mapError(e);
+}
+
+const TRANSPORT_RE = /connection_closed|output gap|ECONNRESET|socket hang up|fetch failed|network/i;
 
 export class ArchilSandboxProvider implements SandboxProvider {
   readonly provider = "archil" as const;
@@ -312,7 +334,7 @@ export class ArchilSandboxProvider implements SandboxProvider {
         });
       } catch (e) {
         if (total > o.maxBytes) throw new LimitExceededError(`download exceeds ${o.maxBytes} bytes`, { provider: "archil", cause: e });
-        throw e;
+        throw classifyDownloadError(e, path, this.mapError);
       }
       return new Uint8Array(Buffer.concat(chunks));
     });

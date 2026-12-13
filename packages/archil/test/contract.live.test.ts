@@ -173,6 +173,122 @@ if (!live) {
       await expect(importJobOutputs(source, evil, wd)).rejects.toMatchObject({ code: "Forbidden" });
     });
 
+    it("imports a castle-sized job (7 files, ~755 KB): legacy-style vs fast path; missing download is NotFound", { timeout: 300_000 }, async () => {
+      const pad = (head: Uint8Array, n: number, seed: number) => {
+        const b = new Uint8Array(n);
+        b.set(head);
+        for (let i = head.byteLength; i < n; i++) b[i] = (i * 31 + seed * 17) & 0xff;
+        return b;
+      };
+      const tri = new Uint8Array(16 + 36 + 12);
+      const dv = new DataView(tri.buffer);
+      tri.set(new TextEncoder().encode("BPCM"));
+      dv.setUint32(4, 1, true);
+      dv.setUint32(8, 3, true);
+      dv.setUint32(12, 3, true);
+      [0, 0, 0, 1, 0, 0, 0, 1, 0].forEach((v, i) => dv.setFloat32(16 + i * 4, v, true));
+      [0, 1, 2].forEach((v, i) => dv.setUint32(52 + i * 4, v, true));
+      const mkFiles = (seed: number) => ({
+        "out/model.glb": { kind: "model", bytes: pad(glb(`m${seed}`), 430_000, seed) },
+        "out/model-lod1.glb": { kind: "model", bytes: pad(glb(`l1${seed}`), 150_000, seed) },
+        "out/model-lod2.glb": { kind: "model", bytes: pad(glb(`l2${seed}`), 60_000, seed) },
+        "out/preview-iso.png": { kind: "preview", bytes: pad(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 80_000, seed) },
+        "out/preview-plan.png": { kind: "preview", bytes: pad(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 30_000, seed) },
+        "out/collision.bin": { kind: "collision", bytes: (() => { const t = tri.slice(); new DataView(t.buffer).setFloat32(16, seed, true); return t; })() },
+        "out/recipe.json": { kind: "recipe", bytes: new TextEncoder().encode(JSON.stringify({ seed, pad: "r".repeat(4_800) })) },
+      });
+      const timingsOut: Record<string, unknown> = {};
+      const runJob = async (jobId: string, seed: number) => {
+        const files = mkFiles(seed);
+        for (const [p, f] of Object.entries(files)) await sandboxes.upload(readerId, `/work/jobs/${jobId}/${p}`, f.bytes, { maxBytes: 1_000_000 });
+        return {
+          schemaVersion: 1,
+          kind: "job-output",
+          jobId,
+          files: Object.entries(files).map(([path, f]) => ({ path, sha256: contentHash(f.bytes), bytes: f.bytes.byteLength, kind: f.kind })),
+          // the worker's superset fields are accepted as-is
+          status: "ok",
+          result: { note: "live import benchmark" },
+          timings: { totalMs: 1, steps: [] },
+        };
+      };
+      const source = { kind: "sandbox" as const, provider: sandboxes, sandboxId: readerId };
+      const lap = async <T>(name: string, fn: () => Promise<T>) => {
+        const t0 = performance.now();
+        const out = await fn();
+        timingsOut[name] = Math.round(performance.now() - t0);
+        return out;
+      };
+      // Legacy-style: one file at a time, stat probe, per-file downloads (closest to the old code path).
+      const mLegacy = await runJob("job_bench_legacy", 1);
+      const legacy = await lap("legacyStyleImportMs", () => importJobOutputs(source, mLegacy, wd, { concurrency: 1, transfer: "per-file", probeNode: false }));
+      expect(legacy.files.every((f) => f.status === "imported")).toBe(true);
+      const mFast = await runJob("job_bench_fast", 2);
+      const fast = await lap("fastImportMs", () => importJobOutputs(source, mFast, wd));
+      expect(fast.stats).toMatchObject({ probe: "node" });
+      expect(fast.stats!.packedFiles + fast.stats!.downloadedFiles).toBe(7);
+      const mPacked = await runJob("job_bench_packed", 4);
+      const packedAll = await lap("fastAllPackedImportMs", () => importJobOutputs(source, mPacked, wd, { packMaxBytes: 8 * 1024 * 1024 }));
+      expect(packedAll.stats).toMatchObject({ probe: "node", packedFiles: 7, downloadedFiles: 0 });
+      const mPerFile = await runJob("job_bench_perfile", 3);
+      const perFile = await lap("fastPerFileImportMs", () => importJobOutputs(source, mPerFile, wd, { transfer: "per-file" }));
+      expect(perFile.stats).toMatchObject({ probe: "node", downloadedFiles: 7 });
+      const again = await lap("reimportAllPresentMs", () => importJobOutputs(source, mFast, wd));
+      expect(again.files.every((f) => f.status === "already-present")).toBe(true);
+      for (const m of [mLegacy, mFast, mPerFile]) for (const f of m.files) expect(contentHash(await wd.getBlob(f.sha256))).toBe(f.sha256);
+      timingsOut["files"] = mFast.files.length;
+      timingsOut["bytes"] = mFast.files.reduce((a, f) => a + f.bytes, 0);
+      timingsOut["fastStats"] = fast.stats;
+      const t0 = performance.now();
+      await expect(sandboxes.download(readerId, "/work/jobs/nope/job-output.json", { maxBytes: 1000 })).rejects.toMatchObject({ code: "NotFound" });
+      timingsOut["missingDownloadMs"] = Math.round(performance.now() - t0);
+      extras.push({ name: "import benchmark (7 files)", value: timingsOut });
+    });
+
+    it("back-to-back checkpoints: cold unfused (old path) vs warm tool sandbox (fused chain)", { timeout: 600_000 }, async () => {
+      const results: Record<string, unknown> = {};
+      const cold = new ArchilStorageProvider({ ...opts, log, checkpointer: { keepWarmMs: 0, fused: false, labels: LABELS, namePrefix: "bp-test-ckpt" } });
+      const warm = new ArchilStorageProvider({ ...opts, log, checkpointer: { keepWarmMs: 120_000, labels: LABELS, namePrefix: "bp-test-ckpt" } });
+      try {
+        const coldMs: number[] = [];
+        for (let i = 0; i < 2; i++) {
+          const t0 = performance.now();
+          const info = await cold.createCheckpoint(wd.ref, `cold-${RUN}-${i}`);
+          coldMs.push(Math.round(performance.now() - t0));
+          results[`cold${i}`] = info.timings;
+        }
+        const warmMs: number[] = [];
+        for (let i = 0; i < 3; i++) {
+          const t0 = performance.now();
+          const info = await warm.createCheckpoint(wd.ref, `warm-${RUN}-${i}`);
+          warmMs.push(Math.round(performance.now() - t0));
+          results[`warm${i}`] = info.timings;
+          expect(info.timings!.warm).toBe(i > 0);
+        }
+        expect(new TextDecoder().decode(await storage.readAtCheckpoint(wd.ref, `warm-${RUN}-2`, "world.json"))).toContain("wld_test");
+        results["coldMs"] = coldMs;
+        results["warmMs"] = warmMs;
+        extras.push({ name: "checkpoint burst", value: results });
+      } finally {
+        await cold.dispose();
+        await warm.dispose();
+      }
+      expect(warm.checkpointer!.toolSandbox).toBeUndefined();
+    });
+
+    it("writeRevision: full listing vs incremental (knownHashes) dependency checks", { timeout: 300_000 }, async () => {
+      const { manifest: parent } = await wd.readRevision("rev_1");
+      const r3 = await seedRevision(wd, "rev_bench_full", 3, "rev_2", "bench-full");
+      const r4 = await seedRevision(wd, "rev_bench_incr", 3, "rev_2", "bench-incr");
+      const t0 = performance.now();
+      await new WorldDisk(storage, wd.ref).writeRevision(r3.manifest, r3.operations, { updateIndex: false, verifyDependencies: "full" });
+      const fullMs = Math.round(performance.now() - t0);
+      const t1 = performance.now();
+      await new WorldDisk(storage, wd.ref).writeRevision(r4.manifest, r4.operations, { updateIndex: false, knownHashes: WorldDisk.manifestRefs(parent).map((r) => r.hash) });
+      const incrementalMs = Math.round(performance.now() - t1);
+      extras.push({ name: "writeRevision (fresh instance, updateIndex false)", value: { fullMs, incrementalMs } });
+    });
+
     it("refuses to fork a mounted sandbox; forks an unmounted template and the source leaves pending", { timeout: 240_000 }, async () => {
       await expect(sandboxes.fork(readerId)).rejects.toMatchObject({ code: "Unsupported" });
       const tpl = await sandboxes.create({ name: `${PREFIX}tpl-${RUN}`, timeoutMs: 600_000, onTimeout: "delete", labels: LABELS, vcpu: 1, memoryMiB: 512 });

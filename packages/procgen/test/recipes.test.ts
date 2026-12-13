@@ -34,8 +34,8 @@ describe("every recipe example", () => {
     expect(built.stats.triangles).toBeLessThanOrEqual(DEFAULT_LIMITS.maxTrianglesPerAsset);
     expect(manifest.licence.source).toBe("procedural-original");
     expect(manifest.recipeHash).toBe(built.recipeHash);
-    expect(built.stats.lodTriangles[1]!).toBeLessThanOrEqual(built.stats.lodTriangles[0]!);
-    expect(built.stats.lodTriangles[2]!).toBeLessThanOrEqual(built.stats.lodTriangles[1]!);
+    // assets ship 1..3 LOD levels, each strictly coarser than the previous (duplicates are collapsed)
+    for (let i = 1; i < built.stats.lodTriangles.length; i++) expect(built.stats.lodTriangles[i]!).toBeLessThan(built.stats.lodTriangles[i - 1]!);
     // animation clips reference real parts
     const keys = new Set(built.parts.map((p) => p.key));
     for (const clip of built.animations) for (const tr of clip.tracks) expect(keys.has(tr.part)).toBe(true);

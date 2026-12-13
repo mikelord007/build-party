@@ -36,7 +36,7 @@ export interface PartSpec {
   position?: V3;
   rotation?: Q;
   scale?: V3;
-  /** Geometry in the part's local space; `b.detail` < 1 for lower LODs. */
+  /** Geometry in the part's local space; `b.detail` < 1 and `b.lod` > 0 for lower LODs. */
   mesh?: (b: MeshBuilder) => void;
   /** Disable / tune the vertical grounding gradient (default on, 3 m). */
   gradient?: { base: number; height: number } | false;
@@ -105,7 +105,10 @@ export interface AssetStats {
   entities: number;
   parts: number;
   instances: number;
-  /** Triangles per LOD level, [LOD0, LOD1, LOD2]. */
+  /**
+   * Triangles per shipped LOD level, strictly decreasing ([LOD0] .. [LOD0, LOD1, LOD2]); levels that
+   * would not be coarser than the previous one are collapsed. Built with `lods: false`: [LOD0, 0, 0].
+   */
   lodTriangles: number[];
   /** Root-local bounds of everything. */
   bounds: Bounds;
@@ -125,7 +128,7 @@ export interface BuiltAsset {
   entities: EntityContent[];
   /** LOD0 mesh per part key (`root` for the root's own mesh). */
   meshes: Record<string, MeshData>;
-  /** LOD meshes per part key: [LOD0, LOD1, LOD2]. */
+  /** LOD meshes per mesh key, one per shipped level (`stats.lodTriangles.length`; see `lodMesh`). */
   lods: Record<string, MeshData[]>;
   parts: PartInfo[];
   instances: InstanceBatch[];

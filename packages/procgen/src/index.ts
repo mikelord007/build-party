@@ -18,7 +18,7 @@ export * from "./recipes/define.js";
 export * from "./recipes/registry.js";
 export * from "./recipes/animation.js";
 export * from "./recipes/palette.js";
-export { assemble, LOD_DETAILS, DESIGN_BUDGETS, encodeCollisionMesh, makeCollisionMesh, type BudgetClass } from "./recipes/assemble.js";
+export { assemble, LOD_DETAILS, lodMesh, DESIGN_BUDGETS, encodeCollisionMesh, makeCollisionMesh, type BudgetClass } from "./recipes/assemble.js";
 export { childId, BUILTIN_BEHAVIOURS, builtinBehaviourDoc, builtinBehaviourRef, behaviour, type BuiltinBehaviour } from "./recipes/common.js";
 export { castleRecipe, towerRecipe, gateRecipe, wallRecipe, bridgeRecipe, CASTLE_STYLES, CastleParams, BridgeParams } from "./recipes/castle.js";
 export { houseRecipe, villagePropRecipe, villageRecipe, HOUSE_VARIANTS, VILLAGE_PROPS, HouseParams, VillagePropParams, VillageParams } from "./recipes/village.js";
