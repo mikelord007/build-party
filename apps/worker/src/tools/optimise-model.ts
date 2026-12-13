@@ -180,7 +180,7 @@ async function run(ctx: ToolContext, a: Args, env: ToolEnv): Promise<Result> {
     }
     const cm = hull ? makeCollisionMesh(hull.positions, hull.indices) : makeCollisionMesh(...(Object.values(boxMesh(bnd)) as [number[], number[]]));
     let collisionFile: FileRef | null = null;
-    if (kind === "convex") collisionFile = ref(await w.write("collision.bpcm", cm.bytes, { kind: "terrain", mime: "application/octet-stream" }));
+    if (kind === "convex") collisionFile = ref(await w.write("collision.bpcm", cm.bytes, { kind: "collision", mime: "application/octet-stream" }));
 
     const name = a.name;
     const glb = writeGlb({

@@ -1,78 +1,197 @@
 /**
- * /w/:id and /join/:code. Invites are redeemed through the ApiClient (mock offline: only tokens
- * starting "local" exist). Real worlds need apps/server, so a world id that isn't the local
- * sandbox gets an honest card instead of a fake world.
+ * Entry routes for shared worlds (all against the real server):
+ *   /w/:id       open a world you're a member of (guest session on first visit; name/look picker once)
+ *   /join#token  inspect an invite, pick name / colour / look, redeem, enter
+ *   /recover#t   owner recovery link: sign back in on this browser
+ * Secrets travel in the URL fragment (never sent to the server in a request line or Referer) and are
+ * dropped from the address bar as soon as they're read.
  */
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import type { Role } from "@buildparty/protocol";
-import { api, apiIsLocal } from "../lib/apiClient";
-import { ApiError, errorCopy } from "../lib/api";
+import { api } from "../lib/apiClient";
+import { ApiError, type PublicConfig, errorCopy } from "../lib/api";
 import { navigate } from "../lib/router";
-import { personStore } from "../lib/identity";
+import { type LocalPerson, personStore } from "../lib/identity";
 import { useStore } from "../lib/store";
-import { Button } from "../ui/primitives";
+import { toast } from "../ui/primitives";
+import { adoptSession, ensurePerson, hasPickedProfile, markProfilePicked, saveProfile } from "../net/identity";
 import { EntryError, JoinCard } from "./JoinCard";
 
-type State = { kind: "loading" } | { kind: "invite"; worldId: string; role: Role } | { kind: "gone" } | { kind: "offline-world" } | { kind: "error"; message: string };
+const WorldScreen = lazy(() => import("../world/WorldScreen"));
 
-export default function WorldEntry({ worldId, inviteCode }: { worldId?: string; inviteCode?: string }) {
+function takeFragment(): string {
+  const raw = typeof location !== "undefined" ? location.hash.replace(/^#/, "") : "";
+  if (raw && typeof history !== "undefined") history.replaceState(history.state, "", location.pathname + location.search);
+  return decodeURIComponent(raw);
+}
+
+function goneCopy(e: unknown): { title: string; line: string } {
+  if (e instanceof ApiError) {
+    if (e.code === "inviteExpired") return { title: "This invite has expired", line: "Ask whoever sent it for a new link." };
+    if (e.code === "inviteRevoked") return { title: "This invite was turned off", line: "Ask whoever sent it for a new link." };
+    if (e.code === "inviteUsedUp") return { title: "This invite has been used up", line: "Ask whoever sent it for a new link." };
+    if (e.kind === "notFound") return { title: "This invite isn't valid", line: "Check you copied the whole link, or ask for a new one." };
+  }
+  return { title: "We couldn't open this invite", line: errorCopy(e) };
+}
+
+// ------------------------------------------------------------------------------------------ /w/:id
+
+type WorldState =
+  | { kind: "loading" }
+  | { kind: "pick"; title: string; ownerName: string; role: Role }
+  | { kind: "enter"; title: string; role: Role; config: PublicConfig | null }
+  | { kind: "error"; title: string; line: string };
+
+export default function WorldRoute({ worldId }: { worldId: string }) {
   const person = useStore(personStore);
-  const [state, setState] = useState<State>({ kind: "loading" });
+  const [state, setState] = useState<WorldState>({ kind: "loading" });
+  const [config, setConfig] = useState<PublicConfig | null>(null);
+
   useEffect(() => {
     let live = true;
-    if (worldId === "wld_sandbox") {
-      navigate("/sandbox", { replace: true });
+    void import("../world/WorldScreen");
+    (async () => {
+      try {
+        await ensurePerson(api);
+        const [info, cfg] = await Promise.all([api.world(worldId), api.publicConfig().catch(() => null)]);
+        if (!live) return;
+        setConfig(cfg);
+        const role = info.world.role;
+        if (!hasPickedProfile()) setState({ kind: "pick", title: info.world.title, ownerName: role === "owner" ? "You" : "the owner", role });
+        else setState({ kind: "enter", title: info.world.title, role, config: cfg });
+      } catch (e) {
+        if (!live) return;
+        if (e instanceof ApiError && (e.kind === "notFound" || e.kind === "forbidden")) setState({ kind: "error", title: "You don't have access to this world", line: "It may have been deleted, or you need an invite link from its owner." });
+        else setState({ kind: "error", title: "We couldn't open this world", line: errorCopy(e) });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [worldId]);
+
+  if (state.kind === "enter")
+    return (
+      <Suspense fallback={<div className="route-fallback" aria-busy="true" />}>
+        <WorldScreen key={worldId} person={{ ...person, role: state.role }} worldName={state.title} net={{ api, worldId, config: state.config }} />
+      </Suspense>
+    );
+  return (
+    <main className="join-page">
+      <div className="join-page__backdrop" aria-hidden="true" />
+      {state.kind === "loading" && <div className="route-fallback" aria-busy="true" />}
+      {state.kind === "error" && <EntryError title={state.title} line={state.line} />}
+      {state.kind === "pick" && (
+        <JoinCard
+          worldName={state.title}
+          ownerName={state.ownerName}
+          role={state.role}
+          here={[]}
+          initialName={person.name === "Guest" ? "" : person.name}
+          initialLook={person.look}
+          onJoin={async ({ name, look }) => {
+            try {
+              await saveProfile(api, name, look);
+              markProfilePicked();
+              setState({ kind: "enter", title: state.title, role: state.role, config });
+            } catch (e) {
+              toast(errorCopy(e));
+            }
+          }}
+        />
+      )}
+    </main>
+  );
+}
+
+// ------------------------------------------------------------------------------------------ /join
+
+type JoinState =
+  | { kind: "loading" }
+  | { kind: "card"; token: string; worldId: string; title: string; ownerName: string; role: Role }
+  | { kind: "error"; title: string; line: string };
+
+export function JoinRoute({ legacyCode }: { legacyCode?: string }) {
+  const person = useStore(personStore);
+  const [state, setState] = useState<JoinState>({ kind: "loading" });
+  useEffect(() => {
+    let live = true;
+    const token = legacyCode ?? takeFragment();
+    if (!token) {
+      setState({ kind: "error", title: "This invite link is incomplete", line: "Check you copied the whole link, or ask for a new one." });
       return;
     }
-    if (worldId) {
-      setState(apiIsLocal ? { kind: "offline-world" } : { kind: "error", message: "Joining live worlds isn't wired to the room yet." });
-      return;
-    }
-    api.redeemInvite(inviteCode ?? "").then(
-      (r) => live && setState({ kind: "invite", worldId: r.worldId, role: r.role }),
-      (e) => live && setState(e instanceof ApiError && e.kind === "notFound" ? { kind: "gone" } : { kind: "error", message: errorCopy(e) }),
+    void import("../world/WorldScreen");
+    // Inspecting needs a session (the server rate-limits and audits per person): a guest is made first.
+    ensurePerson(api)
+      .then(() => api.inspectInvite(token))
+      .then(
+      (i) => live && setState({ kind: "card", token, worldId: i.worldId, title: i.worldTitle, ownerName: i.ownerName ?? "the owner", role: i.role }),
+      (e) => live && setState({ kind: "error", ...goneCopy(e) }),
     );
     return () => {
       live = false;
     };
-  }, [worldId, inviteCode]);
+  }, [legacyCode]);
 
   return (
     <main className="join-page">
       <div className="join-page__backdrop" aria-hidden="true" />
       {state.kind === "loading" && <div className="route-fallback" aria-busy="true" />}
-      {state.kind === "gone" && <EntryError title="This world isn't here any more" line="The link may be old, or the owner removed it." />}
-      {state.kind === "error" && <EntryError title="We couldn't open this world" line={state.message} />}
-      {state.kind === "offline-world" && (
-        <div className="join-card" data-surface="paper" data-testid="entry-offline">
-          <img className="join-card__logo" src="/brand/logo-light.svg" alt="Build Party" height={56} />
-          <h1 className="join-card__world">This world lives on the server</h1>
-          <p className="muted">Shared worlds need the Build Party server, which isn't connected here. You can try everything in the local sandbox.</p>
-          <div className="row">
-            <Button variant="primary" size="lg" onClick={() => navigate("/sandbox")}>
-              Open the local sandbox
-            </Button>
-            <Button onClick={() => navigate("/")}>Go to Home</Button>
-          </div>
-        </div>
-      )}
-      {state.kind === "invite" && (
+      {state.kind === "error" && <EntryError title={state.title} line={state.line} />}
+      {state.kind === "card" && (
         <JoinCard
-          worldName="Sandbox island"
-          ownerName="The sandbox"
+          worldName={state.title}
+          ownerName={state.ownerName}
           role={state.role}
           here={[]}
-          initialName={person.name}
+          initialName={person.name === "Guest" ? "" : person.name}
           initialLook={person.look}
-          local
-          note={<p className="note">This invite was redeemed by the local mock API. You'll enter the single-player sandbox.</p>}
-          onJoin={({ name, look }) => {
-            personStore.set((p) => ({ ...p, name, look, role: state.role }));
-            sessionStorage.setItem("bp.sandbox.joined", "1");
-            navigate("/sandbox");
+          onJoin={async ({ name, look }) => {
+            try {
+              personStore.set((p: LocalPerson) => ({ ...p, name, look }));
+              const { fresh } = await ensurePerson(api);
+              if (!fresh) await saveProfile(api, name, look);
+              markProfilePicked();
+              const r = await api.redeemInvite(state.token);
+              navigate(`/w/${r.worldId}`, { replace: true });
+            } catch (e) {
+              const g = goneCopy(e);
+              if (e instanceof ApiError && (e.kind === "gone" || e.kind === "notFound")) setState({ kind: "error", ...g });
+              else toast(errorCopy(e));
+            }
           }}
         />
       )}
+    </main>
+  );
+}
+
+// --------------------------------------------------------------------------------------- /recover
+
+export function RecoverRoute() {
+  const [error, setError] = useState<{ title: string; line: string } | null>(null);
+  useEffect(() => {
+    const token = takeFragment();
+    if (!token) {
+      setError({ title: "This recovery link is incomplete", line: "Check you copied the whole link." });
+      return;
+    }
+    api.recover(token).then(
+      (s) => {
+        adoptSession(s);
+        markProfilePicked();
+        toast(`Welcome back, ${s.identity.displayName}.`);
+        navigate("/", { replace: true });
+      },
+      (e) => setError(e instanceof ApiError && (e.kind === "gone" || e.kind === "notFound" || e.kind === "unauthorised") ? { title: "This recovery link doesn't work any more", line: "Recovery links work once and expire. Make a new one from a browser where you're still signed in." } : { title: "We couldn't sign you back in", line: errorCopy(e) }),
+    );
+  }, []);
+  return (
+    <main className="join-page">
+      <div className="join-page__backdrop" aria-hidden="true" />
+      {error ? <EntryError title={error.title} line={error.line} /> : <div className="route-fallback" aria-busy="true" />}
     </main>
   );
 }

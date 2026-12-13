@@ -195,6 +195,12 @@ export interface EditSink {
   redo(): Promise<EditResult>;
   undoState(): UndoState;
   subscribeUndo(listener: (state: UndoState) => void): Unsubscribe;
+  /** Live permission (a shared world's role can change mid-session). Absent = always. */
+  canEdit?(): boolean;
+  /** A direct-manipulation drag of `ids` started (shared worlds take a short soft lock). */
+  beginDrag?(ids: readonly string[]): void;
+  /** The drag ended (committed or cancelled). */
+  endDrag?(): void;
 }
 
 // ---------------------------------------------------------------------------------------------

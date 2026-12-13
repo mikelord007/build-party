@@ -2,8 +2,9 @@
  * Routes. The 3D engine (playcanvas) is only reachable through lazy imports, so Home stays light.
  *   /                Home
  *   /sandbox         Offline single-player sandbox (internal dev route; join card first)
- *   /w/:id           World entry (no server yet: explains and offers the local sandbox)
- *   /join/:code      Invite redemption via the API client (mock offline)
+ *   /w/:id           A shared world on the server (live room)
+ *   /join#token      Invite: inspect, pick name / look, redeem, enter (/join/:code kept for old links)
+ *   /recover#token   Owner recovery link
  *   /dev/components  Static component gallery with fixtures
  */
 import { Component, type ReactNode, Suspense, lazy, useEffect } from "react";
@@ -15,6 +16,8 @@ import { NotFound } from "./routes/NotFound";
 
 const SandboxRoute = lazy(() => import("./routes/SandboxRoute"));
 const WorldEntry = lazy(() => import("./routes/WorldEntry"));
+const JoinRoute = lazy(() => import("./routes/WorldEntry").then((m) => ({ default: m.JoinRoute })));
+const RecoverRoute = lazy(() => import("./routes/WorldEntry").then((m) => ({ default: m.RecoverRoute })));
 const DevComponents = lazy(() => import("./routes/DevComponents"));
 
 class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -54,7 +57,9 @@ export function App() {
   if (path === "/") page = <Home />;
   else if (path === "/sandbox") page = <SandboxRoute />;
   else if ((m = match("/w/:id", path))) page = <WorldEntry worldId={m.id!} />;
-  else if ((m = match("/join/:code", path))) page = <WorldEntry inviteCode={m.code!} />;
+  else if (path === "/join") page = <JoinRoute />;
+  else if ((m = match("/join/:code", path))) page = <JoinRoute legacyCode={m.code!} />;
+  else if (path === "/recover") page = <RecoverRoute />;
   else if (path === "/dev/components") page = <DevComponents />;
   else page = <NotFound />;
   return (

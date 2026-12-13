@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Root dev/e2e scripts run with tsx. ESM on purpose: as CommonJS, tsx would load the server's room runtime twice (require + import) and rooms would not attach."
+}

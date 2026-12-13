@@ -24,7 +24,11 @@ async function sampleAt(page: Page, id: string): Promise<[number, number, number
   const png = await page.getByTestId("world-canvas").screenshot();
   return page.evaluate(
     async ({ b64, x, y }) => {
-      const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+      // No fetch(data:): the served app's CSP refuses it.
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
       const c = new OffscreenCanvas(bmp.width, bmp.height);
       const g = c.getContext("2d")!;
       g.drawImage(bmp, 0, 0);

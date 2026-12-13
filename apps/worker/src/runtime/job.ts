@@ -24,7 +24,7 @@ export const IN_DIR = "in";
 export const JOB_SCHEMA_VERSION = 1 as const;
 
 /** Blob kinds understood by the world disk (`@buildparty/archil` BLOB_KIND_NAMES). */
-export const OUTPUT_KINDS = ["object", "terrain", "model", "texture", "audio", "animation", "behaviour", "recipe", "preview"] as const;
+export const OUTPUT_KINDS = ["object", "terrain", "model", "texture", "audio", "animation", "behaviour", "recipe", "preview", "collision"] as const;
 export type OutputKind = (typeof OUTPUT_KINDS)[number];
 
 /** Same rule as the archil handoff: relative, `[A-Za-z0-9._-]` segments, no `.`/`..`. */

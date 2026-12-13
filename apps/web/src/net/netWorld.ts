@@ -1,0 +1,498 @@
+/**
+ * Networked WorldSource + EditSink over the world room.
+ *
+ * Authority is the server: the document only changes from `world.snapshot` and `edit.committed`
+ * (applied strictly in revision order; a gap sends `world.resync` and holds later operations until
+ * it is filled). Proposals, undo and redo are messages; their promises settle from the room's answer
+ * (`edit.committed` with the same operation id, `edit.rejected`, `edit.conflict`). Nothing is applied
+ * optimistically to the document: the engine only previews drags locally until the commit arrives.
+ *
+ * Model GLBs and collision meshes are fetched by hash before the first snapshot is shown; entities
+ * that arrive later render as honest placeholders until their bytes are in, then swap.
+ */
+import {
+  type AppliedOperation,
+  type ClientProposal,
+  type EditRejectionCode,
+  type Entity,
+  type OperationLog,
+  type UndoStacks,
+  type WorldSnapshot as WireSnapshot,
+  type WorldState,
+  appendOperation,
+  createId,
+  createOperationLog,
+  createUndoStacks,
+  recordOperation,
+  userStack,
+} from "@buildparty/protocol";
+import type { EditResult, EditSink, UndoState, WorldEvent, WorldSnapshot, WorldSource } from "../engine/sources";
+import { createStore, type Store } from "../lib/store";
+import type { AssetLoader } from "./assets";
+import { ReplayError, applyCommitted, terrainDirty } from "./replay";
+
+export interface ConflictCard {
+  operationId: string;
+  label: string;
+  /** Field-level conflicts the person can see: who changed what to which value. */
+  items: { id: string | null; name: string; field: string; mine: unknown; theirs: unknown; theirAuthor: string | null }[];
+  deleted: { id: string; name: string; candidates: { id: string; name: string }[] }[];
+  choices: ("keepMine" | "keepTheirs" | "retarget" | "cancel")[];
+  people: Record<string, { displayName: string; colour: string }>;
+}
+
+export interface SaveState {
+  /** Proposals sent and not yet answered. */
+  pending: number;
+  /** Last revision we know is durable (server acks are sent after the commit). */
+  revision: number;
+  at: number;
+  /** Last edit -> ack latency in ms (own edits). */
+  lastAckMs: number | null;
+}
+
+interface Pending {
+  resolve: (r: EditResult) => void;
+  label: string;
+  sentAt: number;
+  timer: ReturnType<typeof setTimeout>;
+  kind: "propose" | "undo" | "redo" | "resolve";
+}
+
+export interface NetWorldDeps {
+  userId: string;
+  send: (type: string, payload: unknown) => boolean;
+  canEdit: () => boolean;
+  assets: AssetLoader;
+  /** Called after assets for already-applied entities arrive (physics resync). */
+  onAssetsLoaded?: () => void;
+}
+
+const REJECT_COPY: Partial<Record<EditRejectionCode, string>> = {
+  forbidden: "Your role can't change this world.",
+  rateLimited: "That's a lot of edits at once. Give it a second.",
+  leaseLost: "This world is moving to another server. Try again in a moment.",
+  unavailable: "That change couldn't be saved. Try again.",
+  nothingToUndo: "Nothing to undo",
+  nothingToRedo: "Nothing to redo",
+  unknownOperation: "That edit is too old to undo here.",
+  invalid: "That change doesn't fit this world any more.",
+};
+
+export class NetWorld implements WorldSource, EditSink {
+  private state: WorldState | null = null;
+  private readonly listeners = new Set<(e: WorldEvent) => void>();
+  private readonly undoListeners = new Set<(s: UndoState) => void>();
+  private stacks: UndoStacks = createUndoStacks(50);
+  private log: OperationLog = createOperationLog(2000);
+  private readonly pending = new Map<string, Pending>();
+  /** Operations that arrived ahead of a gap, keyed by revision. */
+  private readonly ahead = new Map<number, AppliedOperation>();
+  private resyncAsked = 0;
+  private queue: Promise<void> = Promise.resolve();
+  private disposed = false;
+  private readonly loading = new Set<string>();
+  /** Applied operations in order since join (history panel, activity feed). */
+  readonly history: AppliedOperation[] = [];
+  readonly conflicts: Store<ConflictCard[]> = createStore<ConflictCard[]>([]);
+  readonly saved: Store<SaveState> = createStore<SaveState>({ pending: 0, revision: 0, at: Date.now(), lastAckMs: null });
+  /** Remote -> local commit observations (for the perf doc): operationId -> receive time. */
+  readonly commitTimes = new Map<string, number>();
+  readonly counters = { snapshots: 0, committed: 0, gaps: 0, resyncs: 0, rejected: 0, conflicts: 0 };
+  private readonly snapshotWaiters: (() => void)[] = [];
+  manifestHash: string | null = null;
+
+  constructor(private readonly deps: NetWorldDeps) {}
+
+  get ready(): boolean {
+    return this.state !== null;
+  }
+
+  get worldState(): WorldState {
+    if (!this.state) throw new Error("world not loaded yet");
+    return this.state;
+  }
+
+  /** Resolves when the first snapshot (and its assets) is in. */
+  whenReady(): Promise<void> {
+    return this.state ? Promise.resolve() : new Promise((r) => this.snapshotWaiters.push(r));
+  }
+
+  // --------------------------------------------------------------------------- room messages
+
+  onMessage(type: string, payload: unknown): boolean {
+    switch (type) {
+      case "world.snapshot":
+        this.enqueue(() => this.applySnapshot(payload as WireSnapshot));
+        return true;
+      case "edit.committed": {
+        const m = payload as { operation: AppliedOperation; manifestHash?: string };
+        this.commitTimes.set(m.operation.operationId, performance.now());
+        if (this.commitTimes.size > 500) this.commitTimes.delete(this.commitTimes.keys().next().value as string);
+        this.enqueue(() => this.applyOperation(m.operation, m.manifestHash ?? null));
+        return true;
+      }
+      case "world.resync": {
+        const m = payload as { mode: "operations"; operations: AppliedOperation[] } | { mode: "snapshot"; state: WorldState };
+        if (m.mode === "operations") for (const op of m.operations) this.enqueue(() => this.applyOperation(op, null));
+        else this.enqueue(() => this.applySnapshot({ revision: m.state.revision, revisionId: null, manifestHash: null, state: m.state, terrainHeights: null, assets: [] }));
+        this.enqueue(async () => {
+          this.resyncAsked = 0;
+          this.drainAhead();
+        });
+        return true;
+      }
+      case "edit.rejected":
+        this.onRejected(payload as { operationId: string; code?: EditRejectionCode; message?: string; reservedBy?: { userId: string } });
+        return true;
+      case "edit.conflict":
+        this.onConflict(payload as { operationId: string; report: { changes: unknown[]; reads: unknown[] }; choices: ConflictCard["choices"]; people?: ConflictCard["people"] });
+        return true;
+      case "reserve.state":
+        this.onReserveState(payload as { reservationId: string; status: string });
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** Ask for everything after our revision (after a reconnect into the same seat the room does this itself). */
+  requestResync(): void {
+    const known = this.state?.revision ?? null;
+    if (this.deps.send("world.resync", { knownRevision: known })) this.resyncAsked = Date.now();
+  }
+
+  private enqueue(fn: () => Promise<void> | void): void {
+    this.queue = this.queue.then(fn).catch((err) => console.error("world update failed", err));
+  }
+
+  private async applySnapshot(s: WireSnapshot): Promise<void> {
+    if (this.disposed) return;
+    this.counters.snapshots++;
+    this.deps.assets.branchId = s.state.branchId;
+    this.deps.assets.noteAssets(s.assets);
+    const entities = Object.values(s.state.entities);
+    const first = this.state === null;
+    if (first) {
+      // First load: fetch dependencies behind the loading screen (bounded wait; placeholders after).
+      await Promise.race([this.deps.assets.preload(entities), new Promise((r) => setTimeout(r, 15000))]);
+    } else void this.deps.assets.preload(entities).then(() => this.afterAssets(entities.map((e) => e.id)));
+    if (this.disposed) return;
+    const prev = this.state;
+    this.state = s.state;
+    this.manifestHash = s.manifestHash;
+    for (const [rev] of this.ahead) if (rev <= s.state.revision) this.ahead.delete(rev);
+    if (prev) this.emitDiff(prev, s.state);
+    this.markSaved(s.state.revision);
+    if (first) for (const w of this.snapshotWaiters.splice(0)) w();
+    this.drainAhead();
+  }
+
+  private emitDiff(prev: WorldState, next: WorldState): void {
+    for (const [id, e] of Object.entries(prev.entities)) if (!next.entities[id]) this.emit({ type: "entity.remove", id, previous: e });
+    for (const [id, e] of Object.entries(next.entities)) {
+      const before = prev.entities[id];
+      if (!before) this.emit({ type: "entity.add", entity: e });
+      else if (before.version !== e.version || JSON.stringify(before) !== JSON.stringify(e)) this.emit({ type: "entity.update", entity: e, previous: before });
+    }
+    if (JSON.stringify(prev.environment) !== JSON.stringify(next.environment)) this.emit({ type: "environment", environment: next.environment });
+    if (JSON.stringify(prev.terrain) !== JSON.stringify(next.terrain)) this.emit({ type: "terrain", edits: next.terrain.edits, dirty: null });
+    this.emit({ type: "revision", revision: next.revision });
+  }
+
+  private async applyOperation(op: AppliedOperation, manifestHash: string | null): Promise<void> {
+    if (this.disposed || !this.state) {
+      if (this.state === null) this.ahead.set(op.revision, op);
+      return;
+    }
+    const cur = this.state.revision;
+    if (op.revision <= cur) {
+      // Already applied (duplicate delivery, or resync overlap): still settle our own promise.
+      this.settle(op);
+      return;
+    }
+    if (op.revision > cur + 1) {
+      this.ahead.set(op.revision, op);
+      this.counters.gaps++;
+      if (!this.resyncAsked || Date.now() - this.resyncAsked > 3000) {
+        this.counters.resyncs++;
+        this.requestResync();
+      }
+      return;
+    }
+    let next: WorldState;
+    try {
+      next = applyCommitted(this.state, op);
+    } catch (err) {
+      if (err instanceof ReplayError) {
+        console.warn("replay failed, asking for a snapshot", err.message);
+        if (this.deps.send("world.resync", { knownRevision: null })) this.resyncAsked = Date.now();
+        return;
+      }
+      throw err;
+    }
+    const prev = this.state;
+    this.state = next;
+    if (manifestHash) this.manifestHash = manifestHash;
+    this.stacks = recordOperation(this.stacks, op);
+    this.log = appendOperation(this.log, op);
+    this.history.push(op);
+    if (this.history.length > 500) this.history.splice(0, this.history.length - 500);
+    this.counters.committed++;
+    this.emitRecords(prev, op);
+    this.emit({ type: "revision", revision: next.revision });
+    this.markSaved(next.revision);
+    this.settle(op);
+    const us = this.undoState();
+    for (const l of [...this.undoListeners]) l(us);
+    // Dependencies of new / changed entities: placeholders now, swap when the bytes arrive.
+    const touched = op.records.flatMap((r) => (r.op === "add" ? [r.entity] : r.op === "set" && r.field.startsWith("assets") ? [next.entities[r.id]].filter(Boolean) as Entity[] : []));
+    if (touched.length && !this.deps.assets.ready(touched)) {
+      for (const e of touched) this.loading.add(e.id);
+      void this.deps.assets.preload(touched).then(() => this.afterAssets(touched.map((e) => e.id)));
+    }
+  }
+
+  private afterAssets(ids: string[]): void {
+    if (this.disposed || !this.state) return;
+    for (const id of ids) {
+      const e = this.state.entities[id];
+      if (e && this.loading.delete(id)) this.emit({ type: "entity.update", entity: e, previous: e });
+    }
+    this.deps.onAssetsLoaded?.();
+  }
+
+  /** Entity ids still waiting for their model / collision bytes. */
+  get loadingIds(): ReadonlySet<string> {
+    return this.loading;
+  }
+
+  private drainAhead(): void {
+    if (!this.state) return;
+    for (;;) {
+      const next = this.ahead.get(this.state.revision + 1);
+      if (!next) break;
+      this.ahead.delete(next.revision);
+      void this.applyOperation(next, null);
+    }
+    for (const [rev] of this.ahead) if (rev <= this.state.revision) this.ahead.delete(rev);
+  }
+
+  private emitRecords(prev: WorldState, op: AppliedOperation): void {
+    const s = this.state!;
+    let env = false;
+    let terrain = false;
+    const updated = new Set<string>();
+    for (const r of op.records) {
+      switch (r.op) {
+        case "add": {
+          const e = s.entities[r.entity.id];
+          if (e) this.emit({ type: "entity.add", entity: e });
+          break;
+        }
+        case "set":
+        case "move":
+        case "behaviour.attach":
+        case "behaviour.detach":
+          updated.add(r.id);
+          break;
+        case "delete":
+          for (const e of r.entities) if (prev.entities[e.id]) this.emit({ type: "entity.remove", id: e.id, previous: e });
+          break;
+        case "env.set":
+          env = true;
+          break;
+        case "terrain.edit":
+        case "terrain.revert":
+          terrain = true;
+          break;
+        default:
+          break;
+      }
+    }
+    for (const id of updated) {
+      const e = s.entities[id];
+      const before = prev.entities[id];
+      if (e && before) this.emit({ type: "entity.update", entity: e, previous: before });
+    }
+    if (env) this.emit({ type: "environment", environment: s.environment });
+    if (terrain) this.emit({ type: "terrain", edits: s.terrain.edits, dirty: terrainDirty(op) });
+  }
+
+  private markSaved(revision: number): void {
+    this.saved.set((v) => ({ ...v, revision, at: Date.now() }));
+  }
+
+  // --------------------------------------------------------------------------- settle
+
+  private settle(op: AppliedOperation): void {
+    const p = this.pending.get(op.operationId);
+    if (!p) return;
+    this.pending.delete(op.operationId);
+    clearTimeout(p.timer);
+    const ms = performance.now() - p.sentAt;
+    this.saved.set((v) => ({ ...v, pending: this.pending.size, lastAckMs: Math.round(ms) }));
+    p.resolve({ ok: true, revision: op.revision, operationId: op.operationId, label: op.label });
+  }
+
+  private fail(operationId: string, r: Extract<EditResult, { ok: false }>): void {
+    const p = this.pending.get(operationId);
+    if (!p) return;
+    this.pending.delete(operationId);
+    clearTimeout(p.timer);
+    this.saved.set((v) => ({ ...v, pending: this.pending.size }));
+    p.resolve(r);
+  }
+
+  private onRejected(m: { operationId: string; code?: EditRejectionCode; message?: string }): void {
+    this.counters.rejected++;
+    const code = m.code ?? "invalid";
+    const kind = code === "nothingToUndo" || code === "nothingToRedo" ? "nothing" : code === "invalid" ? "invalid" : "unavailable";
+    this.fail(m.operationId, { ok: false, kind, message: code === "reserved" || code === "invalid" ? (m.message ?? REJECT_COPY[code] ?? "That change wasn't applied.") : (REJECT_COPY[code] ?? m.message ?? "That change wasn't applied."), detail: { code } });
+  }
+
+  private onConflict(m: { operationId: string; report: { changes: unknown[]; reads: unknown[] }; choices: ConflictCard["choices"]; people?: ConflictCard["people"] }): void {
+    this.counters.conflicts++;
+    const label = this.pending.get(m.operationId)?.label ?? "Your change";
+    const s = this.state;
+    const name = (id: string | null | undefined) => (id && s?.entities[id]?.name) || "something";
+    const items: ConflictCard["items"] = [];
+    const deleted: ConflictCard["deleted"] = [];
+    for (const a of [...m.report.changes, ...m.report.reads] as Record<string, unknown>[]) {
+      if (a["class"] === "conflict:value") {
+        const author = a["currentAuthor"] as { userId: string } | null;
+        items.push({ id: (a["id"] as string) ?? null, name: name(a["id"] as string), field: String(a["field"]), mine: a["proposed"], theirs: a["current"], theirAuthor: author?.userId ?? null });
+      } else if (a["class"] === "conflict:deleted") {
+        deleted.push({ id: String(a["id"]), name: String(a["id"]), candidates: ((a["retargetCandidates"] as string[]) ?? []).map((id) => ({ id, name: name(id) })) });
+      }
+    }
+    this.conflicts.set((list) => [...list.filter((c) => c.operationId !== m.operationId), { operationId: m.operationId, label, items, deleted, choices: m.choices, people: m.people ?? {} }]);
+    this.fail(m.operationId, { ok: false, kind: "conflict", message: "Someone changed this first. Choose which version to keep.", detail: { operationId: m.operationId } });
+  }
+
+  /** Answer a conflict card. keepMine / retarget re-submit under a fresh operation id. */
+  resolveConflict(operationId: string, choice: ConflictCard["choices"][number], retargetId?: string): Promise<EditResult> {
+    const card = this.conflicts.get().find((c) => c.operationId === operationId);
+    this.conflicts.set((list) => list.filter((c) => c.operationId !== operationId));
+    const newOperationId = createId("operation");
+    const msg = { operationId, choice, ...(retargetId ? { retargetId } : {}), ...(choice === "keepMine" || choice === "retarget" ? { newOperationId } : {}) };
+    if (!this.deps.send("edit.resolve", msg)) return Promise.resolve({ ok: false, kind: "unavailable", message: "You're offline. Try again when you're back." });
+    if (choice === "keepTheirs" || choice === "cancel") return Promise.resolve({ ok: false, kind: "nothing", message: choice === "keepTheirs" ? "Kept their version." : "Cancelled." });
+    return this.track(newOperationId, card?.label ?? "Resolve", "resolve");
+  }
+
+  private track(operationId: string, label: string, kind: Pending["kind"]): Promise<EditResult> {
+    return new Promise<EditResult>((resolve) => {
+      const timer = setTimeout(() => this.fail(operationId, { ok: false, kind: "unavailable", message: "The server didn't answer. Your change may not have been saved." }), 15000);
+      this.pending.set(operationId, { resolve, label, sentAt: performance.now(), timer, kind });
+      this.saved.set((v) => ({ ...v, pending: this.pending.size }));
+    });
+  }
+
+  // --------------------------------------------------------------------------- WorldSource
+
+  snapshot(): WorldSnapshot {
+    const s = this.worldState;
+    return { worldId: s.worldId, branchId: s.branchId, revision: s.revision, terrain: { descriptor: s.terrain.descriptor, edits: s.terrain.edits }, environment: s.environment, entities: Object.values(s.entities), instanceBatches: [] };
+  }
+
+  subscribe(listener: (event: WorldEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(e: WorldEvent): void {
+    for (const l of [...this.listeners]) l(e);
+  }
+
+  // --------------------------------------------------------------------------- EditSink
+
+  context(): { worldId: string; branchId: string; baseRevision: number; userId: string } {
+    const s = this.worldState;
+    return { worldId: s.worldId, branchId: s.branchId, baseRevision: s.revision, userId: this.deps.userId };
+  }
+
+  canEdit(): boolean {
+    return this.deps.canEdit();
+  }
+
+  private drag: { reservationId: string; timer: ReturnType<typeof setInterval> } | null = null;
+  /** Reservation answers seen (diagnostics / tests). */
+  readonly reservations = { granted: 0, denied: 0, renewed: 0, released: 0 };
+
+  /** Soft-lock what we're dragging so a collaborator's edit to it waits (renewed while held). */
+  beginDrag(ids: readonly string[]): void {
+    this.endDrag();
+    if (!ids.length || !this.deps.canEdit()) return;
+    const reservationId = createId("operation").replace(/^op_/, "res_");
+    if (!this.deps.send("reserve.acquire", { reservationId, purpose: "drag", target: { kind: "entities", ids: ids.slice(0, 64) }, ttlMs: 4000 })) return;
+    const timer = setInterval(() => this.deps.send("reserve.renew", { reservationId, ttlMs: 4000 }), 2500);
+    this.drag = { reservationId, timer };
+  }
+
+  endDrag(): void {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    clearInterval(d.timer);
+    this.deps.send("reserve.release", { reservationId: d.reservationId });
+  }
+
+  onReserveState(m: { reservationId: string; status: string }): void {
+    if (m.status === "granted") this.reservations.granted++;
+    else if (m.status === "denied") this.reservations.denied++;
+    else if (m.status === "renewed") this.reservations.renewed++;
+    else if (m.status === "released") this.reservations.released++;
+  }
+
+  propose(proposal: ClientProposal): Promise<EditResult> {
+    if (!this.deps.canEdit()) return Promise.resolve({ ok: false, kind: "invalid", message: "Your role can't change this world." });
+    const p = this.track(proposal.operationId, proposal.label ?? "Change", "propose");
+    if (!this.deps.send("edit.propose", proposal)) this.fail(proposal.operationId, { ok: false, kind: "unavailable", message: "You're offline. That change wasn't saved." });
+    return p;
+  }
+
+  private undoRedo(kind: "undo" | "redo"): Promise<EditResult> {
+    if (!this.deps.canEdit()) return Promise.resolve({ ok: false, kind: "nothing", message: "Your role can't change this world." });
+    const operationId = createId("operation");
+    const st = this.undoState();
+    const p = this.track(operationId, (kind === "undo" ? st.undoLabel : st.redoLabel) ?? kind, kind);
+    if (!this.deps.send(kind === "undo" ? "edit.undo" : "edit.redo", { operationId })) this.fail(operationId, { ok: false, kind: "unavailable", message: "You're offline. Try again when you're back." });
+    return p;
+  }
+
+  undo(): Promise<EditResult> {
+    return this.undoRedo("undo");
+  }
+
+  redo(): Promise<EditResult> {
+    return this.undoRedo("redo");
+  }
+
+  undoState(): UndoState {
+    const s = userStack(this.stacks, this.deps.userId);
+    const u = s.undo[s.undo.length - 1];
+    const r = s.redo[s.redo.length - 1];
+    return { canUndo: Boolean(u), canRedo: Boolean(r), undoLabel: u?.label ?? null, redoLabel: r?.label ?? null };
+  }
+
+  subscribeUndo(listener: (state: UndoState) => void): () => void {
+    this.undoListeners.add(listener);
+    return () => this.undoListeners.delete(listener);
+  }
+
+  /** Environment edits through the normal undoable path (env.set with before). */
+  setEnvironment(field: string, value: unknown, label: string): Promise<EditResult> {
+    const s = this.worldState;
+    const before = field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), s.environment);
+    return this.propose({ schemaVersion: 1, operationId: createId("operation"), worldId: s.worldId, branchId: s.branchId, baseRevision: s.revision, label, reads: [], changes: [{ op: "env.set", field, before: before as never, value: value as never }] } as ClientProposal);
+  }
+
+  dispose(): void {
+    this.endDrag();
+    this.disposed = true;
+    for (const [id] of this.pending) this.fail(id, { ok: false, kind: "unavailable", message: "Left the world." });
+    this.listeners.clear();
+    this.undoListeners.clear();
+  }
+}

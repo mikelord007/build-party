@@ -1,6 +1,8 @@
 /**
- * The world route: full-screen canvas + HUD. Owns one sandbox (offline seams) and one WorldView
- * per mount; both are disposed on unmount (StrictMode double mount and route changes are safe).
+ * The world route: full-screen canvas + HUD. Owns one session (the offline sandbox, or a live shared
+ * world over the room) and one WorldView per mount; both are disposed on unmount (StrictMode double
+ * mount and route changes are safe). A shared world joins and waits for its first snapshot before the
+ * renderer is created, so the view always starts from real state.
  * This module is only reached through a lazy import, so playcanvas stays out of the Home bundle.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -14,24 +16,31 @@ import { focusManager } from "../lib/focus";
 import { announce } from "../lib/announcer";
 import { rememberWorld } from "../lib/time";
 import type { LocalPerson } from "../lib/identity";
+import { ApiError, type ApiClient, type PublicConfig, errorCopy } from "../lib/api";
 import { toast } from "../ui/primitives";
 import { LoadingScreen, loadingStatus } from "../routes/LoadingScreen";
 import { createHudStore, feedPrune, feedPush, initialHud } from "./hudStore";
 import { Hud, type WorldCtx } from "./hud";
+import type { WorldSession } from "./session";
+import type { NetSession } from "../net/session";
 
 export interface WorldScreenProps {
   person: LocalPerson;
   worldName: string;
-  /** Start Empty: no fixture, no demo bots. */
-  empty: boolean;
-  /** Initial weather for screenshots / tests (?weather=snow). */
+  /** Start Empty: no fixture, no demo bots (sandbox only). */
+  empty?: boolean;
+  /** Initial weather for screenshots / tests (?weather=snow, sandbox only). */
   weather?: "clear" | "rain" | "snow" | "fog";
   timeOfDay?: number;
+  /** A shared world on the server. Absent = the offline sandbox. */
+  net?: { api: ApiClient; worldId: string; config: PublicConfig | null };
 }
 
 const isTouch = () => typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
 
-export default function WorldScreen({ person, worldName, empty, weather, timeOfDay }: WorldScreenProps) {
+type Dbg = { sandbox?: unknown; net?: unknown; entityScreen?: (id: string) => { x: number; y: number } | null; entityWorld?: (id: string) => [number, number, number] | null; view?: unknown };
+
+export default function WorldScreen({ person, worldName, empty = false, weather, timeOfDay, net }: WorldScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
   const store = useMemo(() => createHudStore(initialHud({ firstVisit: !settingsStore.get().controlsSeen, touch: isTouch() })), []);
@@ -40,51 +49,76 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
   const hud = useStore(store);
   const [fadeDone, setFadeDone] = useState(false);
   const [things, setThings] = useState(0);
+  const [joining, setJoining] = useState(!!net);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     let cleanup: (() => void) | null = null;
     let cancelled = false;
-    // The sandbox (and the procgen generators it builds the showcase with) is its own chunk.
-    void import("../sandbox").then(({ createSandbox }) => {
-      if (cancelled) return;
-      const sandbox: Sandbox = createSandbox({
-        identity: { id: person.id, name: person.name || "You", look: person.look, role: person.role },
-        fixtures: !empty,
-        timeOfDay: timeOfDay ?? 18.5,
+    if (net) {
+      setJoining(true);
+      void import("../net/session").then(async ({ NetSession }) => {
+        if (cancelled) return;
+        const session = new NetSession(net.api, net.worldId, { id: person.id, name: person.name || "You", look: person.look, role: person.role });
+        cleanup = () => session.dispose();
+        try {
+          await session.start();
+        } catch (err) {
+          if (cancelled) return;
+          session.dispose();
+          cleanup = null;
+          store.set((s) => ({ ...s, error: err instanceof ApiError ? errorCopy(err) : String((err as Error)?.message ?? err) }));
+          return;
+        }
+        if (cancelled) return;
+        setJoining(false);
+        cleanup = start(canvas, session, session);
       });
-      cleanup = start(canvas, sandbox);
-    });
+    } else {
+      // The sandbox (and the procgen generators it builds the showcase with) is its own chunk.
+      void import("../sandbox").then(({ createSandbox }) => {
+        if (cancelled) return;
+        const sandbox: Sandbox = createSandbox({
+          identity: { id: person.id, name: person.name || "You", look: person.look, role: person.role },
+          fixtures: !empty,
+          timeOfDay: timeOfDay ?? 18.5,
+        });
+        const session: WorldSession = { ...sandbox, kind: "local", net: null };
+        cleanup = start(canvas, session, null, sandbox);
+      });
+    }
     return () => {
       cancelled = true;
       cleanup?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attempt]);
+  }, [attempt, net?.worldId]);
 
-  function start(canvas: HTMLCanvasElement, sandbox: Sandbox): () => void {
+  function start(canvas: HTMLCanvasElement, session: WorldSession, netSession: NetSession | null, sandbox?: Sandbox): () => void {
     const settings = settingsStore.get();
-    if (weather && weather !== "clear") void sandbox.setWeather(weather, 0.8);
-    const snap = sandbox.world.snapshot();
+    if (!netSession && weather && weather !== "clear") void session.setWeather(weather, 0.8);
+    const snap = session.world.snapshot();
     setThings(snap.entities.length + snap.instanceBatches.reduce((n, b) => n + b.matrices.length / 16, 0));
     const names = new Map<string, string>([[person.id, person.name || "You"]]);
     const view: WorldView = createWorldView(canvas, {
-      world: sandbox.world,
-      players: sandbox.players,
-      input: sandbox.players,
-      edits: person.role === "owner" || person.role === "builder" ? sandbox.world : null,
-      meshes: sandbox.meshes,
+      world: session.world,
+      players: session.players,
+      input: session.players,
+      // Shared worlds gate edits live by role (the server is the authority either way).
+      edits: netSession ? session.world : person.role === "owner" || person.role === "builder" ? session.world : null,
+      meshes: session.meshes,
       palette: readPaletteFromCss(),
       labelHost: labelsRef.current,
       reducedMotion: effectiveReducedMotion(settings),
       quality: settings.quality,
-      mode: "build",
-      userName: (id) => names.get(id) ?? (id === "usr_sandbox_seed" ? "Sandbox fixture" : "Someone"),
+      mode: netSession && !netSession.canEdit ? "play" : "build",
+      userName: (id) => (netSession ? netSession.personOf(id).name : (names.get(id) ?? (id === "usr_sandbox_seed" ? "Sandbox fixture" : "Someone"))),
     });
     view.setBiggerLabels(settings.biggerLabels);
     view.setSensitivity(settings.lookSensitivity, settings.invertY);
-    view.setRemoteSelections(sandbox.remoteSelections());
+    view.setRemoteSelections(session.remoteSelections());
+    if (netSession && !netSession.canEdit) store.set((s) => ({ ...s, mode: "play", tab: "team", promptCollapsed: true }));
 
     const offs: (() => void)[] = [];
     const ev = view.events;
@@ -92,7 +126,8 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
     offs.push(
       ev.on("ready", () => {
         store.set((s) => ({ ...s, ready: true }));
-        announce(`${worldName} is ready. You're in Build mode. Press Tab to reach the controls.`);
+        const mode = store.get().mode === "play" ? "Play" : "Build";
+        announce(`${worldName} is ready. You're in ${mode} mode. Press Tab to reach the controls.`);
         canvas.focus({ preventScroll: true });
       }),
     );
@@ -106,20 +141,38 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
     offs.push(
       ev.on("edit", ({ result, label }) => {
         if (!result.ok) {
+          // Conflicts open a card (shared worlds); everything else is a toast with the server's reason.
+          if (result.kind === "conflict" && netSession) return;
           if (result.kind !== "nothing") toast(result.kind === "conflict" ? "Someone changed that first. Your change wasn't applied." : result.message);
           return;
         }
-        store.set((s) => ({ ...s, saved: { revision: result.revision, at: Date.now() }, feed: feedPush(s.feed, { id: result.operationId, actor: person.name || "You", slot: person.look.colourSlot, what: result.label || label, at: Date.now() }) }));
+        store.set((s) => ({ ...s, saved: { revision: result.revision, at: Date.now() }, feed: netSession ? s.feed : feedPush(s.feed, { id: result.operationId, actor: person.name || "You", slot: person.look.colourSlot, what: result.label || label, at: Date.now() }) }));
         if (/^Delete/.test(result.label)) toast(`${result.label.replace(/^Delete/, "Deleted")}.`, { label: "Undo", run: () => void view.undo() }, 8000);
       }),
     );
-    offs.push(sandbox.world.subscribeUndo((u) => store.set((s) => ({ ...s, undo: u }))));
+    offs.push(session.world.subscribeUndo((u) => store.set((s) => ({ ...s, undo: u }))));
     offs.push(
-      sandbox.world.subscribe((e) => {
+      session.world.subscribe((e) => {
         if (e.type === "revision") store.set((s) => ({ ...s, saved: { revision: e.revision, at: Date.now() } }));
       }),
     );
-    store.set((s) => ({ ...s, undo: sandbox.world.undoState(), saved: { revision: snap.revision, at: Date.now() } }));
+    store.set((s) => ({ ...s, undo: session.world.undoState(), saved: { revision: snap.revision, at: Date.now() } }));
+
+    if (netSession) {
+      netSession.attachView(view);
+      offs.push(netSession.onActivity((a) => store.set((s) => ({ ...s, feed: feedPush(s.feed, a) }))));
+      offs.push(
+        netSession.onRoleChange((role) => {
+          const canEdit = role === "owner" || role === "builder";
+          if (!canEdit && store.get().mode === "build") {
+            view.setMode("play");
+            store.set((s) => ({ ...s, mode: "play", tab: "team", promptCollapsed: true, selection: [] }));
+          }
+          toast(canEdit ? "You can build here now." : role === "player" ? "The owner changed your role to player. You can still play." : "The owner changed your role. You're watching now.");
+        }),
+      );
+      rememberWorld({ id: net!.worldId, title: worldName, editedAt: Date.now(), people: [] });
+    }
 
     // Single focus manager: typing never moves the avatar (spec 4.1).
     const fm = focusManager();
@@ -144,44 +197,46 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
     );
     const prune = setInterval(() => store.set((s) => ({ ...s, feed: feedPrune(s.feed, Date.now(), s.feedPaused) })), 1000);
     offs.push(() => clearInterval(prune));
-    if (!empty) {
+    if (sandbox && !empty) {
       const bots = sandbox.players.remotes(performance.now());
       for (const b of bots) store.set((s) => ({ ...s, feed: feedPush(s.feed, { id: `join-${b.id}`, actor: b.name, slot: b.look.colourSlot, what: "joined (demo bot, local)", at: Date.now() }) }));
     }
-    rememberWorld({ id: "wld_sandbox", title: worldName, editedAt: Date.now(), people: [] });
+    if (sandbox) rememberWorld({ id: "wld_sandbox", title: worldName, editedAt: Date.now(), people: [] });
     // Test/diagnostic hooks (the e2e suite clicks real screen points from these).
-    const dbg = window.__bpDebug as (typeof window.__bpDebug & { sandbox?: unknown; entityScreen?: (id: string) => { x: number; y: number } | null }) | undefined;
+    const dbg = window.__bpDebug as (typeof window.__bpDebug & Dbg) | undefined;
     if (dbg) {
-      dbg.sandbox = sandbox;
-      (dbg as unknown as { entityWorld?: (id: string) => [number, number, number] | null }).entityWorld = (id: string) => {
+      if (sandbox) dbg.sandbox = sandbox;
+      if (netSession) dbg.net = netSession;
+      dbg.view = view;
+      const centre = (id: string): [number, number, number] | null => {
         try {
-          const b = worldBounds(sandbox.world.worldState, id);
+          const b = worldBounds(session.world.worldState, id);
           return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
         } catch {
           return null;
         }
       };
+      dbg.entityWorld = centre;
       dbg.entityScreen = (id: string) => {
-        try {
-          const b = worldBounds(sandbox.world.worldState, id);
-          return view.project([(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2]);
-        } catch {
-          return null;
-        }
+        const c = centre(id);
+        return c ? view.project(c) : null;
       };
       offs.push(() => {
-        if (dbg.sandbox === sandbox) {
+        if (dbg.view === view) {
           dbg.sandbox = undefined;
+          dbg.net = undefined;
+          dbg.view = undefined;
           dbg.entityScreen = undefined;
+          dbg.entityWorld = undefined;
         }
       });
     }
-    setCtx({ view, sandbox, store, person, worldName, names });
+    setCtx({ view, session, store, person, worldName, names, config: net?.config ?? null });
     return () => {
       for (const o of offs) o();
       fm.setCanvas(null);
       view.dispose();
-      sandbox.dispose();
+      session.dispose();
       setCtx(null);
     };
   }
@@ -192,22 +247,22 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
     return () => clearTimeout(t);
   }, [hud.ready]);
 
-  const status = loadingStatus(hud.progress.stage, timeOfDay ?? 18.5, things, false);
+  const status = joining ? "Finding your friends…" : loadingStatus(hud.progress.stage, timeOfDay ?? 18.5, things, !!net);
   return (
-    <div className="world" data-mode={hud.mode} data-testid="world">
+    <div className="world" data-mode={hud.mode} data-testid="world" data-kind={net ? "net" : "local"}>
       <canvas ref={canvasRef} className="world__canvas" tabIndex={0} role="application" aria-label="World view" aria-describedby="world-help" data-testid="world-canvas" />
       <p id="world-help" className="sr-only">
-        Local sandbox. Walk with W A S D or the arrow keys, jump with Space. Press Enter to talk to your agent, Tab to reach the controls, F1 for all keys.
+        {net ? "Shared world." : "Local sandbox."} Walk with W A S D or the arrow keys, jump with Space. Press Enter to talk, Tab to reach the controls, F1 for all keys.
       </p>
       <div ref={labelsRef} className="labels-host" aria-hidden="true" />
       {ctx && hud.ready && <Hud ctx={ctx} />}
       {!fadeDone && (
         <LoadingScreen
           worldName={worldName}
-          status={hud.ready ? status : status}
-          fraction={hud.progress.fraction}
+          status={status}
+          fraction={joining ? 0.05 : hud.progress.fraction}
           slot={person.look.colourSlot}
-          failed={hud.error ? `We couldn't start this world. ${hud.error}` : null}
+          failed={hud.error ? `We couldn't open this world. ${hud.error}` : null}
           onRetry={() => {
             store.set((s) => ({ ...s, ready: false, error: null, progress: { stage: "device", fraction: 0 } }));
             setFadeDone(false);

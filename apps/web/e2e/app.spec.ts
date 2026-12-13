@@ -37,19 +37,20 @@ test.describe("home", () => {
     await page.screenshot({ path: `${SCREENS}desktop-home.png` });
   });
 
-  test("Start Empty goes to an empty local sandbox", async ({ page }) => {
+  test("Start Empty creates a real empty world on the server", async ({ page }) => {
     await seedSettings(page);
     await page.goto("/");
     await page.getByTestId("start-empty").click();
-    await expect(page).toHaveURL(/\/sandbox\?empty=1/);
-    await expect(page.getByTestId("join-card")).toBeVisible();
-    await expect(page.getByTestId("join-card")).toContainText(/local/i);
+    await expect(page).toHaveURL(/\/w\/[^/?#]+/, { timeout: 30_000 });
+    await expect(page.getByTestId("join-card")).toBeVisible({ timeout: 30_000 });
     await waitAvatarPreview(page);
     await page.screenshot({ path: `${SCREENS}desktop-join.png` });
     await page.getByTestId("join-name").fill("Priya");
     await page.getByTestId("join-submit").click();
     await waitReady(page);
-    expect((await debug(page)).entities).toBe(0);
+    // A server "empty" world holds only its spawn point.
+    expect((await debug(page)).entities).toBeLessThanOrEqual(1);
+    await expect(page.locator(".world")).toHaveAttribute("data-kind", "net");
   });
 });
 

@@ -7,8 +7,14 @@
 import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type ClientProposal, type Entity, createId, worldBounds } from "@buildparty/protocol";
 import type { WorldView, HoverInfo, Tool } from "../engine/worldView";
-import type { Sandbox } from "../sandbox";
+import type { Role } from "@buildparty/protocol";
 import type { Vec3 } from "../engine/sources";
+import type { WorldSession } from "./session";
+import type { PublicConfig } from "../lib/api";
+import { createStore } from "../lib/store";
+import { ConflictCards, ConnectionBanner, NetSharePanel } from "./netPanels";
+import { avatarOf, slotOfColour } from "../net/look";
+import type { ChatLine, Participant } from "../net/session";
 import type { Target } from "../engine/targets";
 import type { GizmoMode } from "../engine/gizmo";
 import { DEFAULT_ALBEDOS } from "../engine/palette";
@@ -27,11 +33,27 @@ import { type HudState, type Message, feedVisible, promptEscape, savedLine } fro
 
 export interface WorldCtx {
   view: WorldView;
-  sandbox: Sandbox;
+  session: WorldSession;
   store: Store<HudState>;
   person: LocalPerson;
   worldName: string;
   names: Map<string, string>;
+  /** Server provenance labels (shared worlds). */
+  config: PublicConfig | null;
+}
+
+const EDIT_ROLES: readonly Role[] = ["owner", "builder"];
+
+/** The live role: the room's (it can change mid-session) or the sandbox person's. */
+function useRole(ctx: WorldCtx): Role {
+  const st = useMemo(() => ctx.session.net?.role ?? createStore<Role>(ctx.person.role), [ctx]);
+  return useStore(st);
+}
+
+/** Display name for a user id: room participants first, then names seen this session. */
+function nameOf(ctx: WorldCtx, userId: string): string {
+  if (ctx.session.net) return ctx.session.net.personOf(userId).name;
+  return ctx.names.get(userId) ?? (userId === "usr_sandbox_seed" ? "Sandbox fixture" : "Someone");
 }
 
 type SetHud = (fn: (s: HudState) => HudState) => void;
@@ -64,7 +86,7 @@ function playerStyle(slot: number): CSSProperties {
 
 function entityCentre(ctx: WorldCtx, id: string): Vec3 | null {
   try {
-    const b = worldBounds(ctx.sandbox.world.worldState, id);
+    const b = worldBounds(ctx.session.world.worldState, id);
     return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
   } catch {
     return null;
@@ -72,7 +94,7 @@ function entityCentre(ctx: WorldCtx, id: string): Vec3 | null {
 }
 
 function proposalFor(ctx: WorldCtx, changes: ClientProposal["changes"], label: string): ClientProposal {
-  const c = ctx.sandbox.world.context();
+  const c = ctx.session.world.context();
   return { schemaVersion: 1, operationId: createId("operation"), worldId: c.worldId, branchId: c.branchId, baseRevision: c.baseRevision, label, reads: [], changes } as ClientProposal;
 }
 
@@ -81,6 +103,7 @@ function proposalFor(ctx: WorldCtx, changes: ClientProposal["changes"], label: s
 export function Hud({ ctx }: { ctx: WorldCtx }) {
   const { view, store } = ctx;
   const hud = useStore(store);
+  const role = useRole(ctx);
   const set: SetHud = (fn) => store.set(fn);
   const inputCtx = useInputContext();
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -237,7 +260,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
     <div ref={hudRef} className={cx("hud", gizmo.active && "is-dragging")} data-testid="hud" data-context={inputCtx}>
       <IdentityGroup ctx={ctx} hud={hud} set={set} />
       <div className="hud-top-centre">
-        <ModeSwitch mode={hud.mode} onChange={setMode} canBuild={ctx.person.role === "owner" || ctx.person.role === "builder"} />
+        <ModeSwitch mode={hud.mode} onChange={setMode} canBuild={EDIT_ROLES.includes(role)} />
         {hud.lockPill && (
           <div className="lock-pill" role="status" data-testid="lock-pill">
             Click the world to look around again
@@ -299,7 +322,10 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
       {hud.panel === "inspector" && <Inspector ctx={ctx} hud={hud} onClose={() => set((s) => ({ ...s, panel: null }))} />}
       {hud.panel === "find" && <FindSheet ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} />}
       {hud.panel === "look" && <LookSheet ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} />}
-      {hud.panel === "share" && (
+      {ctx.session.net && <ConnectionBanner session={ctx.session.net} />}
+      {ctx.session.net && <ConflictCards session={ctx.session.net} />}
+      {hud.panel === "share" && ctx.session.net && <NetSharePanel session={ctx.session.net} worldName={ctx.worldName} onClose={() => set((s) => ({ ...s, panel: null }))} />}
+      {hud.panel === "share" && !ctx.session.net && (
         <SharePanel
           worldName={ctx.worldName}
           local
@@ -313,7 +339,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
       {hud.panel === "publish" && (
         <PublishDialog
           initialTitle={ctx.worldName}
-          local
+          local={!ctx.session.net}
           published={false}
           checks={[
             { label: "Has a title", state: "pass" },
@@ -323,7 +349,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
           ]}
           onClose={() => set((s) => ({ ...s, panel: null }))}
           onPublish={async () => {
-            throw new Error("Publishing needs the Build Party server. Nothing was published.");
+            throw new Error(ctx.session.net ? "Publishing isn't connected to this screen yet. Nothing was published." : "Publishing needs the Build Party server. Nothing was published.");
           }}
         />
       )}
@@ -371,7 +397,8 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
       {extra}
     </button>
   );
-  const needsServer = (what: string) => () => toast(`${what} needs the Build Party server. The sandbox keeps everything in this tab.`);
+  const needsServer = (what: string) => () => toast(ctx.session.net ? `${what} isn't connected to this screen yet. Every change is already saved as a version in History.` : `${what} needs the Build Party server. The sandbox keeps everything in this tab.`);
+  const role = useRole(ctx);
   const panel = (p: HudState["panel"]) => () => set((s) => ({ ...s, panel: p }));
   return (
     <div className="hud-group hud-identity glass">
@@ -392,11 +419,15 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
       <span className="world-name" title={ctx.worldName}>
         {ctx.worldName}
       </span>
-      <Badge kind="local">Local</Badge>
-      <button type="button" className="saved" onClick={panel("history")} aria-label="World saved. Open history" title={savedLine(hud.saved, now)} data-testid="saved-status">
-        <span className="saved__dot" aria-hidden="true" />
-        <span className="saved__text">Saved</span>
-      </button>
+      <ProvenanceBadge ctx={ctx} />
+      {ctx.session.net ? (
+        <NetSaved ctx={ctx} onOpen={panel("history")} />
+      ) : (
+        <button type="button" className="saved" onClick={panel("history")} aria-label="World saved. Open history" title={savedLine(hud.saved, now)} data-testid="saved-status" data-state="saved">
+          <span className="saved__dot" aria-hidden="true" />
+          <span className="saved__text">Saved</span>
+        </button>
+      )}
       {hud.menuOpen && (
         <div
           ref={menu}
@@ -420,14 +451,14 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
           data-testid="menu"
         >
           <div className="menu__head" aria-hidden="true">
-            <img src="/brand/symbol.svg" alt="" width={24} height={24} /> Build Party <Badge kind="local">Local mode</Badge>
+            <img src="/brand/symbol.svg" alt="" width={24} height={24} /> Build Party {ctx.session.net ? <ProvenanceBadge ctx={ctx} /> : <Badge kind="local">Local mode</Badge>}
           </div>
           {item("Home", () => navigate("/"))}
           <hr />
           {item("Save a named version…", needsServer("Named saves"))}
           {item("History", panel("history"))}
           {item("Fork World", needsServer("Fork World"))}
-          {ctx.person.role === "owner" && item("Publish", panel("publish"))}
+          {role === "owner" && item("Publish", panel("publish"))}
           <hr />
           {item("Your look", panel("look"))}
           {item("Controls", () => set((s) => ({ ...s, controlsOpen: true })))}
@@ -438,6 +469,38 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
         </div>
       )}
     </div>
+  );
+}
+
+/** Honest provenance: LOCAL sandbox, or the server's storage label (local disk / cloud). */
+function ProvenanceBadge({ ctx }: { ctx: WorldCtx }) {
+  if (!ctx.session.net) return <Badge kind="local">Local</Badge>;
+  const st = ctx.config?.provenance.storage;
+  const ai = ctx.config?.provenance.ai;
+  const title = [st ? `Storage: ${st.label}` : null, ai ? `Agent: ${ai.label}${ai.fixture ? " (fixture)" : ""}` : null].filter(Boolean).join(" · ");
+  return (
+    // Short labels keep the identity group clear of the centred mode switch; the title carries detail.
+    <span title={title} aria-label={title} role="note" data-testid="provenance">
+      <Badge kind={st?.cloud ? "cloud" : "local"}>{st?.cloud ? "Cloud" : "Local"}</Badge>
+      {ai?.fixture && <Badge kind="fixture">Fixture AI</Badge>}
+    </span>
+  );
+}
+
+/** Saved status from real acks: Saving… while proposals are in flight, Offline while disconnected. */
+function NetSaved({ ctx, onOpen }: { ctx: WorldCtx; onOpen: () => void }) {
+  const net = ctx.session.net!;
+  const saved = useStore(net.world.saved);
+  const status = useStore(net.status);
+  const offline = status.status !== "live";
+  const state = offline ? "offline" : saved.pending > 0 ? "saving" : "saved";
+  const text = state === "offline" ? (status.status === "offline" ? "Offline" : "Reconnecting…") : state === "saving" ? "Saving…" : "Saved";
+  const title = state === "saved" ? `Saved on the server · version ${saved.revision}${saved.lastAckMs !== null ? ` · last edit confirmed in ${saved.lastAckMs} ms` : ""}` : state === "saving" ? "Waiting for the server to confirm your change" : "Changes can't be saved until you're back online";
+  return (
+    <button type="button" className={cx("saved", `saved--${state}`)} onClick={onOpen} aria-label={`${text}. Open history`} title={title} data-testid="saved-status" data-state={state}>
+      <span className="saved__dot" aria-hidden="true" />
+      <span className="saved__text">{text}</span>
+    </button>
   );
 }
 
@@ -462,18 +525,24 @@ function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
   const settings = useStore(settingsStore);
   const [people, setPeople] = useState<{ id: string; name: string; slot: number; demo: boolean; pos: Vec3 | null }[]>([]);
   const [open, setOpen] = useState(false);
+  const net = ctx.session.net;
   useEffect(() => {
     const read = () => {
-      const remotes = ctx.sandbox.players.remotes(performance.now());
+      const remotes = ctx.session.players.remotes(performance.now());
+      if (net) {
+        const pos = new Map(remotes.map((r) => [r.id, r.position] as const));
+        setPeople(net.people.get().map((p) => ({ id: p.you ? ctx.person.id : p.sessionId, name: p.connected ? p.name : `${p.name} (reconnecting)`, slot: p.slot, demo: false, pos: p.you ? null : (pos.get(p.sessionId) ?? null) })));
+        return;
+      }
       setPeople([{ id: ctx.person.id, name: ctx.person.name || "You", slot: ctx.person.look.colourSlot, demo: false, pos: null }, ...remotes.map((r) => ({ id: r.id, name: r.name, slot: r.look.colourSlot, demo: true, pos: r.position }))]);
     };
     read();
-    const t = setInterval(read, 1500);
+    const t = setInterval(read, net ? 500 : 1500);
     return () => clearInterval(t);
-  }, [ctx]);
+  }, [ctx, net]);
   return (
     <div className="hud-group hud-party glass">
-      <button type="button" className="people-stack" aria-label={`${people.length} ${people.length === 1 ? "person" : "people"} here`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <button type="button" className="people-stack" aria-label={`${people.length} ${people.length === 1 ? "person" : "people"} here`} onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid="people-count" data-count={people.length}>
         {people.slice(0, 4).map((p) => (
           <span key={p.id} className="people-stack__circle" style={{ background: `var(--player-${p.slot})`, color: `var(--player-${p.slot}-on)` }} aria-hidden="true">
             {p.name.slice(0, 1).toUpperCase()}
@@ -483,10 +552,14 @@ function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
       </button>
       {open && (
         <div className="popover people-pop" role="dialog" aria-label="People here" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
-          <p className="note">
-            <Badge kind="local">Local</Badge> Single-player sandbox. The others are demo bots running in this tab, not people.
-          </p>
-          <ul className="people">
+          {net ? (
+            <p className="note">Everyone in this world right now.</p>
+          ) : (
+            <p className="note">
+              <Badge kind="local">Local</Badge> Single-player sandbox. The others are demo bots running in this tab, not people.
+            </p>
+          )}
+          <ul className="people" data-testid="people-list">
             {people.map((p) => (
               <li key={p.id} className="people__row">
                 <Swatch slot={p.slot} />
@@ -603,7 +676,11 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
   const typing = inputCtx === "type" && document.activeElement === promptRef.current;
   const tab = hud.mode === "play" && hud.tab === "agent" ? "team" : hud.tab;
   const draft = tab === "progress" ? "" : hud.drafts[tab];
-  const messages = tab === "agent" ? hud.agentMessages : hud.teamMessages;
+  const net = ctx.session.net;
+  const chatStore = useMemo(() => net?.chat ?? createStore<ChatLine[]>([]), [net]);
+  const chat = useStore(chatStore);
+  const teamMessages: readonly Message[] = net ? chat.map((c) => ({ id: c.id, from: "person", name: c.name, slot: c.slot, text: c.text, at: c.at })) : hud.teamMessages;
+  const messages = tab === "agent" ? hud.agentMessages : teamMessages;
   const transcriptRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     transcriptRef.current?.scrollTo({ top: 1e6 });
@@ -622,17 +699,25 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
       const reply: Message = {
         id: createId("operation"),
         from: "sandbox",
-        text: `The sandbox has no agent yet, so nothing was built. Your request${n ? ` and ${n} target${n === 1 ? "" : "s"}` : ""} were captured as a frozen selection (see Behind the world).`,
+        text: net
+          ? `Agent jobs aren't connected to this screen yet, so nothing was built. Your request${n ? ` and ${n} target${n === 1 ? "" : "s"}` : ""} were captured as a frozen selection (see Behind the world).`
+          : `The sandbox has no agent yet, so nothing was built. Your request${n ? ` and ${n} target${n === 1 ? "" : "s"}` : ""} were captured as a frozen selection (see Behind the world).`,
         at: now + 1,
       };
       set((s) => ({ ...s, agentMessages: [...s.agentMessages, mine, reply], drafts: { ...s.drafts, agent: "" }, transcriptOpen: true, coach: false }));
       setTimeout(() => ctx.view.clearTargets(), 2000);
+    } else if (net) {
+      if (!net.sendChat(text)) {
+        toast("You're offline. Your message wasn't sent.");
+        return;
+      }
+      set((s) => ({ ...s, drafts: { ...s.drafts, team: "" }, transcriptOpen: true }));
     } else {
       const first = hud.teamMessages.length === 0;
       const sys: Message = { id: createId("operation"), from: "system", text: "Only you are in this sandbox. The demo bots can't read chat.", at: now + 1 };
       set((s) => ({ ...s, teamMessages: [...s.teamMessages, { ...mine, from: "person", name: ctx.person.name || "You", slot }, ...(first ? [sys] : [])], drafts: { ...s.drafts, team: "" }, transcriptOpen: true }));
     }
-    announce(tab === "agent" ? "Sent to the sandbox. No agent is connected." : "Message sent.");
+    announce(tab === "agent" ? (net ? "Captured. No agent is connected to this screen." : "Sent to the sandbox. No agent is connected.") : "Message sent.");
   };
 
   const onKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -693,7 +778,7 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
       </div>
       {tab === "progress" ? (
         <div className="conv-progress glass-strong" role="tabpanel" aria-label="Progress">
-          <p>No agent jobs yet. The sandbox has no agent connected, so nothing runs here.</p>
+          <p>{net ? "No agent jobs on this screen yet." : "No agent jobs yet. The sandbox has no agent connected, so nothing runs here."}</p>
           <button type="button" className="linkish" onClick={() => set((s) => ({ ...s, panel: "behind" }))}>
             See how it's made in Behind the world
           </button>
@@ -706,7 +791,15 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
                 <div key={m.id} className={cx("msg", `msg--${m.from}`)}>
                   {m.from === "sandbox" && (
                     <span className="msg__who">
-                      <Icon.Spark size={14} /> Local sandbox <Badge kind="local">Local</Badge>
+                      {net ? (
+                        <>
+                          <Icon.Spark size={14} /> Build Party
+                        </>
+                      ) : (
+                        <>
+                          <Icon.Spark size={14} /> Local sandbox <Badge kind="local">Local</Badge>
+                        </>
+                      )}
                     </span>
                   )}
                   {m.from === "person" && (
@@ -761,7 +854,8 @@ function ToolRail({ ctx, hud, gizmoMode, set }: { ctx: WorldCtx; hud: HudState; 
   const { view } = ctx;
   const [snap, setSnap] = useState(view.snap().grid !== null);
   const [colours, setColours] = useState(false);
-  const canEdit = ctx.person.role === "owner" || ctx.person.role === "builder";
+  const role = useRole(ctx);
+  const canEdit = EDIT_ROLES.includes(role);
   if (!canEdit) return null;
   const sel = hud.selection.length;
   return (
@@ -930,15 +1024,19 @@ const TIMES: { value: string; label: string; hour: number }[] = [
 
 function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
   const s = useStore(settingsStore);
-  const env = ctx.sandbox.world.worldState.environment;
+  const env = ctx.session.world.worldState.environment;
   const [weather, setWeather] = useState(env.weather.kind);
   const [time, setTime] = useState(TIMES.reduce((best, t) => (Math.abs(t.hour - env.timeOfDay) < Math.abs(best.hour - env.timeOfDay) ? t : best), TIMES[2]!).value);
   return (
     <Sheet title="Settings" onClose={onClose} testId="settings">
       <h3 className="subhead">World</h3>
-      <p className="note">
-        <Badge kind="local">Local</Badge> Sandbox only. These are undoable world edits; in a shared world your agent changes them.
-      </p>
+      {ctx.session.net ? (
+        <p className="note">Shared world: everyone here sees these changes. They're normal undoable edits.</p>
+      ) : (
+        <p className="note">
+          <Badge kind="local">Local</Badge> Sandbox only. These are undoable world edits; in a shared world your agent changes them.
+        </p>
+      )}
       <span className="field-row__label">Weather</span>
       <Segmented
         label="Weather"
@@ -946,7 +1044,7 @@ function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void })
         testId="weather"
         onChange={(k) => {
           setWeather(k);
-          void ctx.sandbox.setWeather(k, k === "clear" ? 0 : 0.8);
+          void ctx.session.setWeather(k, k === "clear" ? 0 : 0.8).then((r) => !r.ok && r.kind !== "nothing" && toast(r.message));
           announce(k === "clear" ? "Clear skies" : k === "snow" ? "Snow. The lake freezes." : k === "rain" ? "Rain" : "Fog");
         }}
         options={[
@@ -963,7 +1061,7 @@ function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void })
         testId="time-of-day"
         onChange={(v) => {
           setTime(v);
-          void ctx.sandbox.setTimeOfDay(TIMES.find((t) => t.value === v)!.hour);
+          void ctx.session.setTimeOfDay(TIMES.find((t) => t.value === v)!.hour).then((r) => !r.ok && r.kind !== "nothing" && toast(r.message));
         }}
         options={TIMES}
       />
@@ -998,14 +1096,14 @@ function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void })
 
 function useWorldRevision(ctx: WorldCtx): number {
   const [rev, setRev] = useState(0);
-  useEffect(() => ctx.sandbox.world.subscribe(() => setRev((r) => r + 1)), [ctx]);
+  useEffect(() => ctx.session.world.subscribe(() => setRev((r) => r + 1)), [ctx]);
   return rev;
 }
 
 function Inspector({ ctx, hud, onClose }: { ctx: WorldCtx; hud: HudState; onClose: () => void }) {
   useWorldRevision(ctx);
   const ids = hud.selection;
-  const state = ctx.sandbox.world.worldState;
+  const state = ctx.session.world.worldState;
   const e: Entity | undefined = ids.length === 1 ? state.entities[ids[0]!] : undefined;
   const [name, setName] = useState(e?.name ?? "");
   useEffect(() => setName(e?.name ?? ""), [e?.id, e?.name]);
@@ -1021,7 +1119,7 @@ function Inspector({ ctx, hud, onClose }: { ctx: WorldCtx; hud: HudState; onClos
         <p className="muted">Shared fields for groups come later. Use the material button to recolour all of them.</p>
       </Sheet>
     );
-  const propose = (changes: ClientProposal["changes"], label: string) => void ctx.sandbox.world.propose(proposalFor(ctx, changes, label));
+  const propose = (changes: ClientProposal["changes"], label: string) => void ctx.session.world.propose(proposalFor(ctx, changes, label));
   const rename = () => {
     const v = name.trim().slice(0, 40);
     if (v && v !== e.name) propose([{ op: "set", id: e.id, field: "name", before: e.name, value: v }] as ClientProposal["changes"], `Rename ${e.name} to ${v}`);
@@ -1032,7 +1130,11 @@ function Inspector({ ctx, hud, onClose }: { ctx: WorldCtx; hud: HudState; onClos
     p[axis] = Math.round(v * 100) / 100;
     propose([{ op: "move", id: e.id, transform: { ...e.transform, position: p }, before: { parent: e.parent, transform: e.transform } }] as ClientProposal["changes"], `Move ${e.name}`);
   };
-  const author = e.author.userId === "usr_sandbox_seed" ? "Sandbox fixture" : (ctx.names.get(e.author.userId) ?? "Someone");
+  const author = nameOf(ctx, e.author.userId);
+  const last = Object.values((e.lastEdits ?? {}) as Record<string, { userId: string; revision: number } | undefined>)
+    .filter((s): s is { userId: string; revision: number } => !!s)
+    .sort((a, b) => b.revision - a.revision)[0];
+  const lastEditor = last ? nameOf(ctx, last.userId) : null;
   return (
     <Sheet title={e.name} onClose={onClose} testId="inspector">
       <label className="field">
@@ -1043,9 +1145,16 @@ function Inspector({ ctx, hud, onClose }: { ctx: WorldCtx; hud: HudState; onClos
         {e.type} {e.parent ? `· part of ${state.entities[e.parent]?.name ?? "an assembly"}` : ""}
       </p>
       <h3 className="subhead">Made by</h3>
-      <p>
-        {author} {e.author.userId === "usr_sandbox_seed" ? <Badge kind="fixture">Fixture</Badge> : <Badge kind="local">Local</Badge>}
+      <p data-testid="inspector-author">
+        {author}
+        {e.author.via === "agent" ? " (agent)" : ""} {e.author.userId === "usr_sandbox_seed" ? <Badge kind="fixture">Fixture</Badge> : !ctx.session.net ? <Badge kind="local">Local</Badge> : null}
+        <span className="muted"> · version {e.createdAt}</span>
       </p>
+      {lastEditor && last && (
+        <p className="muted" data-testid="inspector-last-editor">
+          Last changed by {lastEditor} in version {last.revision}
+        </p>
+      )}
       <h3 className="subhead">Transform</h3>
       <div className="xyz">
         {(["X", "Y", "Z"] as const).map((a, i) => (
@@ -1089,7 +1198,7 @@ function FindSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
   const [active, setActive] = useState(0);
   const all = useMemo(
     () =>
-      Object.values(ctx.sandbox.world.worldState.entities)
+      Object.values(ctx.session.world.worldState.entities)
         .filter((e) => !e.tags.includes("hidden"))
         .map((e) => ({ id: e.id, name: e.name, type: e.type }))
         .sort((a, b) => a.name.localeCompare(b.name)),
@@ -1142,7 +1251,9 @@ function LookSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
   const apply = (l: typeof look) => {
     setLook(l);
     personStore.set((p) => ({ ...p, look: l }));
-    ctx.sandbox.players.setIdentity({ ...ctx.sandbox.players.identity(), look: l });
+    ctx.session.players.setIdentity({ ...ctx.session.players.identity(), look: l });
+    // Shared worlds: the profile lives on the server (others see it from your next join).
+    if (ctx.session.net) void ctx.session.net.api.updateProfile({ avatar: avatarOf(l) }).catch(() => toast("Couldn't save your look. Try again."));
   };
   return (
     <Sheet title="Your look" onClose={onClose} testId="look">
@@ -1164,8 +1275,42 @@ function LookSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
 // ================================================================================ history/behind
 
 function WorldHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
-  useWorldRevision(ctx);
-  const rows: HistoryRow[] = ctx.sandbox.world.history
+  const rev = useWorldRevision(ctx);
+  const net = ctx.session.net;
+  const [serverRows, setServerRows] = useState<HistoryRow[] | null>(null);
+  useEffect(() => {
+    if (!net) return;
+    const s = ctx.session.world.worldState;
+    let live = true;
+    net.api
+      .revisions(s.worldId, s.branchId, { limit: 50 })
+      .then((list) => {
+        if (!live) return;
+        setServerRows(
+          list.revisions.map((r) => ({
+            operationId: r.operationIds[0] ?? r.revisionId,
+            revision: r.revision,
+            label: r.label || (r.revision === 1 ? "World created" : "Change"),
+            userId: r.author?.userId ?? "",
+            displayName: r.author?.displayName ?? "Build Party",
+            via: "manual",
+            kind: "edit",
+            at: Date.parse(r.createdAt),
+            authorSlot: r.author ? slotOfColour(r.author.colour) : 1,
+          })) as HistoryRow[],
+        );
+      })
+      .catch(() => live && setServerRows([]));
+    return () => {
+      live = false;
+    };
+    // Refetch as new versions land.
+  }, [net, rev, ctx]);
+  if (net) {
+    const later = () => toast("Visiting, comparing and restoring versions aren't connected to this screen yet. Every version is kept on the server.");
+    return <HistoryPanel rows={serverRows ?? []} local={false} onClose={onClose} onVisit={later} onCompare={later} onRestore={later} onFork={later} onName={later} />;
+  }
+  const rows: HistoryRow[] = ctx.session.world.history
     .filter((h) => h.actor.userId !== "usr_sandbox_seed")
     .map((h) => ({
       operationId: h.operationId,
@@ -1184,10 +1329,40 @@ function WorldHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) 
 
 function WorldBehind({ ctx, lastContext, onClose }: { ctx: WorldCtx; lastContext: unknown; onClose: () => void }) {
   const st = ctx.view.debugState();
+  const net = ctx.session.net;
+  const people = useStore(useMemo(() => net?.people ?? createStore<Participant[]>([]), [net]));
+  if (net) {
+    const cfg = ctx.config?.provenance;
+    const saved = net.world.saved.get();
+    const data: BehindData = {
+      provenance: cfg?.storage.cloud ? "cloud" : "local",
+      revision: ctx.session.world.worldState.revision,
+      revisionId: net.world.manifestHash ?? "unknown",
+      objects: st.entities + st.instances,
+      saved: saved.pending ? "Saving…" : `Saved on the server (version ${saved.revision})`,
+      builders: people.map((p) => ({ name: `${p.name}${p.you ? " (you)" : ""}`, slot: p.slot, role: p.role[0]!.toUpperCase() + p.role.slice(1), ping: p.connected ? "live" : "reconnecting", holding: "" })),
+      jobs: [],
+      providers: [
+        { role: "Storage", value: cfg?.storage.label ?? "server", badge: cfg?.storage.cloud ? "cloud" : "local" },
+        { role: "Agent", value: cfg ? `${cfg.ai.label}${cfg.ai.model ? ` (${cfg.ai.model})` : ""}` : "unknown", badge: cfg?.ai.fixture ? "fixture" : cfg?.storage.cloud ? "cloud" : "local" },
+        { role: "Physics", value: "Rapier character controller (server authority, client prediction)", badge: "local" },
+        { role: "Room", value: `${net.conn.wire.downMsgs} messages in, ${net.conn.wire.upMsgs} out`, badge: "local" },
+      ],
+      checkpoints: [],
+      incidents: [],
+      timings: { plan: 0, build: 0, check: 0, save: saved.lastAckMs ?? 0, frameMs: st.stats.frameMs },
+      validation: [],
+    };
+    return (
+      <div className="btw-dock">
+        <BehindTheWorld data={data} onClose={onClose} />
+      </div>
+    );
+  }
   const data: BehindData = {
     provenance: "local",
-    revision: ctx.sandbox.world.worldState.revision,
-    revisionId: `rev_local_${ctx.sandbox.world.worldState.revision}`,
+    revision: ctx.session.world.worldState.revision,
+    revisionId: `rev_local_${ctx.session.world.worldState.revision}`,
     objects: st.entities + st.instances,
     saved: "Saved (in this tab only)",
     builders: [{ name: `${ctx.person.name || "You"} (you)`, slot: ctx.person.look.colourSlot, role: "Owner", ping: "0 ms", holding: st.selection.length ? `Selecting ${st.selection.length}` : "Walking around" }],

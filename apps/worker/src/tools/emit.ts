@@ -94,9 +94,8 @@ export async function emitBuilt(w: StepWriter, built: BuiltAsset, opts: { prefix
     }
     const cm = built.collisionMeshes[r];
     if (cm) {
-      // Collision meshes are opaque binary blobs; stored under the world disk's `terrain` (.bin) kind
-      // until a dedicated `collision` kind exists (see README: requests).
-      const f = await w.write(`collision/${r.slice(7, 23)}.bpcm`, cm.bytes, { kind: "terrain", mime: "application/octet-stream" });
+      // Collision meshes are opaque binary blobs with their own `collision` output kind.
+      const f = await w.write(`collision/${r.slice(7, 23)}.bpcm`, cm.bytes, { kind: "collision", mime: "application/octet-stream" });
       if (f.sha256 !== r) throw new WorkerError("internal", "collision mesh hash mismatch");
       collision.push(ref(f));
       opts.shared.add(r);

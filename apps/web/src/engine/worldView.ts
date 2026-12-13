@@ -167,6 +167,10 @@ export interface WorldView {
   debugState(): WorldDebugState;
   /** Project a world point to canvas pixels (null when behind the camera). */
   project(p: Vec3): { x: number; y: number } | null;
+  /** Last pointer ray / hit and the current selection (collaborator presence). */
+  pointer(): { ray: { origin: Vec3; direction: Vec3 } | null; hit: Vec3 | null; selection: readonly string[] };
+  /** Re-check edit permission (role changed): detaches the gizmo if editing is no longer allowed. */
+  refreshPermissions(): void;
   dispose(): void;
 }
 
@@ -1005,6 +1009,7 @@ class WorldViewImpl {
       if (handle) {
         const ray = this.rayAt(p.x, p.y);
         if (ray) this.gizmo.begin(handle, ray, [p.x, p.y], camComp);
+        this.opts.edits?.beginDrag?.([this.gizmoTarget.id]);
         this.events.emit("gizmo", { mode: this.gizmo.mode, readout: "", x: p.x, y: p.y, atLimit: false, active: true });
         return;
       }
@@ -1080,10 +1085,11 @@ class WorldViewImpl {
       this.events.emit("gizmo", { mode: this.gizmo.mode, readout: null, x: p.x, y: p.y, atLimit: false, active: false });
       if (!r) {
         this.entities?.setTemporaryTransform(id, null);
+        this.opts.edits?.endDrag?.();
         this.attachGizmo();
         return;
       }
-      void this.commitMove(id, this.worldToLocal(id, r.end));
+      void this.commitMove(id, this.worldToLocal(id, r.end)).finally(() => this.opts.edits?.endDrag?.());
       return;
     }
     if (this.tool === "paint") {
@@ -1181,7 +1187,7 @@ class WorldViewImpl {
 
   private attachGizmo(): void {
     if (!this.gizmo) return;
-    const canEdit = this.opts.edits !== null && this.mode === "build" && this.tool === "select";
+    const canEdit = this.opts.edits !== null && this.opts.edits.canEdit?.() !== false && this.mode === "build" && this.tool === "select";
     if (canEdit && this.selection.length === 1) {
       const id = this.selection[0]!;
       const e = this.entities?.get(id);
@@ -1656,6 +1662,8 @@ class WorldViewImpl {
       },
       debugState: () => this.debugState(),
       project: (p) => this.project(p),
+      pointer: () => ({ ray: this.lastRay, hit: this.lastHit ? ([...this.lastHit.point] as Vec3) : null, selection: [...this.selection] }),
+      refreshPermissions: () => this.attachGizmo(),
       dispose: () => this.dispose(),
     };
   }

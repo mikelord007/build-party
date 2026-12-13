@@ -36,6 +36,15 @@ function useOnline(): boolean {
 /** The API client (and the protocol schemas it validates with) loads after first paint. */
 const loadApi = () => import("../lib/apiClient");
 const loadErrors = () => import("../lib/api");
+const loadIdentity = () => import("../net/identity");
+
+interface RecentTile {
+  id: string;
+  title: string;
+  editedAt: number;
+  meta: string;
+  href: string;
+}
 
 export function Home() {
   const person = useStore(personStore);
@@ -45,7 +54,24 @@ export function Home() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const recent = useMemo(() => loadRecent(), []);
+  const localRecent = useMemo(() => loadRecent(), []);
+  const [serverRecent, setServerRecent] = useState<RecentTile[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadApi()
+      .then(async ({ api }) => ((await api.session()) ? api.listWorlds() : []))
+      .then(
+        (list) => live && setServerRecent(list.map((w) => ({ id: w.worldId, title: w.title, editedAt: Date.parse(w.lastOpenedAt ?? w.updatedAt), meta: w.role === "owner" ? "Yours" : `By ${w.ownerName}`, href: `/w/${w.worldId}` }))),
+        () => live && setServerRecent([]),
+      );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const recent: RecentTile[] = [
+    ...(serverRecent ?? []),
+    ...localRecent.filter((w) => w.id === "wld_sandbox").map((w) => ({ id: w.id, title: `${w.title} (local)`, editedAt: w.editedAt, meta: "Local sandbox", href: "/sandbox" })),
+  ].sort((a, b) => b.editedAt - a.editedAt);
   const [gallery, setGallery] = useState<{ state: "loading" } | { state: "ok"; cards: GalleryCardData[] } | { state: "error" }>({ state: "loading" });
 
   const loadGallery = () => {
@@ -85,26 +111,21 @@ export function Home() {
     });
   };
 
-  const create = async () => {
-    if (!canCreate) return;
+  const create = async (empty = false) => {
+    if (empty ? !online || creating : !canCreate) return;
     setCreating(true);
     setCreateError(null);
     try {
       const prompt = text.trim();
-      const title = prompt.split(/[.:,]/)[0]!.slice(0, 80).trim() || "New world";
-      const { api, apiIsLocal } = await loadApi();
-      const created = await api.createWorld({ title, description: prompt.slice(0, 500) });
-      // No world service yet: generation is not available offline. Be honest and keep the prompt.
-      if (apiIsLocal) {
-        setCreating(false);
-        setCreateError("Creating from a prompt needs the Build Party server, which isn't connected here. Your prompt is still here. Start Empty opens the local sandbox.");
-        return;
-      }
+      const title = empty ? "Empty island" : prompt.split(/[.:,]/)[0]!.slice(0, 80).trim() || "New world";
+      const [{ api }, { ensurePerson }] = await Promise.all([loadApi(), loadIdentity()]);
+      await ensurePerson(api);
+      const created = await api.createWorld(empty ? { title, startEmpty: true } : { title, description: prompt.slice(0, 500), prompt: prompt.slice(0, 2000) });
       navigate(`/w/${created.worldId}`);
     } catch (e) {
       setCreating(false);
       const { errorCopy } = await loadErrors();
-      setCreateError(`We couldn't start that world. Your prompt is still here. ${errorCopy(e)}`);
+      setCreateError(empty ? `We couldn't start an empty world. ${errorCopy(e)}` : `We couldn't start that world. Your prompt is still here. ${errorCopy(e)}`);
     }
   };
 
@@ -173,7 +194,7 @@ export function Home() {
             )}
             <div className="prompt-card__actions">
               <span className="prompt-card__helper">Your friends can join while it builds.</span>
-              <Button className="btn--outlined" disabled={!online} onClick={() => navigate("/sandbox?empty=1")} data-testid="start-empty">
+              <Button className="btn--outlined" disabled={!online || creating} onClick={() => void create(true)} data-testid="start-empty">
                 Start Empty
               </Button>
               <Button variant="primary" size="lg" className="glow" disabled={!canCreate} busy={creating} onClick={() => void create()} data-testid="create-world">
@@ -216,13 +237,13 @@ export function Home() {
               <a href="#recent">All your worlds</a>
             </div>
             <ul className="tiles">
-              {recent.slice(0, 4).map((w) => (
+              {recent.slice(0, 8).map((w) => (
                 <li key={w.id}>
-                  <Link className="tile" href={w.id === "wld_sandbox" ? "/sandbox" : `/w/${w.id}`} aria-label={`${w.title}, edited ${relativeTime(w.editedAt)}, 0 people here now`}>
+                  <Link className="tile" href={w.href} aria-label={`${w.title}, opened ${relativeTime(w.editedAt)}`} data-testid="recent-world">
                     <span className="tile__thumb" aria-hidden="true" />
                     <span className="tile__title">{w.title}</span>
-                    <span className="tile__meta">Edited {relativeTime(w.editedAt)}</span>
-                    <span className="tile__meta">{w.people.length ? w.people.slice(0, 2).join(", ") + (w.people.length > 2 ? ` +${w.people.length - 2}` : "") : "Just you"}</span>
+                    <span className="tile__meta">Opened {relativeTime(w.editedAt)}</span>
+                    <span className="tile__meta">{w.meta}</span>
                   </Link>
                 </li>
               ))}
@@ -250,7 +271,7 @@ export function Home() {
           )}
           {gallery.state === "ok" && gallery.cards.length === 0 && (
             <div className="empty">
-              <p>{import.meta.env.VITE_BP_API ? "Nothing published yet. Be the first." : "Public games show up here once the Build Party server is connected."}</p>
+              <p>Nothing published yet. Public games will show up here.</p>
             </div>
           )}
           {gallery.state === "ok" && gallery.cards.length > 0 && (

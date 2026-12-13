@@ -1,58 +1,146 @@
 /**
- * Typed API client. `HttpApiClient` wraps fetch with cookie credentials, validates every response
- * with the protocol DTO schemas and maps failures to a small error vocabulary the UI words.
- * `MockApiClient` is the in-memory stand-in used by the sandbox and tests (always labelled local).
- * Route paths are this client's proposal until apps/server publishes its router.
+ * Typed client for the Build Party server API (apps/server: auth/routes, worlds/routes,
+ * worlds/history-routes, system/routes). Same origin: the server serves the app in production and
+ * Vite proxies `/api` in development, so the session cookie (HttpOnly, SameSite=Lax) just works.
+ *
+ * Every response is checked (protocol DTO schemas where they exist, small structural guards
+ * otherwise) and failures map to a short error vocabulary the UI words (`errorCopy`). The in-memory
+ * stand-in for unit tests lives in `api.mock.ts`; production code only ever uses `HttpApiClient`.
  */
 import {
-  CreateWorldRequest,
+  type AvatarOptions,
+  type CreateWorldRequest,
   CreateWorldResponse,
-  ForkResponse,
-  GalleryCard,
-  GuestSessionRequest,
-  HistoryListResponse,
   InviteCreateResponse,
   InviteRedeemResponse,
-  JobSubmitRequest,
-  NamedSaveResponse,
-  PublishResponse,
+  type Role,
+  RoomReconnectResponse,
+  RoomTicketResponse,
+  type SeatReservation,
   SessionIdentity,
-  type Invite,
-  type RemixPermission,
-  type Visibility,
-  createId,
+  type GalleryCard,
+  type WorldState,
 } from "@buildparty/protocol";
 
 /** Structural schema type (the protocol's Zod schemas satisfy it; no direct zod dependency here). */
 export interface Schema<T> {
   safeParse(v: unknown): { success: true; data: T } | { success: false; error: { issues: { message: string }[] } };
 }
-type Out<S> = S extends Schema<infer T> ? T : never;
 
-function schema<T>(check: (v: unknown) => v is T, what: string): Schema<T> {
-  return { safeParse: (v) => (check(v) ? { success: true, data: v } : { success: false, error: { issues: [{ message: `expected ${what}` }] } }) };
+function guard<T>(check: (v: unknown) => boolean, what: string): Schema<T> {
+  return { safeParse: (v) => (check(v) ? { success: true, data: v as T } : { success: false, error: { issues: [{ message: `expected ${what}` }] } }) };
 }
-const AnyBody = schema((_v: unknown): _v is unknown => true, "anything");
-const JobAck = schema((v: unknown): v is { jobId: string; status: "queued" } => typeof v === "object" && v !== null && typeof (v as { jobId?: unknown }).jobId === "string", "job ack");
-const GalleryList: Schema<GalleryCard[]> = GalleryCard.array();
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const has = (v: unknown, ...keys: string[]) => isObj(v) && keys.every((k) => k in v);
+const listOf = (key: string) => (v: unknown) => isObj(v) && Array.isArray(v[key]);
+const Anything = guard<unknown>(() => true, "anything");
 
-export type InviteCreateResult = Out<typeof InviteCreateResponse>;
-export type InviteRedeemResult = Out<typeof InviteRedeemResponse>;
-export type HistoryResult = Out<typeof HistoryListResponse>;
-export type NamedSaveResult = Out<typeof NamedSaveResponse>;
-export type ForkResult = Out<typeof ForkResponse>;
-export type PublishResult = Out<typeof PublishResponse>;
-export interface PublishInput {
+// ------------------------------------------------------------------------------------------ DTOs
+
+export interface SessionInfo {
+  identity: SessionIdentity;
+  avatar: AvatarOptions;
+  session: { expiresAt: string; via?: string };
+}
+export interface RecentWorld {
   worldId: string;
-  branchId: string;
   title: string;
-  description: string;
-  visibility: Visibility;
-  remix: RemixPermission;
-  showBehindTheWorld: boolean;
+  role: Role;
+  visibility: string;
+  ownerName: string;
+  headRevision: number;
+  lastOpenedAt: string | null;
+  updatedAt: string;
 }
+export interface WorldInfo {
+  world: {
+    worldId: string;
+    title: string;
+    description: string;
+    ownerId: string;
+    visibility: string;
+    startEmpty: boolean;
+    defaultBranchId: string;
+    role: Role;
+    storage: { provider: string; region: string | null };
+    createdAt: string;
+    updatedAt: string;
+  };
+  branches: { branchId: string; name: string; headRevision: number; headRevisionId: string | null }[];
+}
+export interface Member {
+  userId: string;
+  displayName: string;
+  avatarColour: string;
+  role: Role;
+  joinedAt: string;
+}
+export type InvitableRole = "builder" | "player" | "spectator";
+export type InviteCreateResult = ReturnType<typeof InviteCreateResponse.parse>;
+export type InviteInfo = InviteCreateResult["invite"];
+export interface InviteInspection {
+  worldId: string;
+  worldTitle: string;
+  ownerName: string | null;
+  role: Role;
+  expiresAt: string;
+}
+export type RoomTicket = ReturnType<typeof RoomTicketResponse.parse>;
+export interface RevisionSummary {
+  revision: number;
+  revisionId: string;
+  manifestHash: string;
+  label: string;
+  author: { userId: string; displayName: string; colour: string } | null;
+  operationIds: string[];
+  createdAt: string;
+}
+export interface RevisionList {
+  head: number;
+  revisions: RevisionSummary[];
+  nextBefore: number | null;
+}
+export interface RevisionDetail extends RevisionSummary {
+  state: WorldState;
+  terrainHeights: string | null;
+  readOnly?: boolean;
+}
+/** `GET /api/config/public`: honest provenance labels (never secrets). */
+export interface PublicConfig {
+  mode: string;
+  provenance: {
+    storage: { provider: string; label: string; cloud: boolean };
+    ai: { provider: string; model: string | null; label: string; fixture: boolean };
+    assets?: { provider: string; label: string };
+    database?: { label?: string; embedded?: boolean } | string;
+  };
+  playerColours?: string[];
+  [k: string]: unknown;
+}
+/** `GET /api/worlds/:id/behind` (loose: diagnostics evolve). */
+export type BehindInfo = Record<string, unknown> & {
+  revision?: number;
+  rooms?: { players?: number; tick?: { meanMs?: number; p95Ms?: number; maxMs?: number } }[];
+};
 
-export type ApiErrorKind = "offline" | "unauthorised" | "forbidden" | "notFound" | "conflict" | "rateLimited" | "invalid" | "rejected" | "server" | "badResponse";
+const Session = guard<SessionInfo>((v) => has(v, "identity", "avatar") && SessionIdentity.safeParse((v as { identity: unknown }).identity).success, "session");
+const Profile = guard<Omit<SessionInfo, "session">>((v) => has(v, "identity", "avatar"), "profile");
+const Worlds = guard<{ worlds: RecentWorld[] }>(listOf("worlds"), "world list");
+const World = guard<WorldInfo>((v) => has(v, "world", "branches"), "world");
+const Members = guard<{ members: Member[] }>(listOf("members"), "member list");
+const Invites = guard<{ invites: InviteInfo[] }>(listOf("invites"), "invite list");
+const InviteOne = guard<{ invite: InviteInfo }>((v) => has(v, "invite"), "invite");
+const Inspection = guard<InviteInspection>((v) => has(v, "worldId", "worldTitle", "role", "expiresAt"), "invite details");
+const Revisions = guard<RevisionList>((v) => has(v, "head") && listOf("revisions")(v), "revision list");
+const Revision = guard<RevisionDetail>((v) => has(v, "revision", "state"), "revision");
+const Config = guard<PublicConfig>((v) => has(v, "mode", "provenance"), "public config");
+const Recovery = guard<{ url: string; token: string; expiresAt: string }>((v) => has(v, "url", "token", "expiresAt"), "recovery link");
+const RoleChange = guard<{ userId: string; role: Role }>((v) => has(v, "userId", "role"), "role change");
+const Behind = guard<BehindInfo>(isObj, "diagnostics");
+
+// ---------------------------------------------------------------------------------------- errors
+
+export type ApiErrorKind = "offline" | "unauthorised" | "forbidden" | "notFound" | "gone" | "conflict" | "rateLimited" | "invalid" | "rejected" | "server" | "badResponse";
 
 export class ApiError extends Error {
   constructor(
@@ -60,6 +148,8 @@ export class ApiError extends Error {
     message: string,
     readonly status: number | null = null,
     readonly retryAfterSec: number | null = null,
+    /** Server error code (`inviteExpired`, `roomUnavailable`...), when it sent one. */
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -78,10 +168,12 @@ export function errorCopy(e: unknown): string {
       return "You don't have access to that.";
     case "notFound":
       return "That isn't here any more.";
+    case "gone":
+      return (e as ApiError).message || "That link has expired. Ask for a new one.";
     case "conflict":
       return "Someone changed this first. Have a look and try again.";
     case "rateLimited":
-      return `Your agent needs a breather. Try again in ${(e as ApiError).retryAfterSec ?? 30} seconds.`;
+      return `That's a lot at once. Try again in ${(e as ApiError).retryAfterSec ?? 30} seconds.`;
     case "rejected":
       return "That one's outside what Build Party can make. Try describing the game differently.";
     case "invalid":
@@ -94,7 +186,8 @@ export function errorCopy(e: unknown): string {
 export function statusToKind(status: number, code?: string): ApiErrorKind {
   if (status === 401) return "unauthorised";
   if (status === 403) return "forbidden";
-  if (status === 404 || status === 410) return "notFound";
+  if (status === 404) return "notFound";
+  if (status === 410) return "gone";
   if (status === 409) return "conflict";
   if (status === 429) return "rateLimited";
   if (status === 422 && code === "safety") return "rejected";
@@ -102,26 +195,47 @@ export function statusToKind(status: number, code?: string): ApiErrorKind {
   return "server";
 }
 
-export type JobSubmitAck = { jobId: string; status: "queued" };
+// ---------------------------------------------------------------------------------------- client
+
+export interface GuestRequest {
+  displayName: string;
+  avatarColour?: string;
+  avatar?: AvatarOptions;
+}
 
 export interface ApiClient {
   readonly kind: "http" | "mock";
-  guestSession(req: GuestSessionRequest): Promise<SessionIdentity>;
-  me(): Promise<SessionIdentity | null>;
+  /** Current session, or null when signed out (401). */
+  session(): Promise<SessionInfo | null>;
+  /** Start a guest session (sets the cookie). Returns the existing session if already signed in. */
+  guest(req: GuestRequest): Promise<SessionInfo>;
+  updateProfile(p: Partial<GuestRequest>): Promise<Omit<SessionInfo, "session">>;
+  logout(): Promise<void>;
+  createRecoveryLink(): Promise<{ url: string; token: string; expiresAt: string }>;
+  recover(token: string): Promise<SessionInfo>;
+  publicConfig(): Promise<PublicConfig>;
   createWorld(req: CreateWorldRequest): Promise<CreateWorldResponse>;
-  createInvite(worldId: string, role: "builder" | "player" | "spectator"): Promise<InviteCreateResult>;
-  redeemInvite(token: string): Promise<InviteRedeemResult>;
-  submitJob(req: JobSubmitRequest): Promise<JobSubmitAck>;
-  cancelJob(jobId: string): Promise<void>;
-  retryJob(jobId: string): Promise<void>;
-  history(worldId: string, branchId: string): Promise<HistoryResult>;
-  namedSave(worldId: string, branchId: string, name: string): Promise<NamedSaveResult>;
-  fork(worldId: string, branchId: string, title: string): Promise<ForkResult>;
-  publish(req: PublishInput): Promise<PublishResult>;
+  listWorlds(): Promise<RecentWorld[]>;
+  world(worldId: string): Promise<WorldInfo>;
+  members(worldId: string): Promise<Member[]>;
+  setMemberRole(worldId: string, userId: string, role: InvitableRole): Promise<{ userId: string; role: Role }>;
+  removeMember(worldId: string, userId: string): Promise<void>;
+  createInvite(worldId: string, role: InvitableRole, opts?: { expiresInSec?: number; maxUses?: number }): Promise<InviteCreateResult>;
+  listInvites(worldId: string): Promise<InviteInfo[]>;
+  revokeInvite(worldId: string, inviteId: string): Promise<InviteInfo>;
+  inspectInvite(token: string): Promise<InviteInspection>;
+  redeemInvite(token: string): Promise<{ worldId: string; role: Role }>;
+  roomTicket(worldId: string, branchId?: string): Promise<RoomTicket>;
+  roomReconnect(reconnectionToken: string): Promise<{ reservation: SeatReservation }>;
+  revisions(worldId: string, branchId: string, opts?: { before?: number; limit?: number }): Promise<RevisionList>;
+  revision(worldId: string, branchId: string, revision: number): Promise<RevisionDetail>;
+  behind(worldId: string): Promise<BehindInfo>;
+  /** Public gallery. The server has no gallery route yet: an empty list, never fixtures. */
   gallery(): Promise<GalleryCard[]>;
 }
 
 type Fetch = typeof fetch;
+const enc = encodeURIComponent;
 
 export class HttpApiClient implements ApiClient {
   readonly kind = "http" as const;
@@ -146,128 +260,115 @@ export class HttpApiClient implements ApiClient {
       let code: string | undefined;
       let message = res.statusText;
       try {
-        const j = (await res.json()) as { code?: string; message?: string };
-        code = j.code;
-        message = j.message ?? message;
+        const j = (await res.json()) as { error?: { code?: string; message?: string }; code?: string; message?: string };
+        code = j.error?.code ?? j.code;
+        message = j.error?.message ?? j.message ?? message;
       } catch {
         /* not json */
       }
       const retry = Number(res.headers.get("Retry-After"));
-      throw new ApiError(statusToKind(res.status, code), message, res.status, Number.isFinite(retry) && retry > 0 ? retry : null);
+      throw new ApiError(statusToKind(res.status, code), message, res.status, Number.isFinite(retry) && retry > 0 ? retry : null, code ?? null);
     }
     if (res.status === 204) {
       const empty = schema.safeParse(undefined);
       if (empty.success) return empty.data;
       throw new ApiError("badResponse", "empty response", 204);
     }
-    const json = (await res.json()) as unknown;
+    let json: unknown;
+    try {
+      json = await res.json();
+    } catch {
+      throw new ApiError("badResponse", "not JSON (is the Build Party server running?)", res.status);
+    }
     const parsed = schema.safeParse(json);
     if (!parsed.success) throw new ApiError("badResponse", parsed.error.issues[0]?.message ?? "unexpected response", res.status);
     return parsed.data;
   }
 
-  guestSession(req: GuestSessionRequest) {
-    return this.call("POST", "/session/guest", SessionIdentity, GuestSessionRequest.parse(req));
+  async session() {
+    try {
+      return await this.call("GET", "/session", Session);
+    } catch (e) {
+      if (e instanceof ApiError && e.kind === "unauthorised") return null;
+      throw e;
+    }
   }
-  me() {
-    return this.call("GET", "/session", SessionIdentity.nullable());
+  guest(req: GuestRequest) {
+    return this.call("POST", "/session/guest", Session, req);
+  }
+  updateProfile(p: Partial<GuestRequest>) {
+    return this.call("PATCH", "/me/profile", Profile, p);
+  }
+  async logout() {
+    await this.call("POST", "/session/logout", Anything, {});
+  }
+  createRecoveryLink() {
+    return this.call("POST", "/me/recovery-links", Recovery, {});
+  }
+  recover(token: string) {
+    return this.call("POST", "/session/recover", Session, { token });
+  }
+  publicConfig() {
+    return this.call("GET", "/config/public", Config);
   }
   createWorld(req: CreateWorldRequest) {
-    return this.call("POST", "/worlds", CreateWorldResponse, CreateWorldRequest.parse(req));
+    return this.call("POST", "/worlds", CreateWorldResponse, req);
   }
-  createInvite(worldId: string, role: "builder" | "player" | "spectator") {
-    return this.call("POST", `/worlds/${encodeURIComponent(worldId)}/invites`, InviteCreateResponse, { worldId, role });
+  async listWorlds() {
+    return (await this.call("GET", "/worlds", Worlds)).worlds;
+  }
+  world(worldId: string) {
+    return this.call("GET", `/worlds/${enc(worldId)}`, World);
+  }
+  async members(worldId: string) {
+    return (await this.call("GET", `/worlds/${enc(worldId)}/members`, Members)).members;
+  }
+  setMemberRole(worldId: string, userId: string, role: InvitableRole) {
+    return this.call("PATCH", `/worlds/${enc(worldId)}/members/${enc(userId)}`, RoleChange, { role });
+  }
+  async removeMember(worldId: string, userId: string) {
+    await this.call("DELETE", `/worlds/${enc(worldId)}/members/${enc(userId)}`, Anything);
+  }
+  createInvite(worldId: string, role: InvitableRole, opts: { expiresInSec?: number; maxUses?: number } = {}) {
+    return this.call("POST", `/worlds/${enc(worldId)}/invites`, InviteCreateResponse, { worldId, role, expiresInSec: opts.expiresInSec ?? 7 * 86400, maxUses: opts.maxUses ?? 25 });
+  }
+  async listInvites(worldId: string) {
+    return (await this.call("GET", `/worlds/${enc(worldId)}/invites`, Invites)).invites;
+  }
+  async revokeInvite(worldId: string, inviteId: string) {
+    return (await this.call("POST", `/worlds/${enc(worldId)}/invites/${enc(inviteId)}/revoke`, InviteOne, { inviteId })).invite;
+  }
+  inspectInvite(token: string) {
+    return this.call("POST", "/invites/inspect", Inspection, { token });
   }
   redeemInvite(token: string) {
     return this.call("POST", "/invites/redeem", InviteRedeemResponse, { token });
   }
-  submitJob(req: JobSubmitRequest) {
-    return this.call("POST", "/jobs", JobAck, JobSubmitRequest.parse(req));
+  roomTicket(worldId: string, branchId?: string) {
+    return this.call("POST", `/worlds/${enc(worldId)}/room-ticket`, RoomTicketResponse, branchId ? { branchId } : {});
   }
-  async cancelJob(jobId: string) {
-    await this.call("POST", `/jobs/${encodeURIComponent(jobId)}/cancel`, AnyBody, { jobId });
+  roomReconnect(reconnectionToken: string) {
+    return this.call("POST", "/rooms/reconnect", RoomReconnectResponse, { reconnectionToken });
   }
-  async retryJob(jobId: string) {
-    await this.call("POST", `/jobs/${encodeURIComponent(jobId)}/retry`, AnyBody, { jobId });
+  revisions(worldId: string, branchId: string, opts: { before?: number; limit?: number } = {}) {
+    const q = new URLSearchParams();
+    if (opts.before !== undefined) q.set("before", String(opts.before));
+    if (opts.limit !== undefined) q.set("limit", String(opts.limit));
+    const qs = q.toString();
+    return this.call("GET", `/worlds/${enc(worldId)}/branches/${enc(branchId)}/revisions${qs ? `?${qs}` : ""}`, Revisions);
   }
-  history(worldId: string, branchId: string) {
-    return this.call("GET", `/worlds/${encodeURIComponent(worldId)}/branches/${encodeURIComponent(branchId)}/history`, HistoryListResponse);
+  revision(worldId: string, branchId: string, revision: number) {
+    return this.call("GET", `/worlds/${enc(worldId)}/branches/${enc(branchId)}/revisions/${revision}`, Revision);
   }
-  namedSave(worldId: string, branchId: string, name: string) {
-    return this.call("POST", `/worlds/${encodeURIComponent(worldId)}/saves`, NamedSaveResponse, { worldId, branchId, name });
+  behind(worldId: string) {
+    return this.call("GET", `/worlds/${enc(worldId)}/behind`, Behind);
   }
-  fork(worldId: string, branchId: string, title: string) {
-    return this.call("POST", "/forks", ForkResponse, { source: { worldId, branchId }, title, as: "world" });
-  }
-  publish(req: PublishInput) {
-    return this.call("POST", `/worlds/${encodeURIComponent(req.worldId)}/publish`, PublishResponse, req);
-  }
-  gallery() {
-    return this.call("GET", "/gallery", GalleryList);
+  async gallery() {
+    return [] as GalleryCard[];
   }
 }
 
-/** In-memory API used offline. Results are local fixtures, never presented as server or AI output. */
-export class MockApiClient implements ApiClient {
-  readonly kind = "mock" as const;
-  private identity: SessionIdentity | null = null;
-  readonly jobs: JobSubmitRequest[] = [];
-  failNext: ApiErrorKind | null = null;
-
-  private maybeFail(): void {
-    if (this.failNext) {
-      const k = this.failNext;
-      this.failNext = null;
-      throw new ApiError(k, `mock ${k}`);
-    }
-  }
-
-  async guestSession(req: GuestSessionRequest) {
-    this.maybeFail();
-    this.identity = { userId: createId("user"), displayName: req.displayName, kind: "guest", avatarColour: req.avatarColour ?? "#FF6B4A", createdAt: new Date().toISOString() };
-    return this.identity;
-  }
-  async me() {
-    return this.identity;
-  }
-  async createWorld(_req: CreateWorldRequest) {
-    this.maybeFail();
-    return { worldId: createId("world"), branchId: "main", revision: 0 };
-  }
-  async createInvite(worldId: string, role: "builder" | "player" | "spectator") {
-    this.maybeFail();
-    const token = "local-invite-token-0000";
-    const now = new Date();
-    const invite: Invite = { inviteId: createId("invite"), worldId, role, createdBy: this.identity?.userId ?? "usr_local", createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + 7 * 86400000).toISOString(), maxUses: 50, uses: 0, revoked: false };
-    return { invite, token, url: `${typeof location !== "undefined" ? location.origin : "http://localhost"}/join/${token}` };
-  }
-  async redeemInvite(token: string) {
-    this.maybeFail();
-    if (!token.startsWith("local")) throw new ApiError("notFound", "invite not found", 404);
-    return { worldId: "wld_sandbox", role: "builder" as const };
-  }
-  async submitJob(req: JobSubmitRequest) {
-    this.maybeFail();
-    JobSubmitRequest.parse(req);
-    this.jobs.push(req);
-    return { jobId: req.jobId, status: "queued" as const };
-  }
-  async cancelJob() {}
-  async retryJob() {}
-  async history() {
-    return { entries: [], checkpoints: [], nextBefore: null };
-  }
-  async namedSave(): Promise<NamedSaveResult> {
-    throw new ApiError("server", "Named saves need the server.");
-  }
-  async fork(): Promise<ForkResult> {
-    throw new ApiError("server", "Fork World needs the server.");
-  }
-  async publish(): Promise<PublishResult> {
-    throw new ApiError("server", "Publish needs the server.");
-  }
-  async gallery() {
-    this.maybeFail();
-    return [] as GalleryCard[];
-  }
+/** Ensure there is a session: the existing one, or a new guest with these defaults. */
+export async function ensureSession(api: ApiClient, defaults: GuestRequest): Promise<SessionInfo> {
+  return (await api.session()) ?? (await api.guest(defaults));
 }

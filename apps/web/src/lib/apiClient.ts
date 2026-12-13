@@ -1,9 +1,8 @@
 /**
- * The app's API client. Until apps/server is deployed alongside, the client is the in-memory mock
- * and every screen that uses it says so ("Local"). Set VITE_BP_API=/api to talk to a real server.
+ * The app's API client: always the real server API, same origin (`/api`; the Vite dev server
+ * proxies it, production is served by the server itself). `VITE_BP_API` overrides the base path.
  */
-import { type ApiClient, HttpApiClient, MockApiClient } from "./api";
+import { type ApiClient, HttpApiClient } from "./api";
 
-const base = (import.meta.env.VITE_BP_API as string | undefined) ?? "";
-export const api: ApiClient = base ? new HttpApiClient(base) : new MockApiClient();
-export const apiIsLocal = api.kind === "mock";
+const base = (import.meta.env.VITE_BP_API as string | undefined) || "/api";
+export const api: ApiClient = new HttpApiClient(base);

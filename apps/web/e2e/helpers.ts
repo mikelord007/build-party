@@ -84,7 +84,11 @@ export async function entityPosition(page: Page, id: string): Promise<Vec3> {
 /** Pixel statistics of a screenshot, computed in the page (no PNG decoder needed in node). */
 export async function imageStats(page: Page, png: Buffer): Promise<{ mean: number; std: number; distinct: number }> {
   return page.evaluate(async (b64) => {
-    const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob();
+    // Decode without fetch(): the served app's CSP (connect-src 'self') refuses data: URLs.
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: "image/png" });
     const bmp = await createImageBitmap(blob);
     const c = new OffscreenCanvas(bmp.width, bmp.height);
     const g = c.getContext("2d")!;
