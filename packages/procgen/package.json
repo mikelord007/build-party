@@ -1,0 +1,39 @@
+{
+  "name": "@buildparty/procgen",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build Party procedural asset source: mesh toolkit, GLB writer/reader, parametric recipes, curated prefab library and CPU preview renderer. Original low-poly art built in code.",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@buildparty/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.scripts.json --noEmit",
+    "test": "vitest run",
+    "contact-sheet": "tsc -p tsconfig.scripts.json && node out/.build/scripts/contact-sheet.js"
+  },
+  "dependencies": {
+    "@buildparty/protocol": "workspace:*",
+    "@buildparty/simulation": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
