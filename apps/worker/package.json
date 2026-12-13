@@ -1,0 +1,55 @@
+{
+  "name": "@buildparty/worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build Party versioned tool runner: one typed agent tool invocation per job directory (procgen, scatter, compose, optimise, validate, preview, simulate, inspect). No network, no evaluation of model-generated code. Bundled into one self-contained ESM file for Archil sandboxes.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "bp-worker": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "@buildparty/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./contracts": {
+      "@buildparty/source": "./src/contracts.ts",
+      "types": "./dist/contracts.d.ts",
+      "import": "./dist/contracts.js",
+      "default": "./dist/contracts.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "blender"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:live": "vitest run test/archil.live.test.ts",
+    "bundle": "node scripts/bundle.mjs"
+  },
+  "dependencies": {
+    "@buildparty/archil": "workspace:*",
+    "@buildparty/procgen": "workspace:*",
+    "@buildparty/protocol": "workspace:*",
+    "@buildparty/simulation": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
