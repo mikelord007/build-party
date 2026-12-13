@@ -18,7 +18,7 @@ import { announce } from "../lib/announcer";
 import { focusManager, useInputContext } from "../lib/focus";
 import { type LocalPerson, personStore } from "../lib/identity";
 import { effectiveReducedMotion, settingsStore, updateSettings } from "../lib/settings";
-import { Badge, Button, IconButton, Segmented, Sheet, Slider, Swatch, Switch, cx, toast } from "../ui/primitives";
+import { Badge, Button, Dialog, IconButton, Segmented, Sheet, Slider, Swatch, Switch, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import { HistoryPanel, type HistoryRow, PublishDialog, SharePanel, BehindTheWorld, type BehindData } from "../components/panels";
 import { AvatarPreviewCanvas, OptionGroup } from "../routes/JoinCard";
@@ -87,6 +87,8 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
   const [hover, setHover] = useState<HoverInfo | null>(null);
   const [gizmo, setGizmo] = useState<{ readout: string | null; x: number; y: number; active: boolean; atLimit: boolean; mode: GizmoMode }>({ readout: null, x: 0, y: 0, active: false, atLimit: false, mode: "move" });
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [lasso, setLasso] = useState<readonly [number, number][] | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ count: number; title: string; confirmLabel: string } | null>(null);
   const [lastContext, setLastContext] = useState<unknown>(null);
   const returnToField = useRef(0);
 
@@ -136,7 +138,11 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
       }),
       ev.on("hover", (h) => setHover(h.kind === "entity" || h.kind === "instance" ? h : null)),
       ev.on("gizmo", (g) => setGizmo(g)),
-      ev.on("boxSelect", (b) => setBox(b.rect)),
+      ev.on("boxSelect", (b) => {
+        setBox(b.lasso ? null : b.rect);
+        setLasso(b.lasso ?? null);
+      }),
+      ev.on("deleteConfirm", (d) => setConfirmDelete(d)),
       ev.on("targets", () => {
         if (returnToField.current && performance.now() - returnToField.current < 800) {
           returnToField.current = 0;
@@ -260,6 +266,33 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
         <div className={cx("gizmo-readout", gizmo.atLimit && "is-limit")} style={{ left: gizmo.x + 16, top: gizmo.y - 34 }} data-testid="gizmo-readout">
           {gizmo.readout}
         </div>
+      )}
+      {lasso && lasso.length > 1 && (
+        <svg className="lasso-select" data-testid="lasso-select" aria-hidden="true" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", overflow: "visible" }}>
+          <polygon points={lasso.map((q) => `${q[0]},${q[1]}`).join(" ")} fill="rgb(255 255 255 / 0.12)" stroke="#FFFFFF" strokeWidth={1.5} strokeDasharray="6 4" />
+        </svg>
+      )}
+      {confirmDelete && (
+        <Dialog title={confirmDelete.title} onClose={() => setConfirmDelete(null)} testId="delete-confirm">
+          <p className="dialog__text">
+            {confirmDelete.count} things will be removed. You can undo this.
+          </p>
+          <div className="dialog__actions">
+            <Button variant="secondary" data-autofocus data-testid="delete-keep" onClick={() => setConfirmDelete(null)}>
+              Keep it
+            </Button>
+            <Button
+              variant="danger"
+              data-testid="delete-confirm-yes"
+              onClick={() => {
+                setConfirmDelete(null);
+                void view.deleteSelection(true);
+              }}
+            >
+              {confirmDelete.confirmLabel}
+            </Button>
+          </div>
+        </Dialog>
       )}
       {box && <div className="box-select" style={{ left: Math.min(box.x0, box.x1), top: Math.min(box.y0, box.y1), width: Math.abs(box.x1 - box.x0), height: Math.abs(box.y1 - box.y0) }} aria-hidden="true" />}
       {hud.panel === "settings" && <SettingsSheet ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} />}
@@ -1249,6 +1282,17 @@ function TouchControls({ ctx, hud }: { ctx: WorldCtx; hud: HudState }) {
       >
         <Icon.Up />
       </button>
+      {hud.mode === "build" && (
+        // Single-pointer alternative to pinch (spec 11: no gesture without a one-finger option).
+        <div className="touch__zoom" role="group" aria-label="Zoom">
+          <button type="button" className="touch__btn touch__zoom-btn" aria-label="Zoom in" data-testid="touch-zoom-in" onClick={() => ctx.view.touch.zoom(0.8)}>
+            <span aria-hidden="true">+</span>
+          </button>
+          <button type="button" className="touch__btn touch__zoom-btn" aria-label="Zoom out" data-testid="touch-zoom-out" onClick={() => ctx.view.touch.zoom(1.25)}>
+            <span aria-hidden="true">−</span>
+          </button>
+        </div>
+      )}
       {hud.mode === "play" && (
         <button type="button" className="touch__btn touch__use" aria-label="Use" onPointerDown={() => ctx.view.touch.button("interact", true)} onPointerUp={() => ctx.view.touch.button("interact", false)}>
           <Icon.Hand />

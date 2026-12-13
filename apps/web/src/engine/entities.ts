@@ -8,8 +8,9 @@
 import type { Entity, Material } from "@buildparty/protocol";
 import { rayAABB } from "@buildparty/simulation";
 import { pc, Resources, createMesh, type MaterialSpec } from "./pc";
-import type { MeshData, MeshPart, MeshProvider, MeshRequest, ResolvedMesh, Vec3 } from "./sources";
-import { type Albedos, mixHex } from "./palette";
+import type { AnimationSet, EntityRuntimeState, MeshData, MeshPart, MeshProvider, MeshRequest, ResolvedMesh, Vec3 } from "./sources";
+import { type Albedos, mixHex, rgbToHex } from "./palette";
+import { animatedParts, evaluateClip } from "./animation";
 
 export interface EntityPick {
   id: string;
@@ -29,16 +30,43 @@ interface GlbEntry {
   refs: number;
 }
 
+interface Level {
+  key: string;
+  visual: pc.Entity;
+}
+
+interface AnimState {
+  set: AnimationSet;
+  parts: Set<string>;
+  clip: string | null;
+  t: number;
+  /** Parts posed by the last evaluated clip (reset to rest when the clip stops). */
+  posed: Set<string>;
+}
+
 interface Rec {
   data: Entity;
   node: pc.Entity;
+  /** The visible LOD's render entity. */
   visual: pc.Entity | null;
+  /** LOD0..n render entities (mesh kind); one entry for GLB. */
+  levels: Level[];
+  lod: number;
   meshKey: string | null;
-  kind: "mesh" | "glb" | null;
+  kind: "mesh" | "glb" | "none" | null;
   ghost: boolean;
   token: number;
   preview: boolean;
+  glbLinear: boolean;
+  anim: AnimState | null;
+  /** A runtime transform (mount, kinematic drawbridge) currently overrides the document. */
+  runtimeOverride: boolean;
 }
+
+/** LOD switch distances as multiples of the entity radius (with floors), and hysteresis. */
+const LOD_FACTORS = [6, 14];
+const LOD_FLOORS = [45, 110];
+const LOD_HYSTERESIS = 0.1;
 
 const SLOT_FALLBACK: Record<string, (a: Albedos, base: string) => string> = {
   wallColour: (_a, base) => base,
@@ -59,16 +87,17 @@ const SLOT_FALLBACK: Record<string, (a: Albedos, base: string) => string> = {
   glowColour: () => "#FFD27A",
 };
 
-export function slotColour(material: Material, slot: string, albedos: Albedos): string {
+export function slotColour(material: Material, slot: string, albedos: Albedos, defaultColour?: string): string {
   if (slot === "baseColour") return material.baseColour;
   const own = (material as unknown as Record<string, string | undefined>)[slot];
   if (own) return own;
+  if (defaultColour) return defaultColour;
   const fb = SLOT_FALLBACK[slot];
   return fb ? fb(albedos, material.baseColour) : material.baseColour;
 }
 
-export function meshRequestFor(e: Pick<Entity, "type" | "name" | "assets" | "bounds" | "material" | "tags">): MeshRequest {
-  return { entityType: e.type, name: e.name, assets: e.assets, bounds: e.bounds, material: e.material, tags: e.tags };
+export function meshRequestFor(e: Pick<Entity, "id" | "type" | "name" | "assets" | "bounds" | "material" | "tags">): MeshRequest {
+  return { entityId: e.id.startsWith("preview:") ? e.id.slice(8) : e.id, entityType: e.type, name: e.name, assets: e.assets, bounds: e.bounds, material: e.material, tags: e.tags };
 }
 
 export function isHidden(e: Pick<Entity, "tags" | "material">): boolean {
@@ -87,6 +116,11 @@ export class EntityView {
   private readonly glbs = new Map<string, GlbEntry>();
   private disposed = false;
   private pending = 0;
+  private readonly animated = new Set<Rec>();
+  private readonly lodded = new Set<Rec>();
+  private readonly overridden = new Set<Rec>();
+  /** LOD switches since creation (diagnostics). */
+  lodSwitches = 0;
   /** Fires when an entity's visual is (re)built: used to refresh outlines. */
   onVisual: ((id: string) => void) | null = null;
 
@@ -140,7 +174,7 @@ export class EntityView {
       return;
     }
     const node = new pc.Entity(`entity:${e.name}`);
-    const rec: Rec = { data: e, node, visual: null, meshKey: null, kind: null, ghost: preview, token: 0, preview };
+    const rec: Rec = { data: e, node, visual: null, levels: [], lod: 0, meshKey: null, kind: null, ghost: preview, token: 0, preview, glbLinear: false, anim: null, runtimeOverride: false };
     this.recs.set(e.id, rec);
     this.applyTransform(rec);
     this.attach(rec);
@@ -182,6 +216,8 @@ export class EntityView {
       }
     }
     this.releaseVisual(rec);
+    this.animated.delete(rec);
+    this.overridden.delete(rec);
     rec.node.destroy();
     this.recs.delete(id);
   }
@@ -243,17 +279,27 @@ export class EntityView {
       this.pending--;
     }
     if (this.disposed || token !== rec.token || !this.recs.has(rec.data.id)) return;
-    if (resolved.kind === "mesh") {
+    if (resolved.kind === "none") {
       this.releaseVisual(rec);
-      const gpu = this.acquireParts(resolved.cacheKey, resolved.data);
-      const visual = new pc.Entity("visual");
-      const mis = gpu.parts.map(({ part, mesh }) => new pc.MeshInstance(mesh, this.partMaterial(rec, part)));
-      visual.addComponent("render", { meshInstances: mis, castShadows: !rec.preview, receiveShadows: true });
-      rec.node.addChild(visual);
-      rec.visual = visual;
+      rec.kind = "none";
+      rec.meshKey = key;
+    } else if (resolved.kind === "mesh") {
+      this.releaseVisual(rec);
+      const levels = [{ cacheKey: resolved.cacheKey, data: resolved.data }, ...(resolved.lods ?? [])];
+      rec.levels = levels.map((l, i) => {
+        const gpu = this.acquireParts(l.cacheKey, l.data);
+        const visual = new pc.Entity(i === 0 ? "visual" : `visual-lod${i}`);
+        const mis = gpu.parts.map(({ part, mesh }) => new pc.MeshInstance(mesh, this.partMaterial(rec, part)));
+        visual.addComponent("render", { meshInstances: mis, castShadows: !rec.preview && i < 2, receiveShadows: true });
+        visual.enabled = i === 0;
+        rec.node.addChild(visual);
+        return { key: l.cacheKey, visual };
+      });
+      rec.lod = 0;
+      rec.visual = rec.levels[0]?.visual ?? null;
       rec.meshKey = key;
       rec.kind = "mesh";
-      (visual as unknown as { __cacheKey: string }).__cacheKey = resolved.cacheKey;
+      if (rec.levels.length > 1 && !rec.preview) this.lodded.add(rec);
     } else {
       let entry: GlbEntry;
       try {
@@ -271,13 +317,22 @@ export class EntityView {
       const container = entry.asset.resource as pc.ContainerResource;
       const visual = container.instantiateRenderEntity({ castShadows: !rec.preview, receiveShadows: true });
       visual.name = "visual";
+      rec.glbLinear = resolved.colourSpace === "linear";
       this.adoptGlbMaterials(visual, rec);
       if (resolved.fitToBounds) this.fitGlb(visual, rec.data.bounds);
       rec.node.addChild(visual);
       rec.visual = visual;
+      rec.levels = [{ key: resolved.cacheKey, visual }];
       rec.meshKey = key;
       rec.kind = "glb";
-      (visual as unknown as { __cacheKey: string }).__cacheKey = resolved.cacheKey;
+    }
+    const anims = resolved.kind === "glb" ? undefined : resolved.animations;
+    if (anims && !rec.preview) {
+      rec.anim = { set: anims, parts: animatedParts(anims), clip: null, t: 0, posed: new Set() };
+      this.animated.add(rec);
+    } else {
+      rec.anim = null;
+      this.animated.delete(rec);
     }
     this.onVisual?.(rec.data.id);
   }
@@ -287,7 +342,14 @@ export class EntityView {
     for (const r of renders) {
       for (const mi of r.meshInstances) {
         const hasColour = mi.mesh?.vertexBuffer?.format.elements.some((el) => el.name === pc.SEMANTIC_COLOR);
-        if (hasColour) mi.material = this.res.material(this.specFor(rec, { colour: "#FFFFFF", vertexColour: true }));
+        if (rec.glbLinear) {
+          // glTF-conformant GLB (procgen writer): linear COLOR_0 x the GLB's own baseColorFactor.
+          const holder = mi as unknown as { __bpSource?: pc.Material };
+          const src = (holder.__bpSource ??= mi.material as pc.Material) as pc.StandardMaterial;
+          const d = src.diffuse ?? new pc.Color(1, 1, 1);
+          const shiny = (src.gloss ?? 0) > 0.55 || (src.metalness ?? 0) > 0.5;
+          mi.material = this.res.material(this.specFor(rec, { colour: rgbToHex([d.r, d.g, d.b]), vertexColour: Boolean(hasColour), vertexColourLinear: true, finish: shiny ? "shiny" : "matte" }));
+        } else if (hasColour) mi.material = this.res.material(this.specFor(rec, { colour: "#FFFFFF", vertexColour: true }));
       }
     }
   }
@@ -321,23 +383,28 @@ export class EntityView {
   }
 
   private partMaterial(rec: Rec, part: MeshPart): pc.StandardMaterial {
-    const colour = part.vertexColourOnly ? "#FFFFFF" : slotColour(rec.data.material, part.slot, this.albedos());
+    const colour = part.vertexColourOnly ? "#FFFFFF" : slotColour(rec.data.material, part.slot, this.albedos(), part.defaultColour);
     const finish = part.finish ?? (rec.data.material.metalness > 0.5 || rec.data.material.roughness < 0.3 ? "shiny" : "matte");
     const glowing = part.finish === "glowing" || (rec.data.material.emissive !== undefined && part.slot === "baseColour");
-    return this.res.material(this.specFor(rec, { colour, vertexColour: Boolean(part.colors), finish: glowing ? "glowing" : finish }));
+    const spec = this.specFor(rec, { colour, vertexColour: Boolean(part.colors), vertexColourLinear: part.colourSpace === "linear", finish: glowing ? "glowing" : finish });
+    if (part.opacity !== undefined && part.opacity < 1) {
+      spec.opacity = Math.min(spec.opacity ?? 1, part.opacity * (spec.opacity ?? 1));
+      spec.depthWrite = false;
+    }
+    return this.res.material(spec);
   }
 
   private applyMaterials(rec: Rec): void {
-    if (!rec.visual) return;
     if (rec.kind === "mesh") {
-      const key = (rec.visual as unknown as { __cacheKey: string }).__cacheKey;
-      const gpu = this.gpu.get(key);
-      const mis = rec.visual.render?.meshInstances ?? [];
-      gpu?.parts.forEach(({ part }, i) => {
-        const mi = mis[i];
-        if (mi) mi.material = this.partMaterial(rec, part);
-      });
-    } else if (rec.kind === "glb") {
+      for (const lvl of rec.levels) {
+        const gpu = this.gpu.get(lvl.key);
+        const mis = lvl.visual.render?.meshInstances ?? [];
+        gpu?.parts.forEach(({ part }, i) => {
+          const mi = mis[i];
+          if (mi) mi.material = this.partMaterial(rec, part);
+        });
+      }
+    } else if (rec.kind === "glb" && rec.visual) {
       this.adoptGlbMaterials(rec.visual, rec);
     }
   }
@@ -366,6 +433,7 @@ export class EntityView {
     if (g.refs <= 0) {
       for (const p of g.parts) this.res.release(p.mesh);
       this.gpu.delete(key);
+      this.provider.release?.(key);
     }
   }
 
@@ -398,14 +466,123 @@ export class EntityView {
   }
 
   private releaseVisual(rec: Rec): void {
-    if (!rec.visual) return;
-    const key = (rec.visual as unknown as { __cacheKey: string }).__cacheKey;
-    rec.visual.destroy();
-    if (rec.kind === "mesh") this.releaseParts(key);
-    else if (rec.kind === "glb") this.releaseGlb(key);
+    for (const lvl of rec.levels) {
+      lvl.visual.destroy();
+      if (rec.kind === "mesh") this.releaseParts(lvl.key);
+      else if (rec.kind === "glb") this.releaseGlb(lvl.key);
+    }
+    rec.levels = [];
     rec.visual = null;
     rec.kind = null;
     rec.meshKey = null;
+    this.lodded.delete(rec);
+  }
+
+  /** Shared geometry cache: distinct GPU meshes and the references held on them. */
+  cacheStats(): { entries: number; refs: number; glb: number } {
+    let refs = 0;
+    for (const g of this.gpu.values()) refs += g.refs;
+    for (const g of this.glbs.values()) refs += g.refs;
+    return { entries: this.gpu.size, refs, glb: this.glbs.size };
+  }
+
+  /** Current LOD level of an entity (diagnostics / tests). */
+  lodOf(id: string): number {
+    return this.recs.get(id)?.lod ?? 0;
+  }
+
+  /** Name of the clip an asset root is playing (diagnostics / tests). */
+  clipOf(id: string): string | null {
+    return this.recs.get(id)?.anim?.clip ?? null;
+  }
+
+  /**
+   * Per-frame: LOD selection by camera distance, runtime transforms from the authority, clip
+   * playback. `motion` 0 = reduced motion (loops hold their rest pose; one-shots jump to the end).
+   */
+  tick(dt: number, camPos: Vec3, runtime: ReadonlyMap<string, EntityRuntimeState> | null, motion: number): void {
+    // Runtime transforms.
+    for (const rec of [...this.overridden]) {
+      if (!runtime?.get(rec.data.id)?.transform) {
+        rec.runtimeOverride = false;
+        this.overridden.delete(rec);
+        this.applyTransform(rec);
+      }
+    }
+    if (runtime) {
+      for (const [id, st] of runtime) {
+        if (!st.transform) continue;
+        const rec = this.recs.get(id);
+        if (!rec) continue;
+        const t = st.transform;
+        rec.node.setLocalPosition(t.position[0], t.position[1], t.position[2]);
+        rec.node.setLocalRotation(t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]);
+        rec.runtimeOverride = true;
+        this.overridden.add(rec);
+      }
+    }
+    // LOD.
+    for (const rec of this.lodded) {
+      if (!rec.node.enabled) continue;
+      const p = rec.node.getPosition();
+      const b = rec.data.bounds;
+      const r = 0.5 * Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
+      const d = Math.hypot(p.x - camPos[0], p.y + (b.min[1] + b.max[1]) / 2 - camPos[1], p.z - camPos[2]);
+      let want = 0;
+      for (let i = 0; i < rec.levels.length - 1; i++) {
+        const base = Math.max(LOD_FLOORS[i] ?? 200, r * (LOD_FACTORS[i] ?? 20));
+        const edge = base * (rec.lod > i ? 1 - LOD_HYSTERESIS : 1 + LOD_HYSTERESIS);
+        if (d > edge) want = i + 1;
+      }
+      if (want !== rec.lod) {
+        const prev = rec.levels[rec.lod];
+        const next = rec.levels[want];
+        if (prev && next) {
+          prev.visual.enabled = false;
+          next.visual.enabled = true;
+          rec.visual = next.visual;
+          rec.lod = want;
+          this.lodSwitches++;
+          this.onVisual?.(rec.data.id);
+        }
+      }
+    }
+    // Clips.
+    for (const rec of this.animated) {
+      const a = rec.anim;
+      if (!a) continue;
+      const st = runtime?.get(rec.data.id);
+      const wanted = st && st.clip !== undefined ? (st.clip?.name ?? null) : a.set.defaultClip;
+      const clip = wanted ? a.set.clips.find((c) => c.name === wanted) ?? null : null;
+      if ((clip?.name ?? null) !== a.clip) {
+        a.clip = clip?.name ?? null;
+        a.t = 0;
+      }
+      let pose: Map<string, { translation: Vec3; rotation: [number, number, number, number]; scale: Vec3 }> | null = null;
+      if (clip) {
+        const pinned = st?.clip?.time;
+        if (pinned !== undefined) a.t = pinned;
+        else if (motion > 0) a.t += dt * (st?.clip?.speed ?? 1);
+        else a.t = clip.loop ? 0 : clip.duration;
+        if (motion > 0 || !clip.loop || pinned !== undefined) pose = evaluateClip(clip, a.set.rest, a.t);
+      }
+      for (const key of a.posed) {
+        if (pose?.has(key)) continue;
+        const prec = this.recs.get(a.set.partIds[key] ?? (key === "root" ? rec.data.id : ""));
+        if (prec && !prec.runtimeOverride) this.applyTransform(prec);
+      }
+      a.posed.clear();
+      if (!pose) continue;
+      for (const [key, p] of pose) {
+        const prec = this.recs.get(a.set.partIds[key] ?? "");
+        if (!prec || prec.runtimeOverride) continue;
+        prec.node.setLocalPosition(p.translation[0], p.translation[1], p.translation[2]);
+        prec.node.setLocalRotation(p.rotation[0], p.rotation[1], p.rotation[2], p.rotation[3]);
+        const s = prec.data.transform.scale;
+        prec.node.setLocalScale(p.scale[0] * (s[0] / (a.set.rest[key]?.scale[0] ?? 1)), p.scale[1] * (s[1] / (a.set.rest[key]?.scale[1] ?? 1)), p.scale[2] * (s[2] / (a.set.rest[key]?.scale[2] ?? 1)));
+        a.posed.add(key);
+      }
+    }
   }
 
   /** World-space AABB of an entity (from its local bounds and world transform). */
@@ -437,13 +614,45 @@ export class EntityView {
 
   /** Closest entity hit by a world ray (oriented bounds test). Skips previews, hidden and `noPick`. */
   pick(origin: Vec3, dir: Vec3, maxDist = 600, filter?: (e: Entity) => boolean): EntityPick | null {
-    let best: EntityPick | null = null;
+    // A group root's box encloses its parts (the village box holds every house), so the nearest box is
+    // often the group's. Collect every hit and drop ancestors of other hits: the deepest part wins.
+    const hits: EntityPick[] = [];
     for (const rec of this.recs.values()) {
       if (rec.preview || !rec.node.enabled || rec.data.tags.includes("noPick")) continue;
       if (filter && !filter(rec.data)) continue;
-      const hit = this.rayEntity(rec, origin, dir, best ? best.distance : maxDist);
-      if (hit && (!best || hit.distance < best.distance)) best = hit;
+      const hit = this.rayEntity(rec, origin, dir, maxDist);
+      if (hit) hits.push(hit);
     }
+    if (hits.length <= 1) return hits[0] ?? null;
+    const ancestors = new Set<string>();
+    for (const h of hits) {
+      let p = this.recs.get(h.id)?.data.parent ?? null;
+      while (p) {
+        ancestors.add(p);
+        p = this.recs.get(p)?.data.parent ?? null;
+      }
+    }
+    // Sprawling parts (village paths, walls) have boxes that enclose other parts too: a hit whose box
+    // contains another, smaller hit's point is dropped in favour of the enclosed one.
+    const volume = (id: string) => {
+      const r = this.recs.get(id);
+      if (!r) return Infinity;
+      const b = r.data.bounds, s = r.node.getWorldTransform().getScale();
+      return (b.max[0] - b.min[0]) * (b.max[1] - b.min[1]) * (b.max[2] - b.min[2]) * Math.abs(s.x * s.y * s.z);
+    };
+    const contains = (id: string, p: Vec3) => {
+      const r = this.recs.get(id);
+      if (!r) return false;
+      const inv = new pc.Mat4().copy(r.node.getWorldTransform()).invert();
+      const l = inv.transformPoint(new pc.Vec3(p[0], p[1], p[2]));
+      const b = r.data.bounds;
+      return l.x >= b.min[0] && l.x <= b.max[0] && l.y >= b.min[1] && l.y <= b.max[1] && l.z >= b.min[2] && l.z <= b.max[2];
+    };
+    const left = hits.filter((h) => !ancestors.has(h.id));
+    const vols = new Map(left.map((h) => [h.id, volume(h.id)]));
+    const kept = left.filter((a) => !left.some((b) => b !== a && (vols.get(b.id) as number) < (vols.get(a.id) as number) && b.distance > a.distance && contains(a.id, b.point)));
+    let best: EntityPick | null = null;
+    for (const h of kept) if (!best || h.distance < best.distance) best = h;
     return best;
   }
 
@@ -454,6 +663,10 @@ export class EntityView {
     const lo = tmpInv.transformPoint(tmpV, new pc.Vec3());
     tmpV.set(dir[0], dir[1], dir[2]);
     const ld = tmpInv.transformVector(tmpV, new pc.Vec3());
+    // Box picking is coarse: when the camera is inside an entity's bounds (standing under the spawn
+    // arch, inside a courtyard) that entity would swallow every click, so it is not pickable from inside.
+    const b = rec.data.bounds;
+    if (lo.x > b.min[0] && lo.x < b.max[0] && lo.y > b.min[1] && lo.y < b.max[1] && lo.z > b.min[2] && lo.z < b.max[2]) return null;
     const hit = rayAABB([lo.x, lo.y, lo.z], [ld.x, ld.y, ld.z], rec.data.bounds);
     if (!hit) return null;
     tmpV.set(hit.point[0], hit.point[1], hit.point[2]);
@@ -477,6 +690,9 @@ export class EntityView {
     }
     this.glbs.clear();
     this.gpu.clear();
+    this.animated.clear();
+    this.lodded.clear();
+    this.overridden.clear();
     this.root.destroy();
   }
 }

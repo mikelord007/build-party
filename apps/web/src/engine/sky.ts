@@ -1,6 +1,6 @@
 /**
  * Sky (spec 10.3): three-stop vertical gradient dome with a warm glow towards the sun, a flat sun
- * disc 6 degrees across with a soft halo three times its radius, 7 flat low-poly cloud lozenges
+ * disc about 5 degrees across with a soft halo four times its radius, 7 flat low-poly cloud lozenges
  * drifting at 0.5 m/s, and night stars as small cream diamonds. Drawn in the Skybox layer, follows
  * the camera, ignores fog.
  */
@@ -93,7 +93,7 @@ export class Sky {
     this.root.addChild(domeEntity);
 
     // Sun disc + halo (a flat disc facing +Z, oriented towards the camera each frame).
-    const sunR = SUN_DIST * Math.tan((3 * Math.PI) / 180);
+    const sunR = SUN_DIST * Math.tan((2.4 * Math.PI) / 180);
     const discPos: number[] = [];
     const n = 20;
     for (let i = 0; i < n; i++) {
@@ -104,8 +104,8 @@ export class Sky {
     this.sunMat = res.material({ unlit: true, fog: false, depthWrite: false, cull: "none", blend: "normal", opacity: 0.999, variant: "sun", colour: "#FFE7A8" });
     const haloPos: number[] = [];
     const haloCol: number[] = [];
-    const rings = [sunR * 0.95, sunR * 1.6, sunR * 3];
-    const alphas = [0.55, 0.22, 0];
+    const rings = [sunR * 0.95, sunR * 1.35, sunR * 2.2, sunR * 4];
+    const alphas = [0.42, 0.16, 0.05, 0];
     for (let k = 0; k < rings.length - 1; k++) {
       for (let i = 0; i < n; i++) {
         const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2;
@@ -206,7 +206,7 @@ export class Sky {
     const disc = colour(rig.sunDisc);
     this.sunMat.emissive = disc;
     this.sunMat.update();
-    this.haloMat.emissive = new pc.Color(disc.r * 0.8, disc.g * 0.7, disc.b * 0.55);
+    this.haloMat.emissive = new pc.Color(disc.r * 0.6, disc.g * 0.45, disc.b * 0.3);
     this.haloMat.update();
     this.sun.setLocalPosition(sd[0] * SUN_DIST, sd[1] * SUN_DIST, sd[2] * SUN_DIST);
     this.sun.lookAt(0, 0, 0);

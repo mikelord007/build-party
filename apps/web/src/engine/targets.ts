@@ -303,3 +303,23 @@ export function convexHull(points: readonly [number, number][]): [number, number
   lower.pop();
   return lower.concat(upper);
 }
+
+export type Stamp = { x: number; z: number; r: number };
+
+/**
+ * Shift-erase for painted areas: drop every brush stamp the eraser stroke covers (its centre lies
+ * within the eraser radius plus half its own radius). Returns the stamps that survive.
+ */
+export function eraseStamps(stamps: readonly Stamp[], eraser: readonly Stamp[]): Stamp[] {
+  return stamps.filter((s) => !eraser.some((e) => Math.hypot(e.x - s.x, e.z - s.z) < e.r + s.r * 0.5));
+}
+
+/** Even-odd point in polygon test on screen or XZ points. */
+export function pointInPolygon2(p: readonly [number, number], poly: readonly (readonly [number, number])[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i]!, b = poly[j]!;
+    if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1] || 1e-9) + a[0]) inside = !inside;
+  }
+  return inside;
+}

@@ -5,10 +5,13 @@
  * "..." while typing).
  */
 import { type Heightfield, heightAt, isInsideTerrain, raycastTerrain } from "@buildparty/simulation";
+import { avatarMaterial } from "./avatarMaterial";
 import { pc, Resources, createMesh } from "./pc";
 import { AVATAR, avatarMeshKey, buildAvatarMeshes } from "./avatarMesh";
 import type { AvatarLook, MeshData, Vec3 } from "./sources";
 import { type WorldPalette, playerColour } from "./palette";
+
+import { edgePlacement, hudEdgeInsets } from "./edge";
 
 export interface AvatarState {
   id: string;
@@ -22,6 +25,8 @@ export interface AvatarState {
   typing: boolean;
   disconnected: boolean;
   local: boolean;
+  /** Pointing at something: an off-screen pointer gets an edge indicator (spec 3.7). */
+  pointing?: boolean;
 }
 
 interface MeshSet {
@@ -43,6 +48,7 @@ interface Av {
   ring: pc.Entity | null;
   label: HTMLDivElement;
   labelName: HTMLSpanElement;
+  edge: HTMLDivElement;
   phase: number;
   wasGrounded: boolean;
   landT: number;
@@ -67,7 +73,8 @@ export interface LabelInfo {
   x: number;
   y: number;
   scale: number;
-  mode: "full" | "dot" | "hidden";
+  /** "edge": off screen, shown as an indicator clamped to the nearest screen edge. */
+  mode: "full" | "dot" | "hidden" | "edge";
 }
 
 export class AvatarView {
@@ -162,7 +169,7 @@ export class AvatarView {
   private create(s: AvatarState): Av {
     const key = avatarMeshKey(s.look);
     const set = this.acquire(s.look);
-    const mat = this.res.material({ vertexColour: true, colour: "#FFFFFF", variant: "avatar" });
+    const mat = avatarMaterial(this.res, playerColour(this.palette(), s.look.colourSlot).colour);
     const mk = (name: string, meshes: pc.Mesh[]) => {
       const e = new pc.Entity(name);
       e.addComponent("render", { meshInstances: meshes.map((m) => new pc.MeshInstance(m, mat)), castShadows: true, receiveShadows: true });
@@ -206,9 +213,30 @@ export class AvatarView {
     const name = document.createElement("span");
     name.className = "bp-label__name";
     label.append(dot, name);
+    if (s.local) {
+      // Spec 3.7: the local player's label carries a trailing "you" in the secondary text colour.
+      const you = document.createElement("span");
+      you.className = "bp-label__you";
+      you.textContent = "(you)";
+      label.append(you);
+    }
     label.dataset.avatarId = s.id;
     this.labelsEl.appendChild(label);
-    return { key, state: s, root, pivot, body, hands, feet, shadow, ring, label, labelName: name, phase: 0, wasGrounded: true, landT: 1, occludedFor: 0, lean: 0 };
+    // Off-screen indicator: 28px swatch with an arrow, slid along the nearest edge.
+    const edge = document.createElement("div");
+    edge.className = "bp-edge";
+    edge.dataset.avatarId = s.id;
+    edge.dataset.testid = "edge-indicator";
+    edge.style.setProperty("--edge-colour", pcol.colour);
+    const glyph = document.createElement("span");
+    glyph.className = "bp-edge__shape";
+    glyph.textContent = SHAPE_GLYPH[pcol.shape] ?? "●";
+    const arrow = document.createElement("span");
+    arrow.className = "bp-edge__arrow";
+    edge.append(glyph, arrow);
+    edge.hidden = true;
+    this.labelsEl.appendChild(edge);
+    return { key, state: s, root, pivot, body, hands, feet, shadow, ring, label, labelName: name, edge, phase: 0, wasGrounded: true, landT: 1, occludedFor: 0, lean: 0 };
   }
 
   private destroyAv(a: Av): void {
@@ -216,6 +244,7 @@ export class AvatarView {
     a.shadow.destroy();
     a.ring?.destroy();
     a.label.remove();
+    a.edge.remove();
     this.release(a.key);
   }
 
@@ -312,17 +341,26 @@ export class AvatarView {
       }
       a.occludedFor = occluded ? a.occludedFor + dt : 0;
       const hidden = !inFront || a.occludedFor > 0.5 || (s.local && dist < 2.2);
-      const mode: LabelInfo["mode"] = hidden ? "hidden" : dist > 40 ? "dot" : "full";
+      const onScreen = screen.z > 0 && screen.x >= 0 && screen.y >= 0 && screen.x <= canvasSize.w && screen.y <= canvasSize.h;
+      const edgeOn = !s.local && !s.disconnected && Boolean(s.pointing) && !onScreen;
+      a.edge.hidden = !edgeOn;
+      if (edgeOn) {
+        const e = edgePlacement(screen.x, screen.y, screen.z <= 0, canvasSize.w, canvasSize.h, hudEdgeInsets(canvasSize.w, canvasSize.h));
+        a.edge.style.transform = `translate3d(${Math.round(e.x)}px, ${Math.round(e.y)}px, 0) translate(-50%, -50%)`;
+        a.edge.style.setProperty("--edge-angle", `${e.angleDeg.toFixed(1)}deg`);
+        a.edge.setAttribute("title", `${s.name} is pointing`);
+      }
+      const mode: LabelInfo["mode"] = edgeOn ? "edge" : hidden ? "hidden" : dist > 40 ? "dot" : "full";
       const scale = dist <= 12 ? 1 : dist >= 40 ? 0.75 : 1 - ((dist - 12) / 28) * 0.25;
       const text = s.disconnected ? `${s.name} (reconnecting)` : s.typing ? `${s.name} …` : s.name;
       if (a.labelName.textContent !== text) a.labelName.textContent = text;
-      a.label.dataset.mode = mode;
-      if (mode !== "hidden") {
+      a.label.dataset.mode = mode === "edge" ? "hidden" : mode;
+      if (mode !== "hidden" && mode !== "edge") {
         a.label.style.transform = `translate3d(${Math.round(screen.x)}px, ${Math.round(screen.y)}px, 0) translate(-50%, -100%) scale(${(scale * (this.biggerLabels ? 1.25 : 1)).toFixed(3)})`;
         a.label.style.opacity = s.disconnected ? "0.55" : "1";
         a.label.style.zIndex = String(10000 - Math.round(dist * 10));
       }
-      infos.push({ id: s.id, visible: mode !== "hidden", x: screen.x, y: screen.y, scale, mode });
+      infos.push({ id: s.id, visible: mode === "full" || mode === "dot", x: screen.x, y: screen.y, scale, mode });
     }
     return infos;
   }

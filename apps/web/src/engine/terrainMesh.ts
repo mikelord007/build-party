@@ -144,17 +144,28 @@ function faceColour(hf: Heightfield, ctx: TerrainColourContext, p: Pal, x: numbe
       break;
     }
     default: {
-      // Grass: 3 discrete steps by slope + low-frequency noise; dry grass on high ground.
+      // Grass: sunlit green on flats, a mid green on slopes, the shade green only on the steepest
+      // ground; low-frequency noise breaks it into soft patches; a warm dry tint creeps in with
+      // height so terrain facets read in layers.
       const slope = Math.sqrt(Math.max(0, 1 - ny * ny)) / Math.max(0.05, ny);
       const noise = valueNoise2(ctx.seed ^ 0x3c, x / 23, z / 23);
-      const score = slope * 1.6 + (noise - 0.5) * 0.9;
-      const high = y > wl + 14 + noise * 6;
-      if (high && slope < 0.35) c = p.grassDry;
-      else c = score < 0.18 ? p.grass : score < 0.55 ? p.grassMid : p.grassShade;
+      const score = slope * 1.3 + (noise - 0.5) * 0.8;
+      const k = Math.max(0, Math.min(1, (score - 0.15) / 0.75));
+      c = k < 0.75 ? mixRgb(p.grass, p.grassMid, k / 0.75) : mixRgb(p.grassMid, p.grassShade, (k - 0.75) / 0.25 * 0.6);
+      const warm = Math.max(0, Math.min(0.45, (y - wl - 8) / 40 + (noise - 0.5) * 0.2));
+      if (warm > 0 && slope < 0.5) c = mixRgb(c, p.grassDry, warm);
     }
   }
-  const j = 1 + (faceHash - 0.5) * 0.08;
-  return [c[0] * j, c[1] * j, c[2] * j];
+  if (s === "dirt") c = mixRgb(c, p.grassMid, 0.3);
+  // Per-facet variation: brightness and a slight yellow/green hue wobble.
+  const j = 1 + (faceHash - 0.5) * 0.1;
+  const hue = (hashFrac(faceHash) - 0.5) * 0.05;
+  return [c[0] * j * (1 + hue), c[1] * j, c[2] * j * (1 - hue)];
+}
+
+function hashFrac(v: number): number {
+  const x = Math.sin(v * 91.345) * 47453.5453;
+  return x - Math.floor(x);
 }
 
 function writeColour(out: Uint8Array, o: number, c: Rgb): void {

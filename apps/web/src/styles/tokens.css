@@ -335,22 +335,22 @@
   /* ------------------------------------------- world: time of day rigs */
   /* Active rig. Defaults to sunset; [data-time-of-day] swaps the values and
      the renderer reads only the --world-sky-* / --world-sun-* / ... names. */
-  --world-sky-zenith: #2A1B4E;
-  --world-sky-mid: #B2476E;
+  --world-sky-zenith: #33246A;
+  --world-sky-mid: #E2706E;
   --world-sky-horizon: #FFB05C;
   --world-sun-disc: #FFE7A8;
-  --world-sun-light: #FF9E5E; /* directional light colour */
-  --world-sun-intensity: 1.15;
-  --world-sun-elevation: 9; /* degrees above horizon */
-  --world-sun-azimuth: 255; /* degrees clockwise from north (+Z): low in the west-south-west */
+  --world-sun-light: #FFD09A; /* directional light colour */
+  --world-sun-intensity: 1.45;
+  --world-sun-elevation: 5; /* degrees above horizon */
+  --world-sun-azimuth: 322; /* degrees clockwise from north (+Z): low in the north-west, in view from the spawn */
   --world-ambient-sky: #7A5CA8; /* hemisphere light, upper */
   --world-ambient-ground: #C4705A; /* hemisphere light, lower (bounce) */
   --world-ambient-intensity: 0.62;
   --world-shadow-tint: #4A2E6E; /* shadows are violet, never black */
   --world-shadow-strength: 0.55;
   --world-fog: #E98A6C;
-  --world-fog-start: 35; /* metres */
-  --world-fog-end: 240;
+  --world-fog-start: 70; /* metres */
+  --world-fog-end: 420;
   --world-water-shallow: #2FA8A8;
   --world-water-deep: #3A2E78;
   --world-water-foam: #FFE9D0;
@@ -363,7 +363,7 @@
   --world-sun-elevation: 12; --world-sun-azimuth: 80;
   --world-ambient-sky: #8FA0D8; --world-ambient-ground: #D8A890; --world-ambient-intensity: 0.7;
   --world-shadow-tint: #5A5A9A; --world-shadow-strength: 0.45;
-  --world-fog: #F2C4B8; --world-fog-start: 40; --world-fog-end: 260;
+  --world-fog: #F2C4B8; --world-fog-start: 80; --world-fog-end: 440;
   --world-water-shallow: #6CC8C0; --world-water-deep: #33508C; --world-water-foam: #FFF4E8; --world-water-glint: #FFE0C0;
 }
 [data-time-of-day="day"] {
@@ -372,17 +372,17 @@
   --world-sun-elevation: 55; --world-sun-azimuth: 160;
   --world-ambient-sky: #A8D0F0; --world-ambient-ground: #C8D0A0; --world-ambient-intensity: 0.75;
   --world-shadow-tint: #3E5A9A; --world-shadow-strength: 0.5;
-  --world-fog: #CFE8F4; --world-fog-start: 80; --world-fog-end: 420;
+  --world-fog: #CFE8F4; --world-fog-start: 120; --world-fog-end: 620;
   --world-water-shallow: #38C0C8; --world-water-deep: #1F5FA8; --world-water-foam: #FFFFFF; --world-water-glint: #FFFFFF;
 }
 [data-time-of-day="sunset"] {
   /* same as :root; listed so the attribute can always be set explicitly */
-  --world-sky-zenith: #2A1B4E; --world-sky-mid: #B2476E; --world-sky-horizon: #FFB05C;
-  --world-sun-disc: #FFE7A8; --world-sun-light: #FF9E5E; --world-sun-intensity: 1.15;
-  --world-sun-elevation: 9; --world-sun-azimuth: 255;
+  --world-sky-zenith: #33246A; --world-sky-mid: #E2706E; --world-sky-horizon: #FFB05C;
+  --world-sun-disc: #FFE7A8; --world-sun-light: #FFD09A; --world-sun-intensity: 1.45;
+  --world-sun-elevation: 5; --world-sun-azimuth: 322;
   --world-ambient-sky: #7A5CA8; --world-ambient-ground: #C4705A; --world-ambient-intensity: 0.62;
   --world-shadow-tint: #4A2E6E; --world-shadow-strength: 0.55;
-  --world-fog: #E98A6C; --world-fog-start: 35; --world-fog-end: 240;
+  --world-fog: #E98A6C; --world-fog-start: 70; --world-fog-end: 420;
   --world-water-shallow: #2FA8A8; --world-water-deep: #3A2E78; --world-water-foam: #FFE9D0; --world-water-glint: #FFC98A;
 }
 [data-time-of-day="night"] {
@@ -391,7 +391,7 @@
   --world-sun-elevation: 40; --world-sun-azimuth: 200;
   --world-ambient-sky: #2E3470; --world-ambient-ground: #2A2440; --world-ambient-intensity: 0.85;
   --world-shadow-tint: #0E0B24; --world-shadow-strength: 0.4;
-  --world-fog: #241E4A; --world-fog-start: 25; --world-fog-end: 180;
+  --world-fog: #241E4A; --world-fog-start: 50; --world-fog-end: 320;
   --world-water-shallow: #1E4A78; --world-water-deep: #0E1238; --world-water-foam: #C8D4FF; --world-water-glint: #A8B8FF;
 }
 

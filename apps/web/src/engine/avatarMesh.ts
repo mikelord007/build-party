@@ -175,8 +175,10 @@ function addFace(b: PartBuilder, shape: BodyShape, face: FaceKind): void {
       plate(b, [[-0.12, 0.03], [-0.04, 0.03], [-0.04, 0.045], [-0.12, 0.045]], ez + 0.014, 0.004, 1, hexToRgb("#6FC3FF"));
       break;
     default:
-      eye(-0.1, 0.042);
-      eye(0.1, 0.042);
+      eye(-0.1, 0.046);
+      eye(0.1, 0.046);
+      // Catch-lights keep the eyes readable at a distance and in shade.
+      for (const x of [-0.085, 0.115]) plate(b, regularPolygon(6, 0.013).map(([px, py]) => [px + x, py + 0.038] as [number, number]), ez + 0.012, 0.006, 1, CREAM);
   }
   b.pop();
 }

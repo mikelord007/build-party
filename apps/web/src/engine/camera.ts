@@ -6,7 +6,15 @@
 import { type Heightfield, heightAt, isInsideTerrain, raycastTerrain } from "@buildparty/simulation";
 import type { Vec3 } from "./sources";
 
-export const CAMERA_LIMITS = { minDistance: 2.2, maxDistance: 38, minPitch: -25, maxPitch: 80, defaultDistance: 8.5, defaultPitch: 18 } as const;
+export const CAMERA_LIMITS = { minDistance: 2.2, maxDistance: 38, minPitch: -25, maxPitch: 80, defaultDistance: 8.5, defaultPitch: 16 } as const;
+
+/** Per-mount framing: pivot height above the rider's feet and extra arm length. */
+export const MOUNT_FRAMING: Readonly<Record<"none" | "flyer" | "ground" | "vehicle", { pivot: number; extra: number; pitch: number }>> = {
+  none: { pivot: 1.45, extra: 0, pitch: 0 },
+  flyer: { pivot: 1.6, extra: 8, pitch: 4 },
+  ground: { pivot: 1.3, extra: 2.5, pitch: 2 },
+  vehicle: { pivot: 0.9, extra: 1.8, pitch: -4 },
+};
 
 export interface CameraPose {
   position: Vec3;
@@ -17,6 +25,8 @@ export interface CameraPose {
 }
 
 const DEG = Math.PI / 180;
+/** Look-at lift as a fraction of the arm length. */
+const AIM_LIFT = 0.13;
 
 export function cameraForward(yawDeg: number, pitchDeg: number): Vec3 {
   const y = yawDeg * DEG, p = pitchDeg * DEG;
@@ -29,7 +39,11 @@ export class FollowCamera {
   distance: number = CAMERA_LIMITS.defaultDistance;
   private armLength: number = CAMERA_LIMITS.defaultDistance;
   private pivot: Vec3 | null = null;
-  private readonly pivotHeight = 1.45;
+  private pivotHeight = 1.45;
+  private extraArm = 0;
+  private framing: keyof typeof MOUNT_FRAMING = "none";
+  /** Pitch offset of the current framing (added to the user pitch). */
+  private framePitch = 0;
   /** Seconds left of a smooth "reset behind the player" swing. */
   private resetT = 0;
   private resetFrom = 0;
@@ -62,6 +76,15 @@ export class FollowCamera {
     this.resetT = 0.0001;
   }
 
+  /** Frame what the player rides (smoothly blends pivot height and arm length). */
+  setFraming(kind: keyof typeof MOUNT_FRAMING): void {
+    this.framing = kind;
+  }
+
+  get currentFraming(): keyof typeof MOUNT_FRAMING {
+    return this.framing;
+  }
+
   /** Jump the pivot (teleport / first frame). */
   snapTo(target: Vec3): void {
     this.pivot = [target[0], target[1] + this.pivotHeight, target[2]];
@@ -72,6 +95,11 @@ export class FollowCamera {
    * arm also shortens in front of buildings, not only terrain.
    */
   update(dt: number, target: Vec3, hf: Heightfield | null, motionScale: number, blocker?: (origin: Vec3, dir: Vec3, maxDist: number) => number | null): CameraPose {
+    const fr = MOUNT_FRAMING[this.framing];
+    const kf = motionScale === 0 ? 1 : 1 - Math.exp(-dt * 3);
+    this.pivotHeight += (fr.pivot - this.pivotHeight) * kf;
+    this.extraArm += (fr.extra - this.extraArm) * kf;
+    this.framePitch += (fr.pitch - this.framePitch) * kf;
     const desired: Vec3 = [target[0], target[1] + this.pivotHeight, target[2]];
     if (!this.pivot || motionScale === 0) this.pivot = desired;
     else {
@@ -88,15 +116,16 @@ export class FollowCamera {
       this.yaw = this.resetFrom + (this.resetTo - this.resetFrom) * e;
       if (this.resetT >= 1) this.resetT = 0;
     }
-    const f = cameraForward(this.yaw, this.pitch);
+    const f = cameraForward(this.yaw, Math.max(CAMERA_LIMITS.minPitch, Math.min(CAMERA_LIMITS.maxPitch, this.pitch + this.framePitch)));
     const back: Vec3 = [-f[0], -f[1], -f[2]];
-    let len = this.distance;
+    const want = this.distance + this.extraArm;
+    let len = want;
     if (hf) {
-      const hit = raycastTerrain(hf, this.pivot, back, this.distance + 0.5);
+      const hit = raycastTerrain(hf, this.pivot, back, want + 0.5);
       if (hit) len = Math.max(0.6, Math.min(len, hit.distance - 0.45));
     }
     if (blocker) {
-      const d = blocker(this.pivot, back, this.distance + 0.5);
+      const d = blocker(this.pivot, back, want + 0.5);
       if (d !== null) len = Math.max(0.6, Math.min(len, d - 0.35));
     }
     // Spring arm: shorten instantly, lengthen smoothly.
@@ -107,6 +136,9 @@ export class FollowCamera {
       const g = heightAt(hf, pos[0], pos[2]) + 0.35;
       if (pos[1] < g) pos[1] = g;
     }
-    return { position: pos, target: this.pivot, yawDeg: this.yaw, pitchDeg: this.pitch, distance: this.armLength };
+    // Aim a little above the pivot so the player sits in the lower third and the horizon (castle
+    // hill, sky) gets more of the frame.
+    const lift = this.armLength * AIM_LIFT;
+    return { position: pos, target: [this.pivot[0], this.pivot[1] + lift, this.pivot[2]], yawDeg: this.yaw, pitchDeg: this.pitch, distance: this.armLength };
   }
 }

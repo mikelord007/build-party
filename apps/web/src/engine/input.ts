@@ -52,6 +52,8 @@ export class InputController {
   private leftDown: { id: number; x: number; y: number; dragging: boolean; info: PointerInfo } | null = null;
   private touches = new Map<number, { x: number; y: number; startX: number; startY: number; t: number }>();
   private pinchDist = 0;
+  /** Midpoint of the two pinch fingers last move (two-finger look). */
+  private pinchMid: { x: number; y: number } | null = null;
   private locked = false;
   private suppressNextClick = false;
 
@@ -169,6 +171,7 @@ export class InputController {
       if (this.touches.size === 2) {
         const [a, b] = [...this.touches.values()];
         this.pinchDist = Math.hypot((a?.x ?? 0) - (b?.x ?? 0), (a?.y ?? 0) - (b?.y ?? 0));
+        this.pinchMid = { x: ((a?.x ?? 0) + (b?.x ?? 0)) / 2, y: ((a?.y ?? 0) + (b?.y ?? 0)) / 2 };
         if (this.leftDown?.dragging) this.h.dragEnd(this.leftDown.info, true);
         this.leftDown = null;
       } else if (this.touches.size === 1) {
@@ -212,11 +215,22 @@ export class InputController {
       t.x = p.x;
       t.y = p.y;
       if (this.touches.size >= 2) {
+        // Two fingers: the change in spread zooms, the movement of their midpoint looks. Each
+        // finger's own move only shifts the midpoint by half of it, so spreading the fingers
+        // symmetrically zooms without turning the camera.
         const [a, b] = [...this.touches.values()];
         const dist = Math.hypot((a?.x ?? 0) - (b?.x ?? 0), (a?.y ?? 0) - (b?.y ?? 0));
-        if (this.pinchDist > 0 && dist > 0) this.h.zoom(this.pinchDist / dist);
+        if (this.pinchDist > 0 && dist > 0) {
+          const f = this.pinchDist / dist;
+          if (Math.abs(f - 1) > 0.002) this.h.zoom(Math.max(0.8, Math.min(1.25, f)));
+        }
         this.pinchDist = dist;
-        this.h.look((dx / 2) * this.sensitivity * 1.4, (dy / 2) * this.sensitivity * 1.4 * (this.invertY ? -1 : 1));
+        const mid = { x: ((a?.x ?? 0) + (b?.x ?? 0)) / 2, y: ((a?.y ?? 0) + (b?.y ?? 0)) / 2 };
+        const prev = this.pinchMid;
+        this.pinchMid = mid;
+        if (prev) this.h.look((mid.x - prev.x) * this.sensitivity * 1.4, (mid.y - prev.y) * this.sensitivity * 1.4 * (this.invertY ? -1 : 1));
+        void dx;
+        void dy;
         return;
       }
       const ld = this.leftDown;
@@ -253,7 +267,10 @@ export class InputController {
     if (this.canvas.hasPointerCapture?.(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
     if (e.pointerType === "touch") {
       this.touches.delete(e.pointerId);
-      if (this.touches.size < 2) this.pinchDist = 0;
+      if (this.touches.size < 2) {
+        this.pinchDist = 0;
+        this.pinchMid = null;
+      }
       const ld = this.leftDown;
       if (ld && ld.id === e.pointerId) {
         this.leftDown = null;

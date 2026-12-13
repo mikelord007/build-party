@@ -1251,6 +1251,48 @@ hr {
 .bp-label[data-mode="hidden"] {
   display: none;
 }
+.bp-label__you {
+  color: var(--text-secondary);
+  font-weight: var(--weight-regular, 400);
+}
+.bp-label[data-mode="dot"] .bp-label__you {
+  display: none;
+}
+/* Off-screen indicator (spec 3.7): 28px swatch with an arrow at the nearest screen edge. */
+.bp-edge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgb(20 12 34 / 0.82);
+  border: 2px solid var(--edge-colour, #fff);
+  color: var(--edge-colour, #fff);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  will-change: transform;
+}
+.bp-edge[hidden] {
+  display: none;
+}
+.bp-edge__arrow {
+  position: absolute;
+  inset: 0;
+  transform: rotate(var(--edge-angle, 0deg));
+}
+.bp-edge__arrow::after {
+  content: "";
+  position: absolute;
+  right: -9px;
+  top: 50%;
+  margin-top: -6px;
+  border-left: 8px solid var(--edge-colour, #fff);
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+}
 
 .hud {
   position: fixed;
@@ -1990,6 +2032,22 @@ hr {
   height: 64px;
   right: calc(var(--hud-inset) + 60px + env(safe-area-inset-right));
   bottom: calc(var(--hud-inset) + var(--conv-h, 150px) + var(--space-3) + env(safe-area-inset-bottom));
+}
+.touch__zoom {
+  position: absolute;
+  right: calc(var(--hud-inset) + 60px + env(safe-area-inset-right));
+  top: calc(var(--hud-inset) + 64px + env(safe-area-inset-top));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.touch__zoom-btn {
+  position: static;
+  width: 44px;
+  height: 44px;
+  font-size: 22px;
+  font-weight: 600;
 }
 .touch__use {
   width: 56px;

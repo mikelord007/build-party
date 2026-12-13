@@ -40,6 +40,10 @@ export interface InstanceBatch {
   readonly castShadows?: boolean;
   /** Human name for hover tooltips ("Pine"). */
   readonly name?: string;
+  /** Optional per-instance RGB tint multiplier (u8, 3 per instance; 255 = no tint). */
+  readonly tints?: Uint8Array;
+  /** Entity id the batch's mesh belongs to (procgen scatter batch entity), passed to the MeshProvider. */
+  readonly entityId?: string;
 }
 
 export interface WorldSnapshot {
@@ -139,6 +143,26 @@ export interface PlayerSource {
    * There is no flight bit in `player.input`, so this travels separately.
    */
   requestFlight(on: boolean): boolean;
+  /**
+   * Optional runtime entity state the authority owns but the document does not (mount / vehicle
+   * poses, a lowering drawbridge, which clip a creature plays). Sampled once per rendered frame;
+   * entities not in the map render their document transform and default clip.
+   */
+  entityStates?(nowMs: number): ReadonlyMap<string, EntityRuntimeState>;
+  /** Optional physics raycast (camera collision against props and structures). */
+  raycast?(origin: Vec3, dir: Vec3, maxDist: number): { distance: number; id: string | null } | null;
+  /** Optional "use" key (E): mount / dismount / open. Returns a short status for the HUD, or null. */
+  interact?(): string | null;
+  /** What the local player is riding, if anything (camera framing). */
+  riding?(): { id: string; kind: "flyer" | "ground" | "vehicle" } | null;
+}
+
+/** Runtime overrides for one entity (see {@link PlayerSource.entityStates}). */
+export interface EntityRuntimeState {
+  /** Replaces the document transform (parent-local position, rotation quaternion xyzw). */
+  transform?: { position: Vec3; rotation: [number, number, number, number] };
+  /** Clip to play by name; `time` pins the clip time (seconds) instead of free-running. */
+  clip?: { name: string; speed?: number; time?: number } | null;
 }
 
 /** Receives `player.input` frames at the simulation rate with increasing `seq`. */
@@ -197,6 +221,12 @@ export interface MeshPart {
   /** When true the vertex colour is used as-is (slot colour ignored). */
   vertexColourOnly?: boolean;
   finish?: Finish;
+  /** Slot colour to use when the entity's material does not set `slot` (procgen material default). */
+  defaultColour?: string;
+  /** Part opacity (water, glass); multiplied with the entity opacity. */
+  opacity?: number;
+  /** Colour space of `colors` (default "srgb": decoded to linear on the GPU). */
+  colourSpace?: "srgb" | "linear";
 }
 
 export interface MeshData {
@@ -206,6 +236,8 @@ export interface MeshData {
 }
 
 export interface MeshRequest {
+  /** Entity (or instance-batch entity) the mesh is for; lets a provider find context-built assets. */
+  entityId?: string;
   entityType: EntityType;
   name: string;
   assets: Assets;
@@ -214,13 +246,44 @@ export interface MeshRequest {
   tags: readonly string[];
 }
 
+/** Procedural clips of an asset, evaluated on the client (procgen `AnimationClip` shape). */
+export interface AnimationSet {
+  /** Clips by name; tracks address part keys. */
+  clips: readonly AnimationClipData[];
+  /** Rest pose (local TRS) per part key. */
+  rest: Readonly<Record<string, { translation: Vec3; rotation: [number, number, number, number]; scale: Vec3 }>>;
+  /** Part key → entity id. */
+  partIds: Readonly<Record<string, string>>;
+  /** Clip that plays when nothing else is asked for (looping idle, sails, bob), if any. */
+  defaultClip: string | null;
+}
+
+export interface AnimationClipData {
+  name: string;
+  duration: number;
+  loop: boolean;
+  tracks: readonly unknown[];
+}
+
 export type ResolvedMesh =
-  | { kind: "mesh"; cacheKey: string; data: MeshData }
-  /** Binary glTF; COLOR_0 is honoured. `fitToBounds` scales the model into the request bounds. */
-  | { kind: "glb"; cacheKey: string; bytes: ArrayBuffer; fitToBounds?: boolean };
+  /**
+   * Typed-array mesh. `lods` are lower levels of detail ([LOD1, LOD2, ...]) switched by camera
+   * distance; `animations` is set on the asset root and drives its part entities.
+   */
+  | { kind: "mesh"; cacheKey: string; data: MeshData; lods?: readonly { cacheKey: string; data: MeshData }[]; animations?: AnimationSet }
+  /**
+   * Binary glTF; COLOR_0 is honoured. `fitToBounds` scales the model into the request bounds.
+   * `colourSpace` says how COLOR_0 is stored: "linear" (glTF spec, procgen GLB writer; the GLB's own
+   * baseColorFactor is kept) or "srgb" (legacy placeholder bytes; recoloured from the entity slot).
+   */
+  | { kind: "glb"; cacheKey: string; bytes: ArrayBuffer; fitToBounds?: boolean; colourSpace?: "linear" | "srgb" }
+  /** Nothing to draw for this entity (a group root, or an instancing batch drawn by InstanceView). */
+  | { kind: "none"; cacheKey: string; animations?: AnimationSet };
 
 export interface MeshProvider {
   /** Stable key so identical requests share GPU meshes. */
   keyFor(request: MeshRequest): string;
   resolve(request: MeshRequest): Promise<ResolvedMesh>;
+  /** Called when the renderer drops its last GPU copy of `cacheKey` (lets the provider free CPU data). */
+  release?(cacheKey: string): void;
 }

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { worldBounds } from "@buildparty/protocol";
 import { createWorldView, type WorldView } from "../engine/worldView";
 import { readPaletteFromCss } from "../engine/palette";
-import { createSandbox, type Sandbox } from "../sandbox";
+import type { Sandbox } from "../sandbox";
 import { useStore } from "../lib/store";
 import { settingsStore, effectiveReducedMotion } from "../lib/settings";
 import { focusManager } from "../lib/focus";
@@ -44,12 +44,27 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const settings = settingsStore.get();
-    const sandbox: Sandbox = createSandbox({
-      identity: { id: person.id, name: person.name || "You", look: person.look, role: person.role },
-      fixtures: !empty,
-      timeOfDay: timeOfDay ?? 18.5,
+    let cleanup: (() => void) | null = null;
+    let cancelled = false;
+    // The sandbox (and the procgen generators it builds the showcase with) is its own chunk.
+    void import("../sandbox").then(({ createSandbox }) => {
+      if (cancelled) return;
+      const sandbox: Sandbox = createSandbox({
+        identity: { id: person.id, name: person.name || "You", look: person.look, role: person.role },
+        fixtures: !empty,
+        timeOfDay: timeOfDay ?? 18.5,
+      });
+      cleanup = start(canvas, sandbox);
     });
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attempt]);
+
+  function start(canvas: HTMLCanvasElement, sandbox: Sandbox): () => void {
+    const settings = settingsStore.get();
     if (weather && weather !== "clear") void sandbox.setWeather(weather, 0.8);
     const snap = sandbox.world.snapshot();
     setThings(snap.entities.length + snap.instanceBatches.reduce((n, b) => n + b.matrices.length / 16, 0));
@@ -138,6 +153,14 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
     const dbg = window.__bpDebug as (typeof window.__bpDebug & { sandbox?: unknown; entityScreen?: (id: string) => { x: number; y: number } | null }) | undefined;
     if (dbg) {
       dbg.sandbox = sandbox;
+      (dbg as unknown as { entityWorld?: (id: string) => [number, number, number] | null }).entityWorld = (id: string) => {
+        try {
+          const b = worldBounds(sandbox.world.worldState, id);
+          return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+        } catch {
+          return null;
+        }
+      };
       dbg.entityScreen = (id: string) => {
         try {
           const b = worldBounds(sandbox.world.worldState, id);
@@ -161,8 +184,7 @@ export default function WorldScreen({ person, worldName, empty, weather, timeOfD
       sandbox.dispose();
       setCtx(null);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attempt]);
+  }
 
   useEffect(() => {
     if (!hud.ready) return;

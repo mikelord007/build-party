@@ -155,25 +155,25 @@ export const DEFAULT_RIGS: Record<TimeOfDayName, Rig> = {
   dawn: {
     skyZenith: "#3B4C8C", skyMid: "#E8A0A8", skyHorizon: "#FFD9A8", sunDisc: "#FFF0D0", sunLight: "#FFC89A",
     sunIntensity: 0.95, sunElevation: 12, sunAzimuth: 80, ambientSky: "#8FA0D8", ambientGround: "#D8A890",
-    ambientIntensity: 0.7, shadowTint: "#5A5A9A", shadowStrength: 0.45, fog: "#F2C4B8", fogStart: 40, fogEnd: 260,
+    ambientIntensity: 0.7, shadowTint: "#5A5A9A", shadowStrength: 0.45, fog: "#F2C4B8", fogStart: 80, fogEnd: 440,
     waterShallow: "#6CC8C0", waterDeep: "#33508C", waterFoam: "#FFF4E8", waterGlint: "#FFE0C0",
   },
   day: {
     skyZenith: "#2F7FD8", skyMid: "#7CC0F0", skyHorizon: "#D8F0F8", sunDisc: "#FFFBEA", sunLight: "#FFF4DC",
     sunIntensity: 1.3, sunElevation: 55, sunAzimuth: 160, ambientSky: "#A8D0F0", ambientGround: "#C8D0A0",
-    ambientIntensity: 0.75, shadowTint: "#3E5A9A", shadowStrength: 0.5, fog: "#CFE8F4", fogStart: 80, fogEnd: 420,
+    ambientIntensity: 0.75, shadowTint: "#3E5A9A", shadowStrength: 0.5, fog: "#CFE8F4", fogStart: 120, fogEnd: 620,
     waterShallow: "#38C0C8", waterDeep: "#1F5FA8", waterFoam: "#FFFFFF", waterGlint: "#FFFFFF",
   },
   sunset: {
-    skyZenith: "#2A1B4E", skyMid: "#B2476E", skyHorizon: "#FFB05C", sunDisc: "#FFE7A8", sunLight: "#FF9E5E",
-    sunIntensity: 1.15, sunElevation: 9, sunAzimuth: 255, ambientSky: "#7A5CA8", ambientGround: "#C4705A",
-    ambientIntensity: 0.62, shadowTint: "#4A2E6E", shadowStrength: 0.55, fog: "#E98A6C", fogStart: 35, fogEnd: 240,
+    skyZenith: "#33246A", skyMid: "#E2706E", skyHorizon: "#FFB05C", sunDisc: "#FFE7A8", sunLight: "#FFD09A",
+    sunIntensity: 1.45, sunElevation: 5, sunAzimuth: 322, ambientSky: "#7A5CA8", ambientGround: "#C4705A",
+    ambientIntensity: 0.62, shadowTint: "#4A2E6E", shadowStrength: 0.55, fog: "#E98A6C", fogStart: 70, fogEnd: 420,
     waterShallow: "#2FA8A8", waterDeep: "#3A2E78", waterFoam: "#FFE9D0", waterGlint: "#FFC98A",
   },
   night: {
     skyZenith: "#0E0B24", skyMid: "#1E1B4A", skyHorizon: "#3A2E6A", sunDisc: "#E8EEFF", sunLight: "#A8B8FF",
     sunIntensity: 0.55, sunElevation: 40, sunAzimuth: 200, ambientSky: "#2E3470", ambientGround: "#2A2440",
-    ambientIntensity: 0.85, shadowTint: "#0E0B24", shadowStrength: 0.4, fog: "#241E4A", fogStart: 25, fogEnd: 180,
+    ambientIntensity: 0.85, shadowTint: "#0E0B24", shadowStrength: 0.4, fog: "#241E4A", fogStart: 50, fogEnd: 320,
     waterShallow: "#1E4A78", waterDeep: "#0E1238", waterFoam: "#C8D4FF", waterGlint: "#A8B8FF",
   },
 };

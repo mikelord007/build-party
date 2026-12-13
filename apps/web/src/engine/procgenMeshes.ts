@@ -1,0 +1,221 @@
+/**
+ * Procgen-backed MeshProvider.
+ *
+ * Procgen output depends on the recipe AND its build context (terrain draping, root position,
+ * keep-outs), so the recipe hash alone does not identify geometry. Whoever builds an asset (the
+ * sandbox fixture today; a network client that receives recipe docs later) registers the
+ * `BuiltAsset` in a {@link RecipeStore}; the provider then serves every part entity, instancing batch
+ * and LOD of it without building anything twice. Unknown entities fall through to the placeholder
+ * provider, so a document with recipes this client never saw still renders.
+ *
+ * Conversion: one engine MeshPart per procgen material group. `slot: null` groups are vertex-colour
+ * only; the procgen material colour becomes the part's `defaultColour` (used when the entity does
+ * not set that slot). Vertex colours are sRGB multipliers, as the engine expects.
+ *
+ * Only type imports from procgen here: the generators stay in the sandbox chunk.
+ */
+import type { BuiltAsset, MeshData as PgMesh, MaterialDef } from "@buildparty/procgen";
+import type { AnimationSet, Finish, MeshData, MeshPart, MeshProvider, MeshRequest, ResolvedMesh, Vec3 } from "./sources";
+
+interface EntityRef {
+  asset: BuiltAsset;
+  /** Part key (`root`, `tower-fl`, `batch-pine`). */
+  key: string;
+  /** Context salt: "" for context-free recipes, the root id for draped / scattered ones. */
+  salt: string;
+}
+
+/** Registry of built procgen assets and model GLBs, keyed by entity id / model hash. */
+export class RecipeStore {
+  private readonly entities = new Map<string, EntityRef>();
+  private readonly models = new Map<string, ArrayBuffer>();
+  private readonly roots = new Map<string, BuiltAsset>();
+
+  /**
+   * Register an asset. `contextual` = its geometry depends on the build context (terrain, position),
+   * so GPU meshes are not shared with other instances of the same recipe.
+   */
+  register(asset: BuiltAsset, opts: { contextual?: boolean } = {}): void {
+    const salt = opts.contextual ? `@${asset.rootId}` : "";
+    this.roots.set(asset.rootId, asset);
+    for (const p of asset.parts) this.entities.set(p.entityId, { asset, key: p.key, salt });
+    for (const b of asset.instances) this.entities.set(`${asset.rootId}-batch-${b.batch}`, { asset, key: `batch-${b.batch}`, salt });
+  }
+
+  unregister(rootId: string): void {
+    const a = this.roots.get(rootId);
+    if (!a) return;
+    this.roots.delete(rootId);
+    for (const [id, ref] of [...this.entities]) if (ref.asset === a) this.entities.delete(id);
+  }
+
+  registerModel(hash: string, bytes: ArrayBuffer): void {
+    this.models.set(hash, bytes);
+  }
+
+  lookup(entityId: string | undefined): EntityRef | undefined {
+    return entityId ? this.entities.get(entityId) : undefined;
+  }
+
+  model(hash: string | undefined): ArrayBuffer | undefined {
+    return hash ? this.models.get(hash) : undefined;
+  }
+
+  asset(rootId: string): BuiltAsset | undefined {
+    return this.roots.get(rootId);
+  }
+
+  get size(): number {
+    return this.roots.size;
+  }
+}
+
+function finishOf(m: MaterialDef): Finish {
+  if (m.emissive) return "glowing";
+  if (m.metalness > 0.5 || m.roughness < 0.4) return "shiny";
+  return "matte";
+}
+
+function bounds(positions: Float32Array): { min: Vec3; max: Vec3 } {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3) {
+    for (let d = 0; d < 3; d++) {
+      const v = positions[i + d] as number;
+      if (v < (min[d] as number)) min[d] = v;
+      if (v > (max[d] as number)) max[d] = v;
+    }
+  }
+  return { min, max };
+}
+
+/** procgen MeshData → engine MeshData (one part per material group). */
+export function convertProcgenMesh(m: PgMesh): MeshData {
+  const parts: MeshPart[] = [];
+  for (const g of m.groups) {
+    const def = m.materials[g.material];
+    if (!def || g.indexCount === 0) continue;
+    const vs = g.vertexStart, vc = g.vertexCount;
+    const positions = m.positions.slice(vs * 3, (vs + vc) * 3);
+    const normals = m.normals.slice(vs * 3, (vs + vc) * 3);
+    const colors = m.colours.slice(vs * 4, (vs + vc) * 4);
+    const src = m.indices.subarray(g.indexStart, g.indexStart + g.indexCount);
+    const indices = vc < 65536 ? new Uint16Array(src.length) : new Uint32Array(src.length);
+    for (let i = 0; i < src.length; i++) indices[i] = (src[i] as number) - vs;
+    const part: MeshPart = {
+      name: g.material,
+      positions,
+      normals,
+      colors,
+      indices,
+      slot: def.slot ?? "baseColour",
+      finish: finishOf(def),
+      defaultColour: def.colour,
+      colourSpace: "srgb",
+    };
+    if (def.slot === null) part.vertexColourOnly = true;
+    if (def.opacity !== undefined && def.opacity < 1) part.opacity = def.opacity;
+    parts.push(part);
+  }
+  return { parts, bounds: { min: [...m.bounds.min] as Vec3, max: [...m.bounds.max] as Vec3 } };
+}
+
+function defaultClipOf(asset: BuiltAsset, rootType: string): string | null {
+  const clips = asset.animations;
+  if (!clips.length) return null;
+  const idle = clips.find((c) => c.name === "idle");
+  if (idle) return idle.name;
+  if (rootType === "vehicle") return null;
+  const loop = clips.find((c) => c.loop);
+  return loop ? loop.name : null;
+}
+
+export function animationSetOf(asset: BuiltAsset): AnimationSet | undefined {
+  if (!asset.animations.length) return undefined;
+  const partIds: Record<string, string> = {};
+  for (const p of asset.parts) partIds[p.key] = p.entityId;
+  const rootType = asset.entities[0]?.type ?? "prop";
+  return {
+    clips: asset.animations.map((c) => ({ name: c.name, duration: c.duration, loop: c.loop, tracks: c.tracks })),
+    rest: asset.rest as AnimationSet["rest"],
+    partIds,
+    defaultClip: defaultClipOf(asset, rootType),
+  };
+}
+
+/** MeshProvider over a RecipeStore, with a fallback for everything else. */
+export class ProcgenMeshProvider implements MeshProvider {
+  private readonly converted = new Map<string, MeshData>();
+  /** Counters for diagnostics and tests. */
+  readonly stats = { resolved: 0, converted: 0, released: 0, fallbacks: 0 };
+
+  constructor(
+    readonly store: RecipeStore,
+    private readonly fallback: MeshProvider,
+  ) {}
+
+  private meshKeyOf(ref: EntityRef): string | null {
+    if (ref.key.startsWith("batch-")) {
+      const b = ref.asset.instances.find((i) => `batch-${i.batch}` === ref.key);
+      return b ? b.mesh : null;
+    }
+    return ref.asset.meshes[ref.key] ? ref.key : null;
+  }
+
+  keyFor(req: MeshRequest): string {
+    const ref = this.store.lookup(req.entityId);
+    if (ref) {
+      const mk = this.meshKeyOf(ref);
+      return mk ? `pg:${ref.asset.recipeHash}${ref.salt}:${mk}` : `pg-none:${ref.asset.recipeHash}${ref.salt}:${ref.key}`;
+    }
+    if (req.assets.model && this.store.model(req.assets.model)) return `model:${req.assets.model}`;
+    return this.fallback.keyFor(req);
+  }
+
+  private convert(key: string, mesh: PgMesh): MeshData {
+    let d = this.converted.get(key);
+    if (!d) {
+      d = convertProcgenMesh(mesh);
+      this.converted.set(key, d);
+      this.stats.converted++;
+    }
+    return d;
+  }
+
+  async resolve(req: MeshRequest): Promise<ResolvedMesh> {
+    this.stats.resolved++;
+    const ref = this.store.lookup(req.entityId);
+    if (ref) {
+      const cacheKey = this.keyFor(req);
+      const animations = ref.key === "root" ? animationSetOf(ref.asset) : undefined;
+      const mk = this.meshKeyOf(ref);
+      if (!mk) return animations ? { kind: "none", cacheKey, animations } : { kind: "none", cacheKey };
+      const lod0 = ref.asset.meshes[mk];
+      if (!lod0) return { kind: "none", cacheKey };
+      const data = this.convert(cacheKey, lod0);
+      const levels = ref.asset.lods[mk] ?? [];
+      const lods: { cacheKey: string; data: MeshData }[] = [];
+      for (let i = 1; i < levels.length; i++) {
+        const lm = levels[i] as PgMesh;
+        // Skip levels that save almost nothing (castle walls are already minimal).
+        if (lm.indices.length > lod0.indices.length * 0.92) continue;
+        const k = `${cacheKey}#lod${i}`;
+        lods.push({ cacheKey: k, data: this.convert(k, lm) });
+      }
+      return { kind: "mesh", cacheKey, data, ...(lods.length ? { lods } : {}), ...(animations ? { animations } : {}) };
+    }
+    const bytes = this.store.model(req.assets.model);
+    if (bytes) return { kind: "glb", cacheKey: `model:${req.assets.model}`, bytes: bytes.slice(0), colourSpace: "linear" };
+    this.stats.fallbacks++;
+    return this.fallback.resolve(req);
+  }
+
+  release(cacheKey: string): void {
+    if (this.converted.delete(cacheKey)) this.stats.released++;
+    for (const k of [...this.converted.keys()]) if (k.startsWith(`${cacheKey}#lod`)) this.converted.delete(k);
+  }
+
+  get cpuCacheSize(): number {
+    return this.converted.size;
+  }
+}

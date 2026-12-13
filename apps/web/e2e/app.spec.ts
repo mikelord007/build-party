@@ -11,7 +11,7 @@ async function clickEntity(page: Page, id: string): Promise<void> {
   await page.evaluate((i) => {
     const w = window as unknown as { __bpDebug: { sandbox: { world: { worldState: { entities: Record<string, { transform: { position: [number, number, number] } }> } } }; view: { camera: { frame(p: [number, number, number]): void } } } };
     // Frame the village so the target is near the middle of the screen.
-    const p = w.__bpDebug.sandbox.world.worldState.entities[i]!.transform.position;
+    const p = (w.__bpDebug as unknown as { entityWorld(id: string): [number, number, number] }).entityWorld(i);
     w.__bpDebug.view.camera.frame(p);
   }, id);
   await page.waitForTimeout(800);
@@ -104,10 +104,10 @@ test.describe("world", () => {
   test("click-select shows a chip, mark ground places a flag", async ({ page }) => {
     await openSandbox(page);
     await focusCanvas(page);
-    await clickEntity(page, "ent_bakery");
-    await expect.poll(async () => (await debug(page)).selection).toContain("ent_bakery");
+    await clickEntity(page, "ent_village-house-1");
+    await expect.poll(async () => (await debug(page)).selection).toContain("ent_village-house-1");
     await expect(page.getByTestId("target-chip").first()).toBeVisible();
-    await expect(page.getByTestId("target-chip").first()).toContainText(/Bakery/);
+    await expect(page.getByTestId("target-chip").first()).toContainText(/Shop/);
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${SCREENS}desktop-selection.png` });
 
@@ -125,9 +125,9 @@ test.describe("world", () => {
   test("gizmo move, then undo and redo", async ({ page }) => {
     await openSandbox(page);
     await focusCanvas(page);
-    await clickEntity(page, "ent_bakery");
+    await clickEntity(page, "ent_village-house-1");
     await expect.poll(async () => (await debug(page)).gizmo.attached).toBe(true);
-    const start = await entityPosition(page, "ent_bakery");
+    const start = await entityPosition(page, "ent_village-house-1");
     const g = (await debug(page)).gizmo.screen!;
     const o = await canvasOrigin(page);
     // Drag the X arrow tip along its own screen direction.
@@ -139,19 +139,19 @@ test.describe("world", () => {
     await page.mouse.down();
     for (let i = 1; i <= 8; i++) await page.mouse.move(o.x + tx + (dx * i) / 8, o.y + ty + (dy * i) / 8);
     await page.mouse.up();
-    await expect.poll(async () => Math.abs((await entityPosition(page, "ent_bakery"))[0] - start[0]), { timeout: 10_000 }).toBeGreaterThan(0.4);
-    const moved = await entityPosition(page, "ent_bakery");
+    await expect.poll(async () => Math.abs((await entityPosition(page, "ent_village-house-1"))[0] - start[0]), { timeout: 10_000 }).toBeGreaterThan(0.4);
+    const moved = await entityPosition(page, "ent_village-house-1");
 
     await expect(page.getByTestId("undo")).not.toHaveAttribute("aria-disabled", "true");
     await page.getByTestId("undo").click();
-    await expect.poll(async () => dist(await entityPosition(page, "ent_bakery"), start)).toBeLessThan(0.01);
+    await expect.poll(async () => dist(await entityPosition(page, "ent_village-house-1"), start)).toBeLessThan(0.01);
     await page.getByTestId("redo").click();
-    await expect.poll(async () => dist(await entityPosition(page, "ent_bakery"), moved)).toBeLessThan(0.01);
+    await expect.poll(async () => dist(await entityPosition(page, "ent_village-house-1"), moved)).toBeLessThan(0.01);
 
     // Keyboard undo from the world as well.
     await page.getByTestId("world-canvas").focus();
     await page.keyboard.press("Control+z");
-    await expect.poll(async () => dist(await entityPosition(page, "ent_bakery"), start)).toBeLessThan(0.01);
+    await expect.poll(async () => dist(await entityPosition(page, "ent_village-house-1"), start)).toBeLessThan(0.01);
   });
 
   test("toggle snow from settings", async ({ page }) => {
@@ -211,7 +211,7 @@ test.describe("phone", () => {
     await expect.poll(async () => dist((await debug(page)).pose!.position, a), { timeout: 10_000 }).toBeGreaterThan(0.5);
 
     // Tap-select on the phone, then snow.
-    await clickEntityTouch(page, "ent_bakery");
+    await clickEntityTouch(page, "ent_village-house-1");
     await expect(page.getByTestId("target-chip").first()).toBeVisible();
     await page.screenshot({ path: `${SCREENS}phone-selection.png` });
     await page.evaluate(() => (window as unknown as { __bpDebug: { sandbox: { setWeather(k: string, i: number): void } } }).__bpDebug.sandbox.setWeather("snow", 0.8));
@@ -223,7 +223,7 @@ test.describe("phone", () => {
 async function clickEntityTouch(page: Page, id: string): Promise<void> {
   await page.evaluate((i) => {
     const w = window as unknown as { __bpDebug: { sandbox: { world: { worldState: { entities: Record<string, { transform: { position: [number, number, number] } }> } } }; view: { camera: { frame(p: [number, number, number]): void } } } };
-    w.__bpDebug.view.camera.frame(w.__bpDebug.sandbox.world.worldState.entities[i]!.transform.position);
+    w.__bpDebug.view.camera.frame((w.__bpDebug as unknown as { entityWorld(id: string): [number, number, number] }).entityWorld(i));
   }, id);
   await page.waitForTimeout(800);
   const pt = await entityScreen(page, id);
@@ -265,22 +265,34 @@ test.describe("lifecycle", () => {
     await go("/");
     await expect(page.getByTestId("home-prompt")).toBeVisible();
     await page.waitForTimeout(500);
-    const base = { c: await page.evaluate(() => (window as unknown as { __bpDebug: { counters(): { views: number; contexts: number; listeners: number; created: number; disposed: number } } }).__bpDebug.counters()), l: await listenerCount(), h: await heap() };
+    const base = { c: await page.evaluate(() => (window as unknown as { __bpDebug: { counters(): { views: number; contexts: number; listeners: number; created: number; disposed: number; meshes: number; physicsWorlds: number } } }).__bpDebug.counters()), l: await listenerCount(), h: await heap() };
     expect(base.c.views).toBe(0);
     expect(base.c.contexts).toBe(0);
+    expect(base.c.meshes, "GPU meshes alive on Home").toBe(0);
+    expect(base.c.physicsWorlds, "physics worlds alive on Home").toBe(0);
 
     const heaps: number[] = [];
     for (let i = 0; i < 4; i++) {
       await go("/sandbox?skipJoin=1");
       await waitReady(page);
+      // While mounted the shared geometry cache holds the showcase's procgen meshes.
+      const live = await page.evaluate(() => {
+        const d = (window as unknown as { __bpDebug: { view: { debugState(): { meshCache?: { entries: number; refs: number } } }; counters(): { meshes: number; physicsWorlds: number } } }).__bpDebug;
+        return { cache: d.view.debugState().meshCache, c: d.counters() };
+      });
+      expect(live.cache?.entries ?? 0, `cache entries in cycle ${i}`).toBeGreaterThan(10);
+      expect(live.c.meshes, `GPU meshes in cycle ${i}`).toBeGreaterThan(10);
+      expect(live.c.physicsWorlds, `physics worlds in cycle ${i}`).toBeGreaterThan(0);
       await focusCanvas(page);
       await page.keyboard.press("KeyW");
       await go("/");
       await expect(page.getByTestId("home-prompt")).toBeVisible();
       await page.waitForTimeout(300);
-      const c = await page.evaluate(() => (window as unknown as { __bpDebug: { counters(): { views: number; contexts: number; listeners: number; created: number; disposed: number } } }).__bpDebug.counters());
+      const c = await page.evaluate(() => (window as unknown as { __bpDebug: { counters(): { views: number; contexts: number; listeners: number; created: number; disposed: number; meshes: number; physicsWorlds: number } } }).__bpDebug.counters());
       expect(c.views, `views after cycle ${i}`).toBe(0);
       expect(c.contexts, `contexts after cycle ${i}`).toBe(0);
+      expect(c.meshes, `GPU meshes after cycle ${i} (geometry cache released)`).toBe(0);
+      expect(c.physicsWorlds, `physics worlds after cycle ${i}`).toBe(0);
       expect(c.listeners, `engine listeners after cycle ${i}`).toBe(base.c.listeners);
       expect(c.created - c.disposed, `undisposed engine objects after cycle ${i}`).toBe(base.c.created - base.c.disposed);
       expect(await page.locator("canvas").count()).toBe(0);

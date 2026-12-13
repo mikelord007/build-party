@@ -1,7 +1,12 @@
 /**
  * Hardware-instanced batches (forests, rock fields): one mesh per part, one per-instance matrix
  * vertex buffer per spatial tile so the camera frustum culls whole tiles. Picking is a CPU
- * per-instance oriented-bounds test.
+ * per-instance oriented-bounds test against the clean matrices.
+ *
+ * Per-instance tint: the RGB multiplier rides in the otherwise constant w components of the first
+ * three matrix columns (m[3], m[7], m[11]). A custom `transformInstancingVS` chunk reads it, zeroes
+ * those components before building the model matrix, and `litUserMainEndVS` multiplies it into the
+ * vertex colour. LOD: each tile keeps one render entity per level and enables one by distance.
  */
 import { rayAABB } from "@buildparty/simulation";
 import { pc, Resources, createMesh } from "./pc";
@@ -10,15 +15,51 @@ import { slotColour } from "./entities";
 import type { Albedos } from "./palette";
 
 const TILE = 96;
+/** Tile-centre distances at which instanced tiles drop to LOD1 / LOD2. */
+const INSTANCE_LOD_DISTANCES = [70, 150];
+
+const TINT_INSTANCING_VS = /* glsl */ `
+attribute vec4 instance_line1;
+attribute vec4 instance_line2;
+attribute vec4 instance_line3;
+attribute vec4 instance_line4;
+vec3 bpInstanceTint = vec3(1.0);
+mat4 getModelMatrix() {
+	bpInstanceTint = vec3(instance_line1.w, instance_line2.w, instance_line3.w);
+	return matrix_model * mat4(vec4(instance_line1.xyz, 0.0), vec4(instance_line2.xyz, 0.0), vec4(instance_line3.xyz, 0.0), instance_line4);
+}
+`;
+const TINT_MAIN_END_VS = /* glsl */ `
+	#if defined(INSTANCING) && defined(VERTEX_COLOR)
+		vVertexColor.rgb *= bpInstanceTint;
+	#endif
+`;
+
+/** Make a material read the per-instance tint (see file header). Idempotent. */
+export function enableInstanceTint(m: pc.StandardMaterial): void {
+  const chunks = m.getShaderChunks(pc.SHADERLANGUAGE_GLSL);
+  chunks.set("transformInstancingVS", TINT_INSTANCING_VS);
+  chunks.set("litUserMainEndVS", TINT_MAIN_END_VS);
+  m.shaderChunksVersion = "2.24";
+  m.setAttribute("instance_line1", pc.SEMANTIC_ATTR11);
+  m.setAttribute("instance_line2", pc.SEMANTIC_ATTR12);
+  m.setAttribute("instance_line3", pc.SEMANTIC_ATTR14);
+  m.setAttribute("instance_line4", pc.SEMANTIC_ATTR15);
+  m.update();
+}
 
 interface Tile {
-  entity: pc.Entity;
+  /** One render entity per LOD level. */
+  levels: pc.Entity[];
+  lod: number;
+  centre: Vec3;
   vbs: pc.VertexBuffer[];
 }
 
 interface BatchRec {
   batch: InstanceBatch;
-  meshes: { part: MeshPart; mesh: pc.Mesh }[];
+  /** Meshes per LOD level. */
+  meshes: { part: MeshPart; mesh: pc.Mesh }[][];
   tiles: Tile[];
   inverses: Float32Array;
   token: number;
@@ -60,6 +101,33 @@ export class InstanceView {
     return n;
   }
 
+  /** Tiles currently drawn at each LOD level. */
+  lodHistogram(): number[] {
+    const h = [0, 0, 0];
+    for (const b of this.batches.values()) for (const t of b.tiles) h[t.lod] = (h[t.lod] ?? 0) + 1;
+    return h;
+  }
+
+  /** Per frame: pick each tile's LOD by distance from the camera (10% hysteresis). */
+  update(camPos: Vec3): void {
+    for (const b of this.batches.values()) {
+      for (const t of b.tiles) {
+        if (t.levels.length < 2) continue;
+        const d = Math.hypot(t.centre[0] - camPos[0], t.centre[2] - camPos[2]);
+        let want = 0;
+        for (let i = 0; i < t.levels.length - 1; i++) {
+          const base = INSTANCE_LOD_DISTANCES[i] ?? 300;
+          if (d > base * (t.lod > i ? 0.9 : 1.1)) want = i + 1;
+        }
+        if (want !== t.lod) {
+          (t.levels[t.lod] as pc.Entity).enabled = false;
+          (t.levels[want] as pc.Entity).enabled = true;
+          t.lod = want;
+        }
+      }
+    }
+  }
+
   batch(id: string): InstanceBatch | undefined {
     return this.batches.get(id)?.batch;
   }
@@ -82,17 +150,28 @@ export class InstanceView {
     }
     const rec: BatchRec = { batch, meshes: [], tiles: [], inverses, token };
     this.batches.set(batch.batchId, rec);
-    const resolved = await this.provider.resolve({ entityType: batch.entityType, name: batch.name ?? batch.entityType, assets: batch.assets, bounds: batch.bounds, material: batch.material, tags: [] });
+    const resolved = await this.provider.resolve({
+      ...(batch.entityId ? { entityId: batch.entityId } : {}),
+      entityType: batch.entityType,
+      name: batch.name ?? batch.entityType,
+      assets: batch.assets,
+      bounds: batch.bounds,
+      material: batch.material,
+      tags: [],
+    });
     if (this.disposed || this.batches.get(batch.batchId) !== rec || rec.token !== token) return;
     if (resolved.kind !== "mesh") {
-      console.warn("instanced batches need typed-array meshes; GLB batches are not drawn", batch.batchId);
+      if (resolved.kind === "glb") console.warn("instanced batches need typed-array meshes; GLB batches are not drawn", batch.batchId);
       return;
     }
     const device = this.app.graphicsDevice;
-    rec.meshes = resolved.data.parts.map((part) => ({
-      part,
-      mesh: this.res.track(createMesh(device, { positions: part.positions, ...(part.normals ? { normals: part.normals } : {}), ...(part.colors ? { colors: part.colors } : {}), ...(part.indices ? { indices: part.indices } : {}) })),
-    }));
+    const levelData = [resolved.data, ...(resolved.lods ?? []).map((l) => l.data)];
+    rec.meshes = levelData.map((data) =>
+      data.parts.map((part) => ({
+        part,
+        mesh: this.res.track(createMesh(device, { positions: part.positions, ...(part.normals ? { normals: part.normals } : {}), ...(part.colors ? { colors: part.colors } : {}), ...(part.indices ? { indices: part.indices } : {}) })),
+      })),
+    );
     // Bucket instances into tiles.
     const buckets = new Map<string, number[]>();
     const count = batch.matrices.length / 16;
@@ -106,11 +185,17 @@ export class InstanceView {
     const format = pc.VertexFormat.getDefaultInstancingFormat(device);
     const b = batch.bounds;
     const r = Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
+    const tints = batch.tints;
     for (const idx of buckets.values()) {
       const data = new Float32Array(idx.length * 16);
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       idx.forEach((i, k) => {
         data.set(batch.matrices.subarray(i * 16, i * 16 + 16), k * 16);
+        // Tint (linearised: it multiplies the decoded vertex colour) in the w slots.
+        for (let c = 0; c < 3; c++) {
+          const v = tints ? (tints[i * 3 + c] as number) / 255 : 1;
+          data[k * 16 + c * 4 + 3] = Math.pow(v, 2.2);
+        }
         const sx = Math.hypot(batch.matrices[i * 16] as number, batch.matrices[i * 16 + 1] as number, batch.matrices[i * 16 + 2] as number);
         const sy = Math.hypot(batch.matrices[i * 16 + 4] as number, batch.matrices[i * 16 + 5] as number, batch.matrices[i * 16 + 6] as number);
         const s = Math.max(sx, sy, 1) * r;
@@ -123,20 +208,34 @@ export class InstanceView {
       const aabb = new pc.BoundingBox();
       aabb.setMinMax(new pc.Vec3(lo[0], lo[1], lo[2]), new pc.Vec3(hi[0], hi[1], hi[2]));
       const vbs: pc.VertexBuffer[] = [];
-      const mis = rec.meshes.map(({ part, mesh }) => {
-        const vb = this.res.track(new pc.VertexBuffer(device, format, idx.length, { data }));
-        vbs.push(vb);
-        const colour = part.vertexColourOnly ? "#FFFFFF" : slotColour(batch.material, part.slot, this.albedos());
-        const mi = new pc.MeshInstance(mesh, this.res.material({ colour, vertexColour: Boolean(part.colors), finish: part.finish ?? "matte", variant: "instanced" }));
-        mi.setInstancing(vb, true);
-        mi.setCustomAabb(aabb);
-        return mi;
+      const levels = rec.meshes.map((meshes, li) => {
+        const mis = meshes.map(({ part, mesh }) => {
+          const vb = this.res.track(new pc.VertexBuffer(device, format, idx.length, { data }));
+          vbs.push(vb);
+          const mi = new pc.MeshInstance(mesh, this.material(batch, part));
+          mi.setInstancing(vb, true);
+          mi.setCustomAabb(aabb);
+          return mi;
+        });
+        const entity = new pc.Entity(`instances:${batch.batchId}:lod${li}`);
+        entity.addComponent("render", { meshInstances: mis, castShadows: (batch.castShadows ?? true) && li < 2, receiveShadows: true });
+        entity.enabled = li === 0;
+        this.root.addChild(entity);
+        return entity;
       });
-      const entity = new pc.Entity(`instances:${batch.batchId}`);
-      entity.addComponent("render", { meshInstances: mis, castShadows: batch.castShadows ?? true, receiveShadows: true });
-      this.root.addChild(entity);
-      rec.tiles.push({ entity, vbs });
+      const centre: Vec3 = [((lo[0] as number) + (hi[0] as number)) / 2, ((lo[1] as number) + (hi[1] as number)) / 2, ((lo[2] as number) + (hi[2] as number)) / 2];
+      rec.tiles.push({ levels, lod: 0, centre, vbs });
     }
+  }
+
+  private material(batch: InstanceBatch, part: MeshPart): pc.StandardMaterial {
+    const colour = part.vertexColourOnly ? "#FFFFFF" : slotColour(batch.material, part.slot, this.albedos(), part.defaultColour);
+    const m = this.res.material({ colour, vertexColour: Boolean(part.colors), finish: part.finish === "glowing" ? "glowing" : part.finish ?? "matte", variant: "instanced-tint" });
+    if (!(m as unknown as { __bpTint?: boolean }).__bpTint) {
+      enableInstanceTint(m);
+      (m as unknown as { __bpTint?: boolean }).__bpTint = true;
+    }
+    return m;
   }
 
   remove(batchId: string): void {
@@ -148,11 +247,11 @@ export class InstanceView {
 
   private destroyRec(rec: BatchRec): void {
     for (const t of rec.tiles) {
-      t.entity.destroy();
+      for (const e of t.levels) e.destroy();
       for (const vb of t.vbs) this.res.release(vb);
     }
     rec.tiles = [];
-    for (const m of rec.meshes) this.res.release(m.mesh);
+    for (const level of rec.meshes) for (const m of level) this.res.release(m.mesh);
     rec.meshes = [];
   }
 

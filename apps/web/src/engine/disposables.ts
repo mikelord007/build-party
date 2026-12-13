@@ -15,9 +15,13 @@ export interface DebugCounters {
   created: number;
   /** Total disposed (monotonic). */
   disposed: number;
+  /** Live GPU meshes owned by engine resource trackers (geometry cache, instancing, avatars...). */
+  meshes: number;
+  /** Live Rapier physics worlds (sandbox client + authority). */
+  physicsWorlds: number;
 }
 
-const counters: DebugCounters = { views: 0, contexts: 0, listeners: 0, created: 0, disposed: 0 };
+const counters: DebugCounters = { views: 0, contexts: 0, listeners: 0, created: 0, disposed: 0, meshes: 0, physicsWorlds: 0 };
 
 export function debugCounters(): Readonly<DebugCounters> {
   return { ...counters };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SelectionContext } from "@buildparty/protocol";
-import { CHIP_MAX, areaLabel, buildSelectionContext, compass8, groupLabel, hullOfStamps, isGenericName, objectLabel, pluralType, polygonArea, relationTo, simplifyPolygon, spotLabel, theName, truncateLabel, wrapDeg, type NamingContext, type Target } from "./targets";
+import { CHIP_MAX, areaLabel, buildSelectionContext, compass8, groupLabel, hullOfStamps, isGenericName, objectLabel, pluralType, polygonArea, relationTo, simplifyPolygon, spotLabel, theName, truncateLabel, wrapDeg, type NamingContext, type Target, eraseStamps, pointInPolygon2 } from "./targets";
 
 const ctx: NamingContext = {
   centre: [0, 0],
@@ -105,5 +105,20 @@ describe("selection context (frozen protocol SelectionContext)", () => {
     const hull = hullOfStamps([{ x: 0, z: 0, r: 1 }, { x: 4, z: 0, r: 1 }]);
     expect(hull.length).toBeGreaterThanOrEqual(3);
     expect(polygonArea(hull)).toBeGreaterThan(8);
+  });
+});
+
+describe("shift-erase and lasso helpers", () => {
+  it("erases only the stamps the eraser stroke covers", () => {
+    const stamps = [0, 3, 6, 9, 12].map((x) => ({ x, z: 0, r: 3 }));
+    const left = eraseStamps(stamps, [{ x: 12, z: 0, r: 3 }]);
+    expect(left.map((s) => s.x)).toEqual([0, 3, 6]);
+    expect(eraseStamps(stamps, [{ x: 0, z: 40, r: 3 }])).toHaveLength(5);
+  });
+  it("tests points against a free lasso polygon", () => {
+    const l: [number, number][] = [[0, 0], [10, 0], [10, 10], [5, 4], [0, 10]];
+    expect(pointInPolygon2([2, 2], l)).toBe(true);
+    expect(pointInPolygon2([5, 8], l)).toBe(false);
+    expect(pointInPolygon2([20, 2], l)).toBe(false);
   });
 });

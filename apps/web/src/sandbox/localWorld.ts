@@ -13,6 +13,7 @@ import {
   type Environment,
   type OperationLog,
   type Proposal,
+  type TerrainEdit,
   type UndoStacks,
   type WorldState,
   applyProposalLogged,
@@ -26,10 +27,8 @@ import {
   planUndo,
   recordOperation,
   userStack,
-  worldBounds,
 } from "@buildparty/protocol";
 import type { EditResult, EditSink, InstanceBatch, UndoState, WorldEvent, WorldSnapshot, WorldSource } from "../engine/sources";
-import type { WalkerObstacle } from "./walker";
 
 export interface LocalWorldOptions {
   worldId?: string;
@@ -47,7 +46,6 @@ export class LocalWorld implements WorldSource, EditSink {
   private batches = new Map<string, InstanceBatch>();
   private readonly listeners = new Set<(e: WorldEvent) => void>();
   private readonly undoListeners = new Set<(s: UndoState) => void>();
-  private obstacleCache: { revision: number; list: WalkerObstacle[] } | null = null;
   readonly userId: string;
   private readonly role: Actor["role"];
   /** Applied operations in order (for "Behind the world" and tests). */
@@ -61,6 +59,25 @@ export class LocalWorld implements WorldSource, EditSink {
       terrain: DEFAULT_TERRAIN,
       environment: { ...DEFAULT_ENVIRONMENT, ...opts.environment },
     });
+  }
+
+  /** Seed terrain edits as the system user (fixture landscaping; not undoable by the local user). */
+  seedTerrain(edits: readonly TerrainEdit[]): void {
+    if (!edits.length) return;
+    const p: Proposal = {
+      schemaVersion: 1,
+      operationId: createId("operation"),
+      worldId: this.state.worldId,
+      branchId: this.state.branchId,
+      baseRevision: this.state.revision,
+      label: "Sandbox landscaping",
+      reads: [],
+      changes: edits.map((edit) => ({ op: "terrain.edit" as const, edit })),
+    } as Proposal;
+    const r = applyProposalLogged(this.state, this.log, attribute(p, { userId: SEED_USER, role: "owner", via: "manual" }), { timestamp: Date.now() });
+    if (!r.ok) throw new Error(`fixture terrain rejected: ${JSON.stringify(r).slice(0, 400)}`);
+    this.state = r.state;
+    this.log = r.log;
   }
 
   /** Seed fixture content as a system user (not on the local user's undo stack). */
@@ -225,18 +242,5 @@ export class LocalWorld implements WorldSource, EditSink {
       changes: [{ op: "env.set", field, before: before as never, value: value as never }],
     } as ClientProposal;
     return this.propose(p);
-  }
-
-  /** Solid entity boxes for the temporary walker (world AABBs, recomputed per revision). */
-  obstacles(): WalkerObstacle[] {
-    if (this.obstacleCache?.revision === this.state.revision) return this.obstacleCache.list;
-    const list: WalkerObstacle[] = [];
-    for (const e of Object.values(this.state.entities)) {
-      if (e.collision.mode !== "solid" || e.collision.shape.kind === "none" || e.type === "spawn" || e.tags.includes("hidden")) continue;
-      const b = worldBounds(this.state, e.id);
-      list.push({ min: b.min, max: b.max });
-    }
-    this.obstacleCache = { revision: this.state.revision, list };
-    return list;
   }
 }

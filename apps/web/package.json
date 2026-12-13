@@ -14,6 +14,7 @@
     "e2e:install": "playwright install chromium"
   },
   "dependencies": {
+    "@buildparty/procgen": "workspace:*",
     "@buildparty/protocol": "workspace:*",
     "@buildparty/simulation": "workspace:*",
     "@fontsource/figtree": "^5.3.1",

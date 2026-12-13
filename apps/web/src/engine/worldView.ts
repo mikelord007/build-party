@@ -23,7 +23,7 @@ import { FollowCamera, cameraForward } from "./camera";
 import { InputController, type PointerInfo } from "./input";
 import type { Command, Mode } from "./inputContext";
 import { DEFAULT_SNAP, Gizmo, type GizmoMode, type SnapSettings } from "./gizmo";
-import { type NamedThing, type NamingContext, type Target, areaLabel, buildSelectionContext, groupLabel, hullOfStamps, objectLabel, polygonArea, spotLabel, wrapDeg } from "./targets";
+import { type NamedThing, type NamingContext, type Stamp, type Target, areaLabel, buildSelectionContext, eraseStamps, groupLabel, hullOfStamps, objectLabel, pointInPolygon2, polygonArea, spotLabel, wrapDeg } from "./targets";
 
 export type Tool = "select" | "mark" | "paint" | "group";
 export type Quality = "auto" | "smooth" | "pretty";
@@ -60,6 +60,10 @@ export interface FrameStats {
   fps: number;
   frameMs: number;
   drawCalls: number;
+  /** Triangles submitted last frame (all passes, including shadows). */
+  triangles?: number;
+  /** GPU memory the engine tracks (textures + vertex + index buffers), MB. */
+  vramMB?: number;
 }
 
 export type WorldViewEvents = {
@@ -77,7 +81,10 @@ export type WorldViewEvents = {
   pointerLock: { locked: boolean };
   frame: FrameStats;
   flight: { flying: boolean };
-  boxSelect: { rect: { x0: number; y0: number; x1: number; y1: number } | null };
+  /** Group tool drag: a screen rectangle, or (Alt) a free lasso polygon in canvas pixels. */
+  boxSelect: { rect: { x0: number; y0: number; x1: number; y1: number } | null; lasso?: readonly [number, number][] | null };
+  /** Deleting more than 20 things waits for this confirmation (spec 5.4); answer with deleteSelection(true). */
+  deleteConfirm: { count: number; title: string; confirmLabel: string };
   environment: { environment: Environment };
 };
 
@@ -113,6 +120,10 @@ export interface WorldDebugState {
   labels: { id: string; mode: string }[];
   materials: number;
   gpuResources: number;
+  /** Shared geometry cache (distinct GPU meshes, references held, GLB containers). */
+  meshCache: { entries: number; refs: number; glb: number };
+  /** Instanced tiles per LOD level and entity LOD switches so far. */
+  lod: { instanceTiles: number[]; entitySwitches: number };
 }
 
 export interface WorldView {
@@ -143,7 +154,8 @@ export interface WorldView {
   setSnap(s: Partial<SnapSettings>): void;
   snap(): SnapSettings;
   duplicateSelection(): Promise<EditResult>;
-  deleteSelection(): Promise<EditResult>;
+  /** Deletes the selection; above 20 things it emits `deleteConfirm` and waits for `deleteSelection(true)`. */
+  deleteSelection(confirmed?: boolean): Promise<EditResult>;
   recolourSelection(hex: string): Promise<EditResult>;
   undo(): Promise<EditResult>;
   redo(): Promise<EditResult>;
@@ -169,6 +181,9 @@ function nightFactorForHour(h: number): number {
   return 0;
 }
 
+/** Linear-lighting gain on token light intensities (see applyRig). */
+const LIGHT_GAIN = 1.1;
+
 export function createWorldView(canvas: HTMLCanvasElement, options: WorldViewOptions): WorldView {
   const impl = new WorldViewImpl(canvas, options);
   return impl.api;
@@ -187,6 +202,8 @@ class WorldViewImpl {
   private cameraEntity: pc.Entity | null = null;
   private sun: pc.Entity | null = null;
   private fill: pc.Entity | null = null;
+  /** Hemisphere top: a shadowless light straight down in the sky's ambient colour. */
+  private skyFill: pc.Entity | null = null;
   private sky: Sky | null = null;
   private terrainView: TerrainView | null = null;
   private sea: WaterBody | null = null;
@@ -222,6 +239,7 @@ class WorldViewImpl {
   private tool: Tool = "select";
   private inputEnabled = true;
   private flying = false;
+  private flightToggledAt = -10;
   private localTyping = false;
   private selection: string[] = [];
   private targetList: Target[] = [];
@@ -236,6 +254,12 @@ class WorldViewImpl {
   private paintStamps: { x: number; z: number; r: number }[] = [];
   private brushRadius = 3;
   private boxStart: PointerInfo | null = null;
+  /** Free lasso (Alt+drag with the Group tool), canvas pixels. */
+  private lassoPts: [number, number][] | null = null;
+  /** Shift was held when the paint stroke started: the stroke erases. */
+  private paintErase = false;
+  /** Brush stamps behind each painted area (erasing removes stamps and re-outlines). */
+  private readonly areaStamps = new Map<string, Stamp[]>();
   private markStart: { point: Vec3; normal: Vec3 } | null = null;
   private gizmoTarget: { id: string; startLocal: Transform; parent: string | null; bottomOffset: number } | null = null;
   private frameTimes: number[] = [];
@@ -339,10 +363,11 @@ class WorldViewImpl {
       intensity: 1.2,
       castShadows: this.quality !== "smooth",
       shadowResolution: this.quality === "pretty" ? 2048 : 1024,
-      shadowDistance: 70,
-      shadowBias: 0.25,
-      normalOffsetBias: 0.06,
-      shadowType: pc.SHADOW_PCF3_32F,
+      shadowDistance: 80,
+      // Low sunset key light hits big walls at grazing angles: generous biases avoid acne bands.
+      shadowBias: 0.45,
+      normalOffsetBias: 0.32,
+      shadowType: this.quality === "pretty" ? pc.SHADOW_PCF5_32F : pc.SHADOW_PCF3_32F,
     });
     app.root.addChild(sun);
     this.sun = sun;
@@ -350,6 +375,11 @@ class WorldViewImpl {
     fill.addComponent("light", { type: "directional", intensity: 0.25, castShadows: false });
     app.root.addChild(fill);
     this.fill = fill;
+    const skyFill = new pc.Entity("sky-fill");
+    skyFill.addComponent("light", { type: "directional", intensity: 0.3, castShadows: false });
+    skyFill.setEulerAngles(0, 0, 0);
+    app.root.addChild(skyFill);
+    this.skyFill = skyFill;
     app.scene.fog.type = pc.FOG_LINEAR;
 
     const res = this.res;
@@ -551,29 +581,39 @@ class WorldViewImpl {
     if (!this.app || !this.sun || !this.fill || !this.cameraEntity) return;
     const nf = nightFactorForHour(this.env.timeOfDay);
     this.sky?.setRig(rig, nf);
-    // The sky draws the sun disc at the token elevation; the key light is raised a little so
-    // flat ground still catches warm light at sunset instead of going flat olive.
-    const sd = sunDirection(Math.max(4, rig.sunElevation + 10), rig.sunAzimuth);
-    // Directional lights shine along local -Y: point -Y at -sunDir.
+    // The sky draws the sun disc at the token elevation; the key light is raised for low suns so
+    // flat ground still catches warm light at sunset (N.L about 0.5) instead of going flat olive.
+    const keyElevation = rig.sunElevation < 45 ? 22 + rig.sunElevation * 0.8 : rig.sunElevation;
+    const sd = sunDirection(keyElevation, rig.sunAzimuth);
+    // Directional lights shine along local -Y. lookAt aims -Z at -sunDir; +90 about X turns -Y onto it
+    // (it was -90, which lit the world from below: olive ground and terrain shadows striping the castle).
     this.sun.lookAt(-sd[0] * 10 + 0, -sd[1] * 10, -sd[2] * 10);
-    this.sun.rotateLocal(-90, 0, 0);
+    this.sun.rotateLocal(90, 0, 0);
     const sl = hexToRgb(rig.sunLight);
     this.sun.light!.color = new pc.Color(sl[0], sl[1], sl[2]);
-    this.sun.light!.intensity = rig.sunIntensity;
+    // Token intensities are perceptual; the 1.1 gain is the renderer's exposure for linear lighting.
+    this.sun.light!.intensity = rig.sunIntensity * LIGHT_GAIN;
     const fd = sunDirection(25, rig.sunAzimuth + 180);
     this.fill.lookAt(-fd[0] * 10, -fd[1] * 10, -fd[2] * 10);
-    this.fill.rotateLocal(-90, 0, 0);
+    this.fill.rotateLocal(90, 0, 0);
     const g = hexToRgb(rig.ambientGround);
     this.fill.light!.color = new pc.Color(g[0], g[1], g[2]);
-    this.fill.light!.intensity = 0.3 * rig.ambientIntensity;
-    // Token colours are sRGB; the engine linearises them, which crushes a 0.62 ambient. The 1.7
-    // boost keeps the hue of the rig and restores the intended brightness of shaded faces.
-    const amb = scaleRgb(mixRgb(hexToRgb(rig.ambientSky), hexToRgb(rig.ambientGround), 0.35), Math.min(1, rig.ambientIntensity * 1.7));
+    this.fill.light!.intensity = 0.36 * rig.ambientIntensity * LIGHT_GAIN;
+    // Hemisphere: upward faces get the sky colour from above (shadows stay violet, never black),
+    // the constant ambient carries the rest. Token colours are sRGB and get linearised, which
+    // crushes a 0.62 ambient, so the ambient is boosted while keeping the rig's hue.
+    const sk = hexToRgb(rig.ambientSky);
+    if (this.skyFill?.light) {
+      this.skyFill.light.color = new pc.Color(sk[0], sk[1], sk[2]);
+      this.skyFill.light.intensity = 0.2 * rig.ambientIntensity * LIGHT_GAIN;
+    }
+    const amb = scaleRgb(mixRgb(sk, hexToRgb(rig.ambientGround), 0.4), Math.min(1.0, rig.ambientIntensity * 1.35));
     this.app.scene.ambientLight = new pc.Color(amb[0], amb[1], amb[2]);
     // Fog: weather pulls it in.
     const w = this.env.weather;
     const fogEndScale = w.kind === "fog" ? 1 - 0.75 * w.intensity : w.kind === "snow" ? 1 - 0.45 * w.intensity : w.kind === "rain" ? 1 - 0.35 * w.intensity : 1;
-    let fogCol = hexToRgb(rig.fog);
+    // Fog fades towards the horizon colour (never black): token fog leaning to the sky horizon.
+    let fogCol = mixRgb(hexToRgb(rig.fog), hexToRgb(rig.skyHorizon), 0.35);
     if (w.kind === "snow") fogCol = mixRgb(fogCol, [0.92, 0.92, 0.96], 0.35 * w.intensity);
     if (w.kind === "rain") fogCol = mixRgb(fogCol, [0.55, 0.58, 0.66], 0.3 * w.intensity);
     const fog = this.app.scene.fog;
@@ -610,6 +650,14 @@ class WorldViewImpl {
     if (this.acc > step) this.acc = step;
     const pose = this.opts.players.local(this.acc / step);
     const hf = this.terrain?.heightfield ?? null;
+    const riding = this.opts.players.riding?.() ?? null;
+    this.cam.setFraming(riding?.kind ?? "none");
+    // Flight can end without F (mounting, landing with C): keep the HUD / key mapping in step.
+    if (this.flying && !pose.flying && this.time - this.flightToggledAt > 0.6) {
+      this.flying = false;
+      if (this.input) this.input.flying = false;
+      this.events.emit("flight", { flying: false });
+    }
     const cp = this.cam.update(dt, pose.position, hf, ms, this.cameraBlocker);
     this.cameraEntity.setPosition(cp.position[0], cp.position[1], cp.position[2]);
     this.cameraEntity.lookAt(cp.target[0], cp.target[1], cp.target[2]);
@@ -635,7 +683,7 @@ class WorldViewImpl {
     const remotes = this.opts.players.remotes(performance.now());
     const pointers: PointerMarker[] = [];
     for (const r of remotes) {
-      states.push({ id: r.id, name: r.name, look: r.look, position: r.position, yawDeg: r.yawDeg, speed: r.speed, grounded: r.grounded, sprinting: r.speed > 6, typing: r.typing, disconnected: r.disconnected ?? false, local: false });
+      states.push({ id: r.id, name: r.name, look: r.look, position: r.position, yawDeg: r.yawDeg, speed: r.speed, grounded: r.grounded, sprinting: r.speed > 6, typing: r.typing, disconnected: r.disconnected ?? false, local: false, pointing: r.pointing !== null });
       if (r.pointing) {
         const y = (r.yawDeg * Math.PI) / 180;
         pointers.push({ id: r.id, from: [r.position[0] + Math.sin(y) * 0.45 + Math.cos(y) * 0.45, r.position[1] + 0.75, r.position[2] + Math.cos(y) * 0.45 - Math.sin(y) * 0.45], to: r.pointing, colour: playerColour(this.palette, r.look.colourSlot).colour });
@@ -658,6 +706,9 @@ class WorldViewImpl {
 
     // World systems.
     const camPos = this.cameraEntity.getPosition();
+    const camV: Vec3 = [camPos.x, camPos.y, camPos.z];
+    this.entities?.tick(dt, camV, this.opts.players.entityStates?.(performance.now()) ?? null, ms);
+    this.instances?.update(camV);
     this.sky?.update(camPos, dt, ms);
     this.sea?.update(this.time, ms);
     this.lake?.update(this.time, ms);
@@ -680,11 +731,36 @@ class WorldViewImpl {
     if (this.time - this.lastStatsEmit > 0.5) {
       this.lastStatsEmit = this.time;
       const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
-      const stats = (this.app as unknown as { stats?: { drawCalls?: { total?: number } } }).stats;
-      this.stats = { fps: Math.round(1000 / Math.max(1, avg)), frameMs: Math.round(avg * 10) / 10, drawCalls: stats?.drawCalls?.total ?? 0 };
+      const stats = (this.app as unknown as { stats?: { drawCalls?: { total?: number }; frame?: { triangles?: number } } }).stats;
+      const vram = (this.app.graphicsDevice as unknown as { _vram?: { tex?: number; vb?: number; ib?: number } })._vram;
+      this.stats = {
+        fps: Math.round(1000 / Math.max(1, avg)),
+        frameMs: Math.round(avg * 10) / 10,
+        drawCalls: stats?.drawCalls?.total ?? 0,
+        // Release builds of PlayCanvas leave frame.triangles at 0 (profiler only); count the enabled scene instead.
+        triangles: stats?.frame?.triangles || this.sceneTriangles(),
+        vramMB: vram ? Math.round((((vram.tex ?? 0) + (vram.vb ?? 0) + (vram.ib ?? 0)) / 1048576) * 10) / 10 : 0,
+      };
       this.events.emit("frame", this.stats);
     }
     void frameMs;
+  }
+
+  /** Triangles in enabled render components (before frustum culling; instanced meshes count every instance). */
+  private sceneTriangles(): number {
+    let tris = 0;
+    const app = this.app;
+    if (!app) return 0;
+    for (const r of app.root.findComponents("render") as pc.RenderComponent[]) {
+      if (!r.enabled || !(r.entity as unknown as { _enabledInHierarchy: boolean })._enabledInHierarchy) continue;
+      for (const mi of r.meshInstances) {
+        if (!mi.visible) continue;
+        const prim = mi.mesh?.primitive?.[0];
+        if (!prim || prim.type !== pc.PRIMITIVE_TRIANGLES) continue;
+        tris += Math.floor(prim.count / 3) * Math.max(1, mi.instancingCount);
+      }
+    }
+    return tris;
   }
 
   // ------------------------------------------------------------------------------------- picking
@@ -935,10 +1011,12 @@ class WorldViewImpl {
     }
     if (this.tool === "paint") {
       this.paintStamps = [];
+      this.paintErase = p.shift;
       this.paintAt(p);
     } else if (this.tool === "group") {
       this.boxStart = p;
-      this.events.emit("boxSelect", { rect: { x0: p.x, y0: p.y, x1: p.x, y1: p.y } });
+      this.lassoPts = p.alt ? [[p.x, p.y]] : null;
+      this.events.emit("boxSelect", { rect: { x0: p.x, y0: p.y, x1: p.x, y1: p.y }, lasso: this.lassoPts });
     } else if (this.tool === "mark") {
       const hit = this.pickAt(p.x, p.y);
       this.markStart = hit ? { point: hit.point, normal: hit.normal } : null;
@@ -952,6 +1030,11 @@ class WorldViewImpl {
     if (last && Math.hypot(last.x - hit.point[0], last.z - hit.point[2]) < this.brushRadius * 0.35) return;
     this.paintStamps.push({ x: hit.point[0], z: hit.point[2], r: this.brushRadius });
     const hull = hullOfStamps(this.paintStamps);
+    if (this.paintErase) {
+      // Eraser preview: a neutral dashed wash (spec 4.3 "Shift+drag erases").
+      this.overlays?.setAreas([...this.targetList.filter((t): t is Extract<Target, { kind: "area" }> => t.kind === "area").map((t) => ({ id: t.id, polygon: t.polygon, colour: playerColour(this.palette, this.opts.players.identity().look.colourSlot).colour, style: "paint" as const })), { id: "erasing", polygon: hull, colour: "#FFFFFF", style: "paint", dashed: true }]);
+      return;
+    }
     this.overlays?.setAreas([...this.targetList.filter((t): t is Extract<Target, { kind: "area" }> => t.kind === "area").map((t) => ({ id: t.id, polygon: t.polygon, colour: playerColour(this.palette, this.opts.players.identity().look.colourSlot).colour, style: "paint" as const })), { id: "painting", polygon: hull, colour: playerColour(this.palette, this.opts.players.identity().look.colourSlot).colour, style: "paint", dashed: true }]);
   }
 
@@ -974,7 +1057,13 @@ class WorldViewImpl {
       return;
     }
     if (this.tool === "paint") this.paintAt(p);
-    else if (this.tool === "group" && this.boxStart) this.events.emit("boxSelect", { rect: { x0: this.boxStart.x, y0: this.boxStart.y, x1: p.x, y1: p.y } });
+    else if (this.tool === "group" && this.boxStart) {
+      if (this.lassoPts) {
+        const last = this.lassoPts[this.lassoPts.length - 1];
+        if (!last || Math.hypot(last[0] - p.x, last[1] - p.y) > 4) this.lassoPts.push([p.x, p.y]);
+      }
+      this.events.emit("boxSelect", { rect: { x0: this.boxStart.x, y0: this.boxStart.y, x1: p.x, y1: p.y }, lasso: this.lassoPts ? [...this.lassoPts] : null });
+    }
     else if (p.pointerType === "touch" && (this.tool === "select" || this.mode === "play")) {
       // Spec 6.10: a one-finger drag that is not a tool gesture looks around.
       if (this.touchLookLast) this.cam.look((p.x - this.touchLookLast.x) * 0.3, (p.y - this.touchLookLast.y) * 0.22);
@@ -998,33 +1087,59 @@ class WorldViewImpl {
       return;
     }
     if (this.tool === "paint") {
-      if (!cancelled && this.paintStamps.length > 0) {
-        const poly = hullOfStamps(this.paintStamps);
-        if (poly.length >= 3) {
-          const ctx = this.namingContext();
-          const c = poly.reduce((a, q) => [a[0] + q[0] / poly.length, a[1] + q[1] / poly.length], [0, 0]);
-          const hf = this.terrain?.heightfield;
-          const y = hf && isInsideTerrain(hf, c[0], c[1]) ? heightAt(hf, c[0], c[1]) : 0;
-          const t: Target = { kind: "area", id: `area:${createId("entity").slice(4, 14)}`, polygon: poly, areaM2: Math.round(polygonArea(poly)), label: areaLabel(poly, ctx, y) };
+      const makeArea = (stamps: Stamp[], id: string): Extract<Target, { kind: "area" }> | null => {
+        const poly = hullOfStamps(stamps);
+        if (poly.length < 3) return null;
+        const ctx = this.namingContext();
+        const c = poly.reduce((a, q) => [a[0] + q[0] / poly.length, a[1] + q[1] / poly.length], [0, 0]);
+        const hf = this.terrain?.heightfield;
+        const y = hf && isInsideTerrain(hf, c[0], c[1]) ? heightAt(hf, c[0], c[1]) : 0;
+        return { kind: "area", id, polygon: poly, areaM2: Math.round(polygonArea(poly)), label: areaLabel(poly, ctx, y) };
+      };
+      if (!cancelled && this.paintStamps.length > 0 && this.paintErase) {
+        const eraser = this.paintStamps;
+        let erased = 0;
+        this.targetList = this.targetList.flatMap((t): Target[] => {
+          if (t.kind !== "area") return [t];
+          const stamps = this.areaStamps.get(t.id);
+          if (!stamps) {
+            // No brush history (e.g. restored target): erase it when the stroke touches it.
+            if (eraser.some((e) => pointInPolygon2([e.x, e.z], t.polygon))) {
+              erased++;
+              return [];
+            }
+            return [t];
+          }
+          const left = eraseStamps(stamps, eraser);
+          if (left.length === stamps.length) return [t];
+          erased++;
+          const next = left.length ? makeArea(left, t.id) : null;
+          if (!next) {
+            this.areaStamps.delete(t.id);
+            return [];
+          }
+          this.areaStamps.set(t.id, left);
+          return [next];
+        });
+        if (erased) this.events.emit("announce", { text: erased === 1 ? "Erased part of a painted area." : `Erased parts of ${erased} painted areas.` });
+      } else if (!cancelled && this.paintStamps.length > 0) {
+        const t = makeArea(this.paintStamps, `area:${createId("entity").slice(4, 14)}`);
+        if (t) {
+          this.areaStamps.set(t.id, [...this.paintStamps]);
           this.targetList = [...this.targetList, t];
         }
       }
       this.paintStamps = [];
+      this.paintErase = false;
       this.emitSelection();
     } else if (this.tool === "group" && this.boxStart) {
       const b = this.boxStart;
+      const lasso = this.lassoPts;
       this.boxStart = null;
-      this.events.emit("boxSelect", { rect: null });
+      this.lassoPts = null;
+      this.events.emit("boxSelect", { rect: null, lasso: null });
       if (cancelled) return;
-      const x0 = Math.min(b.x, p.x), x1 = Math.max(b.x, p.x), y0 = Math.min(b.y, p.y), y1 = Math.max(b.y, p.y);
-      const ids: string[] = [];
-      for (const e of this.entities?.all() ?? []) {
-        if (e.parent && this.entities?.get(e.parent)) continue; // top-level assemblies only
-        const wp = this.entities?.worldPosition(e.id);
-        if (!wp) continue;
-        const sp = this.project(wp);
-        if (sp && sp.x >= x0 && sp.x <= x1 && sp.y >= y0 && sp.y <= y1) ids.push(e.id);
-      }
+      const ids = this.groupPick(lasso && lasso.length >= 3 ? { lasso } : { rect: [b.x, b.y, p.x, p.y] });
       if (ids.length === 0) return;
       this.selection = ids;
       const ents = ids.map((id) => this.entities!.get(id)!).filter(Boolean);
@@ -1203,7 +1318,37 @@ class WorldViewImpl {
     return r;
   }
 
-  private async deleteSel(): Promise<EditResult> {
+  /**
+   * Group tool (spec 4.3): everything whose centre projects inside the rectangle (or lasso) and is
+   * visible. Bare group roots (a village) are skipped so their parts can be picked; a part whose
+   * ancestor is also inside collapses into that ancestor (the castle, not its 17 parts).
+   */
+  groupPick(area: { rect: [number, number, number, number] } | { lasso: readonly [number, number][] }): string[] {
+    const inside = (sp: { x: number; y: number }): boolean => {
+      if ("lasso" in area) return pointInPolygon2([sp.x, sp.y], area.lasso);
+      const [ax, ay, bx, by] = area.rect;
+      return sp.x >= Math.min(ax, bx) && sp.x <= Math.max(ax, bx) && sp.y >= Math.min(ay, by) && sp.y <= Math.max(ay, by);
+    };
+    const hits = new Set<string>();
+    for (const e of this.entities?.all() ?? []) {
+      if (e.type === "group" || e.tags.includes("hidden") || e.tags.includes("noPick")) continue;
+      if (!this.entities?.node(e.id)?.enabled) continue;
+      const b = this.entities.worldBounds(e.id);
+      if (!b) continue;
+      const sp = this.project([(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2]);
+      if (sp && inside(sp)) hits.add(e.id);
+    }
+    return [...hits].filter((id) => {
+      let p = this.entities?.get(id)?.parent ?? null;
+      while (p) {
+        if (hits.has(p)) return false;
+        p = this.entities?.get(p)?.parent ?? null;
+      }
+      return true;
+    });
+  }
+
+  private async deleteSel(confirmed = false): Promise<EditResult> {
     if (this.selection.length === 0) return NOTHING;
     const ids = this.selection.filter((id) => this.entities?.get(id));
     // Children of selected parents go with the cascade.
@@ -1216,6 +1361,31 @@ class WorldViewImpl {
       return true;
     });
     const names = top.map((id) => this.entities?.get(id)?.name ?? "thing");
+    // Count what goes: the selected roots plus every descendant the cascade takes along.
+    const topSet = new Set(top);
+    let parts = 0;
+    for (const e of this.entities?.all() ?? []) {
+      if (topSet.has(e.id)) continue;
+      let p = e.parent;
+      while (p) {
+        if (topSet.has(p)) {
+          parts++;
+          break;
+        }
+        p = this.entities?.get(p)?.parent ?? null;
+      }
+    }
+    const count = top.length + parts;
+    if (count > 20 && !confirmed) {
+      const one = top.length === 1 ? (names[0] ?? "thing") : null;
+      const lower = one ? one.charAt(0).toLowerCase() + one.slice(1) : "";
+      this.events.emit("deleteConfirm", {
+        count,
+        title: one ? `Delete the ${lower} and its ${parts} part${parts === 1 ? "" : "s"}?` : `Delete ${count} things?`,
+        confirmLabel: one ? `Delete ${lower}` : `Delete ${count} things`,
+      });
+      return { ok: false, kind: "nothing", message: "Waiting for confirmation." };
+    }
     const label = `Delete ${names.length === 1 ? names[0] : `${names.length} things`}`;
     const r = await this.submit(this.proposal(top.map((id) => ({ op: "delete" as const, id: id as Entity["id"], cascade: true })), label), label);
     if (r.ok) {
@@ -1348,6 +1518,7 @@ class WorldViewImpl {
 
   toggleFlight(): void {
     const next = this.opts.players.requestFlight(!this.flying);
+    this.flightToggledAt = this.time;
     this.flying = next;
     if (this.input) this.input.flying = next;
     this.events.emit("flight", { flying: next });
@@ -1454,7 +1625,7 @@ class WorldViewImpl {
       },
       snap: () => ({ ...this.snapSettings }),
       duplicateSelection: () => this.duplicate(),
-      deleteSelection: () => this.deleteSel(),
+      deleteSelection: (confirmed?: boolean) => this.deleteSel(confirmed ?? false),
       recolourSelection: (hex) => this.recolour(hex),
       undo: () => this.undoRedo("undo"),
       redo: () => this.undoRedo("redo"),
@@ -1491,6 +1662,13 @@ class WorldViewImpl {
 
   /** Camera arm collision against large solid things (structures), so walls never fill the view. */
   private readonly cameraBlocker = (origin: Vec3, dir: Vec3, maxDist: number): number | null => {
+    // Physics raycast (props, structures, mounts) when the player source has a physics world.
+    const ray = this.opts.players.raycast;
+    if (ray) {
+      const hit = ray.call(this.opts.players, origin, dir, maxDist);
+      if (hit && hit.id !== null) return hit.distance;
+      if (hit && hit.id === null) return null;
+    }
     const hit = this.entities?.pick(origin, dir, maxDist, (e) => e.type === "structure" && e.collision.mode === "solid");
     return hit ? hit.distance : null;
   };
@@ -1524,6 +1702,8 @@ class WorldViewImpl {
       labels: this.lastLabels,
       materials: this.res.materialCount,
       gpuResources: this.res.ownedCount,
+      meshCache: this.entities?.cacheStats() ?? { entries: 0, refs: 0, glb: 0 },
+      lod: { instanceTiles: this.instances?.lodHistogram() ?? [], entitySwitches: this.entities?.lodSwitches ?? 0 },
     };
   }
 

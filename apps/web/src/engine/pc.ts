@@ -5,6 +5,7 @@
 import * as pc from "playcanvas";
 import type { Finish, MeshPart } from "./sources";
 import { hexToRgb } from "./palette";
+import { bumpCounter } from "./disposables";
 
 export { pc };
 
@@ -34,6 +35,8 @@ export interface MaterialSpec {
   /** Base colour (multiplied by vertex colours when `vertexColour` is true). */
   colour?: string;
   vertexColour?: boolean;
+  /** Vertex colours are already linear (glTF COLOR_0 from the procgen GLB writer). */
+  vertexColourLinear?: boolean;
   finish?: Finish;
   opacity?: number;
   /** Use vertex alpha as opacity. */
@@ -54,6 +57,7 @@ function specKey(s: MaterialSpec): string {
   return JSON.stringify([
     s.colour ?? "#FFFFFF",
     s.vertexColour ?? false,
+    s.vertexColourLinear ?? false,
     s.finish ?? "matte",
     s.opacity ?? 1,
     s.vertexAlpha ?? false,
@@ -74,7 +78,7 @@ export function makeMaterial(spec: MaterialSpec): pc.StandardMaterial {
   const c = colour(spec.colour ?? "#FFFFFF");
   const finish = spec.finish ?? "matte";
   m.useMetalness = false;
-  m.vertexColorGamma = true;
+  m.vertexColorGamma = !spec.vertexColourLinear;
   if (spec.unlit) {
     m.useLighting = false;
     m.useSkybox = false;
@@ -103,7 +107,8 @@ export function makeMaterial(spec: MaterialSpec): pc.StandardMaterial {
   const opacity = spec.opacity ?? 1;
   const blend = spec.blend ?? (opacity < 1 || spec.vertexAlpha ? "normal" : "none");
   if (blend !== "none") {
-    m.blendType = blend === "additive" ? pc.BLEND_ADDITIVE : pc.BLEND_NORMAL;
+    // Plain additive is ONE/ONE and ignores alpha; with vertex alpha it must weight by alpha (the sun halo).
+    m.blendType = blend === "additive" ? (spec.vertexAlpha ? pc.BLEND_ADDITIVEALPHA : pc.BLEND_ADDITIVE) : pc.BLEND_NORMAL;
     m.opacity = opacity;
     if (spec.vertexAlpha) {
       m.opacityVertexColor = true;
@@ -150,14 +155,20 @@ export class Resources {
    * not auto-destroy a shared mesh when its last MeshInstance goes away (we may reuse it).
    */
   track<T extends { destroy(): void }>(r: T): T {
-    if (r instanceof pc.Mesh) r.incRefCount();
+    if (r instanceof pc.Mesh && !this.owned.has(r)) {
+      r.incRefCount();
+      bumpCounter("meshes", 1);
+    }
     this.owned.add(r);
     return r;
   }
 
   release(r: { destroy(): void }): void {
     if (this.owned.delete(r)) {
-      if (r instanceof pc.Mesh) r.decRefCount();
+      if (r instanceof pc.Mesh) {
+        r.decRefCount();
+        bumpCounter("meshes", -1);
+      }
       r.destroy();
     }
   }
@@ -172,6 +183,7 @@ export class Resources {
 
   dispose(): void {
     for (const r of this.owned) {
+      if (r instanceof pc.Mesh) bumpCounter("meshes", -1);
       try {
         r.destroy();
       } catch (err) {
