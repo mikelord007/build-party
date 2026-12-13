@@ -1,0 +1,31 @@
+[
+  {
+    "label": "experimentalDecorators:true, useDefineForClassFields:false",
+    "tsconfig": "tsconfig.decorators.json",
+    "result": {
+      "tsconfig": "tsconfig.decorators.json",
+      "ok": true,
+      "decoded": {
+        "revision": 7,
+        "x": 1.5
+      }
+    }
+  },
+  {
+    "label": "experimentalDecorators:true, useDefineForClassFields:true",
+    "tsconfig": "tsconfig.decorators-define.json",
+    "result": {
+      "tsconfig": "tsconfig.decorators-define.json",
+      "ok": false,
+      "error": "@colyseus/schema: S.revision is an own property that hides its synced accessor, so its changes are never tracked. Set \"useDefineForClassFields\": false (TypeScript, esbuild); in plain JavaScript, assig"
+    }
+  },
+  {
+    "label": "no experimentalDecorators (TC39 decorators)",
+    "tsconfig": "tsconfig.json",
+    "result": {
+      "ok": false,
+      "error": "TypeError: Cannot read properties of undefined (reading 'constructor')\r"
+    }
+  }
+]

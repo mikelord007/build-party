@@ -1,0 +1,7 @@
+node_modules/
+dist/
+web/public/generated/
+# probe output: keep the evidence (results + screenshot), drop logs/raw browser dumps
+out/*
+!out/*.results.json
+!out/pc.png

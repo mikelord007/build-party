@@ -1,0 +1,571 @@
+{
+  "checks": [
+    {
+      "name": "C heightfield layout (cells, rows along z, cols along x) verified by raycast [node]",
+      "pass": true,
+      "detail": {
+        "hitY": 2.126,
+        "expected": 2.126
+      }
+    },
+    {
+      "name": "C capsule settles on heightfield (centre at ground + 0.8 m, grounded) [node]",
+      "pass": true,
+      "detail": {
+        "y": 0.82,
+        "grounded": true
+      }
+    },
+    {
+      "name": "C walks on flat ground (1 s @ 2 m/s => ~2 m) [node]",
+      "pass": true,
+      "detail": {
+        "x": 2
+      }
+    },
+    {
+      "name": "C blocked by wall (stops at wall face - radius - offset) [node]",
+      "pass": true,
+      "detail": {
+        "x": 4.43,
+        "wallFace": 4.75
+      }
+    },
+    {
+      "name": "C autostep climbs a 0.25 m step [node]",
+      "pass": true,
+      "detail": {
+        "x": -6.662,
+        "y": 1.07,
+        "expectedY": 1.05
+      }
+    },
+    {
+      "name": "C 0.6 m ledge (> autostep max 0.35) blocks [node]",
+      "pass": true,
+      "detail": {
+        "x": -5.68,
+        "y": 0.82
+      }
+    },
+    {
+      "name": "C idle on 12° slope does not slide (minSlopeSlideAngle 30°) [node]",
+      "pass": true,
+      "detail": {
+        "driftM": 0.0019,
+        "y": 2.952,
+        "expectedY": 2.925
+      }
+    },
+    {
+      "name": "C walks up the 12° slope [node]",
+      "pass": true,
+      "detail": {
+        "dz": 1.812,
+        "dy": 0.385
+      }
+    },
+    {
+      "name": "C jump (vy=5 m/s) reaches ~1.27 m apex and lands grounded [node]",
+      "pass": true,
+      "detail": {
+        "apexM": 1.192,
+        "landedAfterTicks": 29,
+        "expectedApex": 1.274
+      }
+    },
+    {
+      "name": "C rapier3d-compat: same-process rerun is bit-identical",
+      "pass": true,
+      "detail": {
+        "a": "c2c09773",
+        "b": "c2c09773"
+      }
+    },
+    {
+      "name": "C rapier3d-compat: takeSnapshot/restoreSnapshot replay is bit-identical",
+      "pass": true,
+      "detail": {
+        "hA": "d79db1e1",
+        "hB": "d79db1e1",
+        "snapshotBytes": 36316
+      }
+    },
+    {
+      "name": "C rapier3d-compat: 30 Hz tick, 8 KCC capsules + 512 colliders",
+      "pass": true,
+      "detail": {
+        "colliders": 512,
+        "characters": 8,
+        "ticks": 3000,
+        "meanMs": 0.3237,
+        "p50Ms": 0.2993,
+        "p95Ms": 0.6222,
+        "p99Ms": 0.8385,
+        "maxMs": 2.3255,
+        "budgetUsedAt30HzPct": 0.97,
+        "hash": "decea268"
+      }
+    },
+    {
+      "name": "C rapier3d-deterministic-compat: same-process rerun is bit-identical",
+      "pass": true,
+      "detail": {
+        "a": "c2c09773",
+        "b": "c2c09773"
+      }
+    },
+    {
+      "name": "C rapier3d-deterministic-compat: takeSnapshot/restoreSnapshot replay is bit-identical",
+      "pass": true,
+      "detail": {
+        "hA": "d79db1e1",
+        "hB": "d79db1e1",
+        "snapshotBytes": 36316
+      }
+    },
+    {
+      "name": "C rapier3d-deterministic-compat: 30 Hz tick, 8 KCC capsules + 512 colliders",
+      "pass": true,
+      "detail": {
+        "colliders": 512,
+        "characters": 8,
+        "ticks": 3000,
+        "meanMs": 0.4124,
+        "p50Ms": 0.3818,
+        "p95Ms": 0.8394,
+        "p99Ms": 1.0542,
+        "maxMs": 2.9653,
+        "budgetUsedAt30HzPct": 1.24,
+        "hash": "decea268"
+      }
+    },
+    {
+      "name": "C heightfield layout (cells, rows along z, cols along x) verified by raycast [chromium]",
+      "pass": true,
+      "detail": {
+        "hitY": 2.126,
+        "expected": 2.126
+      }
+    },
+    {
+      "name": "C capsule settles on heightfield (centre at ground + 0.8 m, grounded) [chromium]",
+      "pass": true,
+      "detail": {
+        "y": 0.82,
+        "grounded": true
+      }
+    },
+    {
+      "name": "C walks on flat ground (1 s @ 2 m/s => ~2 m) [chromium]",
+      "pass": true,
+      "detail": {
+        "x": 2
+      }
+    },
+    {
+      "name": "C blocked by wall (stops at wall face - radius - offset) [chromium]",
+      "pass": true,
+      "detail": {
+        "x": 4.43,
+        "wallFace": 4.75
+      }
+    },
+    {
+      "name": "C autostep climbs a 0.25 m step [chromium]",
+      "pass": true,
+      "detail": {
+        "x": -6.662,
+        "y": 1.07,
+        "expectedY": 1.05
+      }
+    },
+    {
+      "name": "C 0.6 m ledge (> autostep max 0.35) blocks [chromium]",
+      "pass": true,
+      "detail": {
+        "x": -5.68,
+        "y": 0.82
+      }
+    },
+    {
+      "name": "C idle on 12° slope does not slide (minSlopeSlideAngle 30°) [chromium]",
+      "pass": true,
+      "detail": {
+        "driftM": 0.0019,
+        "y": 2.952,
+        "expectedY": 2.925
+      }
+    },
+    {
+      "name": "C walks up the 12° slope [chromium]",
+      "pass": true,
+      "detail": {
+        "dz": 1.812,
+        "dy": 0.385
+      }
+    },
+    {
+      "name": "C jump (vy=5 m/s) reaches ~1.27 m apex and lands grounded [chromium]",
+      "pass": true,
+      "detail": {
+        "apexM": 1.192,
+        "landedAfterTicks": 29,
+        "expectedApex": 1.274
+      }
+    },
+    {
+      "name": "C rapier3d-compat: WASM init in Chromium (121 ms) and same API works",
+      "pass": true,
+      "detail": {
+        "version": "0.21.0",
+        "initMs": 121
+      }
+    },
+    {
+      "name": "C rapier3d-compat: Node vs Chromium scenario hash identical",
+      "pass": true,
+      "detail": {
+        "node": "c2c09773",
+        "chromium": "c2c09773"
+      }
+    },
+    {
+      "name": "C rapier3d-compat: Node vs Chromium 600-tick perf-run hash identical",
+      "pass": true,
+      "detail": {
+        "node": "fcf5d565",
+        "chromium": "fcf5d565",
+        "chromiumPerf": {
+          "colliders": 512,
+          "characters": 8,
+          "ticks": 600,
+          "meanMs": 0.3267,
+          "p50Ms": 0.3,
+          "p95Ms": 0.7,
+          "p99Ms": 1.4,
+          "maxMs": 5,
+          "budgetUsedAt30HzPct": 0.98,
+          "hash": "fcf5d565"
+        }
+      }
+    },
+    {
+      "name": "C rapier3d-deterministic-compat: WASM init in Chromium (119 ms) and same API works",
+      "pass": true,
+      "detail": {
+        "version": "0.21.0",
+        "initMs": 119
+      }
+    },
+    {
+      "name": "C rapier3d-deterministic-compat: Node vs Chromium scenario hash identical",
+      "pass": true,
+      "detail": {
+        "node": "c2c09773",
+        "chromium": "c2c09773"
+      }
+    },
+    {
+      "name": "C rapier3d-deterministic-compat: Node vs Chromium 600-tick perf-run hash identical",
+      "pass": true,
+      "detail": {
+        "node": "fcf5d565",
+        "chromium": "fcf5d565",
+        "chromiumPerf": {
+          "colliders": 512,
+          "characters": 8,
+          "ticks": 600,
+          "meanMs": 0.3835,
+          "p50Ms": 0.3,
+          "p95Ms": 1,
+          "p99Ms": 1.4,
+          "maxMs": 2.5,
+          "budgetUsedAt30HzPct": 1.15,
+          "hash": "fcf5d565"
+        }
+      }
+    }
+  ],
+  "node": {
+    "rapier3d-compat": {
+      "version": "0.21.0",
+      "initMs": 30,
+      "scenarioHash": "c2c09773",
+      "repeatHash": "c2c09773",
+      "perf": {
+        "colliders": 512,
+        "characters": 8,
+        "ticks": 3000,
+        "meanMs": 0.3237,
+        "p50Ms": 0.2993,
+        "p95Ms": 0.6222,
+        "p99Ms": 0.8385,
+        "maxMs": 2.3255,
+        "budgetUsedAt30HzPct": 0.97,
+        "hash": "decea268"
+      },
+      "perfShortHash": "fcf5d565",
+      "snapshotBytes": 36316,
+      "snapshotReplayEqual": true,
+      "hA": "d79db1e1",
+      "hB": "d79db1e1"
+    },
+    "rapier3d-deterministic-compat": {
+      "version": "0.21.0",
+      "initMs": 33,
+      "scenarioHash": "c2c09773",
+      "repeatHash": "c2c09773",
+      "perf": {
+        "colliders": 512,
+        "characters": 8,
+        "ticks": 3000,
+        "meanMs": 0.4124,
+        "p50Ms": 0.3818,
+        "p95Ms": 0.8394,
+        "p99Ms": 1.0542,
+        "maxMs": 2.9653,
+        "budgetUsedAt30HzPct": 1.24,
+        "hash": "decea268"
+      },
+      "perfShortHash": "fcf5d565",
+      "snapshotBytes": 36316,
+      "snapshotReplayEqual": true,
+      "hA": "d79db1e1",
+      "hB": "d79db1e1"
+    }
+  },
+  "browser": {
+    "done": true,
+    "error": null,
+    "variants": {
+      "rapier3d-compat": {
+        "version": "0.21.0",
+        "initMs": 121,
+        "scenarioHash": "c2c09773",
+        "perfHash": "fcf5d565",
+        "checks": [
+          {
+            "name": "C heightfield layout (cells, rows along z, cols along x) verified by raycast",
+            "pass": true,
+            "detail": {
+              "hitY": 2.126,
+              "expected": 2.126
+            }
+          },
+          {
+            "name": "C capsule settles on heightfield (centre at ground + 0.8 m, grounded)",
+            "pass": true,
+            "detail": {
+              "y": 0.82,
+              "grounded": true
+            }
+          },
+          {
+            "name": "C walks on flat ground (1 s @ 2 m/s => ~2 m)",
+            "pass": true,
+            "detail": {
+              "x": 2
+            }
+          },
+          {
+            "name": "C blocked by wall (stops at wall face - radius - offset)",
+            "pass": true,
+            "detail": {
+              "x": 4.43,
+              "wallFace": 4.75
+            }
+          },
+          {
+            "name": "C autostep climbs a 0.25 m step",
+            "pass": true,
+            "detail": {
+              "x": -6.662,
+              "y": 1.07,
+              "expectedY": 1.05
+            }
+          },
+          {
+            "name": "C 0.6 m ledge (> autostep max 0.35) blocks",
+            "pass": true,
+            "detail": {
+              "x": -5.68,
+              "y": 0.82
+            }
+          },
+          {
+            "name": "C idle on 12° slope does not slide (minSlopeSlideAngle 30°)",
+            "pass": true,
+            "detail": {
+              "driftM": 0.0019,
+              "y": 2.952,
+              "expectedY": 2.925
+            }
+          },
+          {
+            "name": "C walks up the 12° slope",
+            "pass": true,
+            "detail": {
+              "dz": 1.812,
+              "dy": 0.385
+            }
+          },
+          {
+            "name": "C jump (vy=5 m/s) reaches ~1.27 m apex and lands grounded",
+            "pass": true,
+            "detail": {
+              "apexM": 1.192,
+              "landedAfterTicks": 29,
+              "expectedApex": 1.274
+            }
+          }
+        ],
+        "perf": {
+          "colliders": 512,
+          "characters": 8,
+          "ticks": 600,
+          "meanMs": 0.3267,
+          "p50Ms": 0.3,
+          "p95Ms": 0.7,
+          "p99Ms": 1.4,
+          "maxMs": 5,
+          "budgetUsedAt30HzPct": 0.98,
+          "hash": "fcf5d565"
+        }
+      },
+      "rapier3d-deterministic-compat": {
+        "version": "0.21.0",
+        "initMs": 119,
+        "scenarioHash": "c2c09773",
+        "perfHash": "fcf5d565",
+        "checks": [
+          {
+            "name": "C heightfield layout (cells, rows along z, cols along x) verified by raycast",
+            "pass": true,
+            "detail": {
+              "hitY": 2.126,
+              "expected": 2.126
+            }
+          },
+          {
+            "name": "C capsule settles on heightfield (centre at ground + 0.8 m, grounded)",
+            "pass": true,
+            "detail": {
+              "y": 0.82,
+              "grounded": true
+            }
+          },
+          {
+            "name": "C walks on flat ground (1 s @ 2 m/s => ~2 m)",
+            "pass": true,
+            "detail": {
+              "x": 2
+            }
+          },
+          {
+            "name": "C blocked by wall (stops at wall face - radius - offset)",
+            "pass": true,
+            "detail": {
+              "x": 4.43,
+              "wallFace": 4.75
+            }
+          },
+          {
+            "name": "C autostep climbs a 0.25 m step",
+            "pass": true,
+            "detail": {
+              "x": -6.662,
+              "y": 1.07,
+              "expectedY": 1.05
+            }
+          },
+          {
+            "name": "C 0.6 m ledge (> autostep max 0.35) blocks",
+            "pass": true,
+            "detail": {
+              "x": -5.68,
+              "y": 0.82
+            }
+          },
+          {
+            "name": "C idle on 12° slope does not slide (minSlopeSlideAngle 30°)",
+            "pass": true,
+            "detail": {
+              "driftM": 0.0019,
+              "y": 2.952,
+              "expectedY": 2.925
+            }
+          },
+          {
+            "name": "C walks up the 12° slope",
+            "pass": true,
+            "detail": {
+              "dz": 1.812,
+              "dy": 0.385
+            }
+          },
+          {
+            "name": "C jump (vy=5 m/s) reaches ~1.27 m apex and lands grounded",
+            "pass": true,
+            "detail": {
+              "apexM": 1.192,
+              "landedAfterTicks": 29,
+              "expectedApex": 1.274
+            }
+          }
+        ],
+        "perf": {
+          "colliders": 512,
+          "characters": 8,
+          "ticks": 600,
+          "meanMs": 0.3835,
+          "p50Ms": 0.3,
+          "p95Ms": 1,
+          "p99Ms": 1.4,
+          "maxMs": 2.5,
+          "budgetUsedAt30HzPct": 1.15,
+          "hash": "fcf5d565"
+        }
+      }
+    }
+  },
+  "bundle": [
+    {
+      "file": "rapier-D4KHC5lq.js",
+      "kb": 4264,
+      "gzipKb": 1613
+    },
+    {
+      "file": "rapier-BVOi10Q1.js",
+      "kb": 4233,
+      "gzipKb": 1606
+    },
+    {
+      "file": "pc-BT54hBQT.js",
+      "kb": 1530,
+      "gzipKb": 406
+    },
+    {
+      "file": "net-DOW245RE.js",
+      "kb": 178,
+      "gzipKb": 55
+    },
+    {
+      "file": "physics-Ckpkdg8A.js",
+      "kb": 5,
+      "gzipKb": 3
+    },
+    {
+      "file": "preload-helper-DdBB-4Xk.js",
+      "kb": 2,
+      "gzipKb": 1
+    },
+    {
+      "file": "modulepreload-polyfill-P2Xu9kJm.js",
+      "kb": 1,
+      "gzipKb": 0
+    }
+  ],
+  "passed": 30,
+  "failed": 0
+}

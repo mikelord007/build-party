@@ -1,0 +1,377 @@
+{
+  "browser": "149.0.7827.55",
+  "launchArgs": [],
+  "engine": {
+    "version": "2.24.4",
+    "revision": "eac1b5d"
+  },
+  "glb": {
+    "path": "C:\\Users\\manuj\\code_barely_runs\\build_party\\probes\\engine-net\\web\\public\\generated\\props.glb",
+    "bytes": 7188,
+    "validator": {
+      "version": "2.0.0-dev.3.10",
+      "errors": 0,
+      "warnings": 0,
+      "infos": 0,
+      "messages": []
+    }
+  },
+  "checks": [
+    {
+      "name": "A2 generated GLB passes Khronos glTF-Validator",
+      "pass": true,
+      "detail": {
+        "version": "2.0.0-dev.3.10",
+        "errors": 0,
+        "warnings": 0,
+        "infos": 0,
+        "messages": []
+      }
+    },
+    {
+      "name": "A1 device created",
+      "pass": true,
+      "detail": {
+        "deviceType": "webgl2",
+        "isWebGL2": true,
+        "maxTextureSize": 8192
+      }
+    },
+    {
+      "name": "A1 canvas non-blank after first frames",
+      "pass": true,
+      "detail": {
+        "nonBlackFraction": 1,
+        "sampledUniqueColours": 316,
+        "fb": [
+          960,
+          600
+        ]
+      }
+    },
+    {
+      "name": "A2 GLB loadFromUrl -> instantiateRenderEntity",
+      "pass": true,
+      "detail": {
+        "ms": 39.7,
+        "hierarchy": [
+          "Tree[]",
+          "Rock[]"
+        ],
+        "rockLocalPos": "[1.5, 0, 0]",
+        "containerRenders": 2,
+        "vertexCount": 114
+      }
+    },
+    {
+      "name": "A2 GLB COLOR_0 auto-enables material vertex colours",
+      "pass": true,
+      "detail": {
+        "diffuseVertexColor": true,
+        "materialName": "VertexColor",
+        "vertexFormat": [
+          "POSITION:3x6",
+          "NORMAL:3x6",
+          "COLOR:4x1n"
+        ]
+      }
+    },
+    {
+      "name": "A2 scene graph contains GLB entity",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "name": "A2 GLB from ArrayBuffer (fetch with Authorization header + Asset{contents})",
+      "pass": true,
+      "detail": {
+        "gatedStatusWithoutAuth": 401,
+        "gatedStatusWithAuth": 200,
+        "bytes": 7188,
+        "ms": 31.7
+      }
+    },
+    {
+      "name": "A2 GLB from Blob URL via loadFromUrlAndFilename",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "name": "A2 engine URL fetch has no header hook -> gated URL fails (so fetch bytes yourself)",
+      "pass": true,
+      "detail": {
+        "error": "Error: 401"
+      }
+    },
+    {
+      "name": "A3 procedural mesh + vertex colours render (canopy pixel is green-dominant)",
+      "pass": true,
+      "detail": {
+        "proceduralCanopyRGB": [
+          14,
+          63,
+          41
+        ],
+        "glbCanopyRGB": [
+          14,
+          63,
+          41
+        ]
+      }
+    },
+    {
+      "name": "A3 GLB vertex colours render (canopy pixel green-dominant)",
+      "pass": true,
+      "detail": {
+        "glbCanopyRGB": [
+          14,
+          63,
+          41
+        ]
+      }
+    },
+    {
+      "name": "A3 StandardMaterial.flatShading exists and compiles",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "name": "A3 directional shadow map darkens ground behind box",
+      "pass": true,
+      "detail": {
+        "shadowPointWorld": "[-2.3, 0.001, 0.8]",
+        "lumWithShadow": 39.2,
+        "lumNoShadow": 179
+      }
+    },
+    {
+      "name": "A3 linear fog (scene.fog FogParams) pulls far ground toward fog colour",
+      "pass": true,
+      "detail": {
+        "nearRGB": [
+          159,
+          192,
+          110
+        ],
+        "farRGB": [
+          203,
+          216,
+          225
+        ],
+        "fogRGB": [
+          184,
+          209,
+          235
+        ],
+        "note": "fog colour is sRGB; output tonemapped so not exact"
+      }
+    },
+    {
+      "name": "A3 pc.Picker getSelectionAsync picks the box",
+      "pass": true,
+      "detail": {
+        "picked": "box",
+        "worldPoint": "[-2.8657648886899527, 0.7171268953403276, 0.5000226507022131]"
+      }
+    },
+    {
+      "name": "A3 manual ray (camera.screenToWorld) vs MeshInstance.aabb",
+      "pass": true,
+      "detail": {
+        "hit": "[-2.8750001457953807, 0.7291666627896669, 0.5]"
+      }
+    },
+    {
+      "name": "A3 hardware instancing: 500 trees via MeshInstance.setInstancing(VertexBuffer)",
+      "pass": true,
+      "detail": {
+        "instancingCount": 500,
+        "renderPlusSyncMs": {
+          "n": 35,
+          "median": 49.5,
+          "p95": 57.5,
+          "min": 47.1,
+          "max": 59.9
+        },
+        "frameIntervalMs": {
+          "n": 34,
+          "median": 51.6,
+          "p95": 59,
+          "min": 48.6,
+          "max": 61.4
+        },
+        "drawCalls": 22,
+        "devDrawCalls": 22
+      }
+    },
+    {
+      "name": "A3 per-instance pick for instanced mesh (CPU ray vs bounding spheres)",
+      "pass": true,
+      "detail": {
+        "targetIndex": 17,
+        "pickedIndex": 158,
+        "us": 300,
+        "note": "nearest hit may be a tree in front of #17"
+      }
+    },
+    {
+      "name": "A3 entity.destroy + mesh/material/texture.destroy return VRAM to baseline",
+      "pass": true,
+      "detail": {
+        "before": {
+          "vb": 66200,
+          "ib": 4728,
+          "tex": 16818224,
+          "buffers": 34,
+          "textures": 9
+        },
+        "during": {
+          "vb": 193880,
+          "ib": 13848,
+          "tex": 17473584,
+          "buffers": 154,
+          "textures": 49
+        },
+        "after": {
+          "vb": 66200,
+          "ib": 4728,
+          "tex": 16818224,
+          "buffers": 34,
+          "textures": 9
+        }
+      }
+    },
+    {
+      "name": "A3 container asset.unload() + assets.remove() frees GLB buffers",
+      "pass": true,
+      "detail": {
+        "after": {
+          "vb": 66200,
+          "ib": 4728,
+          "tex": 16818224,
+          "buffers": 34,
+          "textures": 9
+        },
+        "afterContainer": {
+          "vb": 61328,
+          "ib": 4380,
+          "tex": 16818224,
+          "buffers": 29,
+          "textures": 9
+        }
+      }
+    }
+  ],
+  "metrics": {
+    "frame_baseline": {
+      "renderPlusSyncMs": {
+        "n": 35,
+        "median": 26,
+        "p95": 31.3,
+        "min": 23,
+        "max": 32.5
+      },
+      "frameIntervalMs": {
+        "n": 34,
+        "median": 28.5,
+        "p95": 33.4,
+        "min": 24.3,
+        "max": 34.2
+      },
+      "drawCalls": 20,
+      "devDrawCalls": 20
+    },
+    "frame_500_instanced": {
+      "renderPlusSyncMs": {
+        "n": 35,
+        "median": 49.5,
+        "p95": 57.5,
+        "min": 47.1,
+        "max": 59.9
+      },
+      "frameIntervalMs": {
+        "n": 34,
+        "median": 51.6,
+        "p95": 59,
+        "min": 48.6,
+        "max": 61.4
+      },
+      "drawCalls": 22,
+      "devDrawCalls": 22
+    },
+    "frame_500_separate_entities": {
+      "renderPlusSyncMs": {
+        "n": 35,
+        "median": 49.4,
+        "p95": 55.9,
+        "min": 47.3,
+        "max": 56.3
+      },
+      "frameIntervalMs": {
+        "n": 34,
+        "median": 51.3,
+        "p95": 57.5,
+        "min": 48.6,
+        "max": 58.2
+      },
+      "drawCalls": 810,
+      "devDrawCalls": 810
+    },
+    "stats": {
+      "drawCalls": {
+        "forward": 10,
+        "depth": 0,
+        "shadow": 8,
+        "immediate": 0,
+        "misc": 0,
+        "total": 18,
+        "skinned": 0,
+        "instanced": 0,
+        "removedByInstancing": 0,
+        "culled": 10
+      },
+      "vram": {
+        "vb": 61328,
+        "ib": 4380,
+        "tex": 16818224,
+        "buffers": 29,
+        "textures": 9
+      }
+    }
+  },
+  "screenshot": "out/pc.png",
+  "consoleTail": [
+    "[log] PASS A2 GLB loadFromUrl -> instantiateRenderEntity {\"ms\":39.7,\"hierarchy\":[\"Tree[]\",\"Rock[]\"],\"rockLocalPos\":\"[1.5, 0, 0]\",\"containerRenders\":2,\"vertexCount\":114}",
+    "[log] PASS A2 GLB COLOR_0 auto-enables material vertex colours {\"diffuseVertexColor\":true,\"materialName\":\"VertexColor\",\"vertexFormat\":[\"POSITION:3x6\",\"NORMAL:3x6\",\"COLOR:4x1n\"]}",
+    "[log] PASS A2 scene graph contains GLB entity ",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[log] PASS A2 GLB from ArrayBuffer (fetch with Authorization header + Asset{contents}) {\"gatedStatusWithoutAuth\":401,\"gatedStatusWithAuth\":200,\"bytes\":7188,\"ms\":31.7}",
+    "[log] PASS A2 GLB from Blob URL via loadFromUrlAndFilename ",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[log] GET: /gated/props.glb?nocache=1 - Error 401. Retrying in 200 ms",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[log] GET: /gated/props.glb?nocache=1 - Error 401. Retrying in 400 ms",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[log] GET: /gated/props.glb?nocache=1 - Error 401. Retrying in 800 ms",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[log] GET: /gated/props.glb?nocache=1 - Error 401. Retrying in 1600 ms",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[log] GET: /gated/props.glb?nocache=1 - Error 401. Retrying in 3200 ms",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[error] Failed to load resource [/gated/props.glb?nocache=1-container]: 401 401",
+    "[log] PASS A2 engine URL fetch has no header hook -> gated URL fails (so fetch bytes yourself) {\"error\":\"Error: 401\"}",
+    "[log] PASS A3 procedural mesh + vertex colours render (canopy pixel is green-dominant) {\"proceduralCanopyRGB\":[14,63,41],\"glbCanopyRGB\":[14,63,41]}",
+    "[log] PASS A3 GLB vertex colours render (canopy pixel green-dominant) {\"glbCanopyRGB\":[14,63,41]}",
+    "[log] PASS A3 StandardMaterial.flatShading exists and compiles ",
+    "[log] PASS A3 directional shadow map darkens ground behind box {\"shadowPointWorld\":\"[-2.3, 0.001, 0.8]\",\"lumWithShadow\":39.2,\"lumNoShadow\":179}",
+    "[log] PASS A3 linear fog (scene.fog FogParams) pulls far ground toward fog colour {\"nearRGB\":[159,192,110],\"farRGB\":[203,216,225],\"fogRGB\":[184,209,235],\"note\":\"fog colour is sRGB; output tonemapped so not exact\"}",
+    "[log] PASS A3 pc.Picker getSelectionAsync picks the box {\"picked\":\"box\",\"worldPoint\":\"[-2.8657648886899527, 0.7171268953403276, 0.5000226507022131]\"}",
+    "[log] PASS A3 manual ray (camera.screenToWorld) vs MeshInstance.aabb {\"hit\":\"[-2.8750001457953807, 0.7291666627896669, 0.5]\"}",
+    "[log] PASS A3 hardware instancing: 500 trees via MeshInstance.setInstancing(VertexBuffer) {\"instancingCount\":500,\"renderPlusSyncMs\":{\"n\":35,\"median\":49.5,\"p95\":57.5,\"min\":47.1,\"max\":59.9},\"frameIntervalMs\":{\"n\":34,\"median\":51.6,\"p95\":59,\"min\":48.6,\"max\":61.4},\"drawCalls\":22,\"devDrawCalls\":22}",
+    "[log] PASS A3 per-instance pick for instanced mesh (CPU ray vs bounding spheres) {\"targetIndex\":17,\"pickedIndex\":158,\"us\":300,\"note\":\"nearest hit may be a tree in front of #17\"}",
+    "[log] PASS A3 entity.destroy + mesh/material/texture.destroy return VRAM to baseline {\"before\":{\"vb\":66200,\"ib\":4728,\"tex\":16818224,\"buffers\":34,\"textures\":9},\"during\":{\"vb\":193880,\"ib\":13848,\"tex\":17473584,\"buffers\":154,\"textures\":49},\"after\":{\"vb\":66200,\"ib\":4728,\"tex\":16818224,\"buffers\":34,\"textures\":9}}",
+    "[log] PASS A3 container asset.unload() + assets.remove() frees GLB buffers {\"after\":{\"vb\":66200,\"ib\":4728,\"tex\":16818224,\"buffers\":34,\"textures\":9},\"afterContainer\":{\"vb\":61328,\"ib\":4380,\"tex\":16818224,\"buffers\":29,\"textures\":9}}"
+  ],
+  "passed": 20,
+  "failed": 0
+}

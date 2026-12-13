@@ -1,0 +1,870 @@
+{
+  "checks": [
+    {
+      "name": "B5 Express API and Colyseus share one http server/port",
+      "pass": true,
+      "detail": {
+        "port": 2567
+      }
+    },
+    {
+      "name": "B2 two clients for same world+branch share one room (filterBy worldId,branch)",
+      "pass": true,
+      "detail": {
+        "alice": "sfXnP2HEV",
+        "bob": "sfXnP2HEV"
+      }
+    },
+    {
+      "name": "B2 different world => different room",
+      "pass": true,
+      "detail": {
+        "carol": "6rWB_LHgj"
+      }
+    },
+    {
+      "name": "B2 same world, different branch => different room",
+      "pass": true,
+      "detail": {
+        "dave": "m2w61gMIL"
+      }
+    },
+    {
+      "name": "B3 each client sees the other in state (MapSchema players)",
+      "pass": true,
+      "detail": {
+        "alicePlayers": [
+          "_YSMsDgJQ",
+          "M0k9YOcxw"
+        ],
+        "bobPlayers": [
+          "_YSMsDgJQ",
+          "M0k9YOcxw"
+        ],
+        "bobStateIsSharedClass": false,
+        "aliceStateIsSharedClass": true
+      }
+    },
+    {
+      "name": "B1 static onAuth result is client.auth in onJoin",
+      "pass": true,
+      "detail": {
+        "type": "join",
+        "roomId": "sfXnP2HEV",
+        "sessionId": "_YSMsDgJQ",
+        "detail": {
+          "auth": "alice"
+        }
+      }
+    },
+    {
+      "name": "B1 bad/tampered/expired/cross-world tickets rejected with custom codes",
+      "pass": true,
+      "detail": {
+        "noTicket": {
+          "code": 4401,
+          "message": "unauthorized: ticket missing"
+        },
+        "tampered": {
+          "code": 4401,
+          "message": "unauthorized: ticket signature"
+        },
+        "wrongWorld": {
+          "code": 4403,
+          "message": "ticket not valid for this world/branch"
+        },
+        "expired": {
+          "code": 4401,
+          "message": "unauthorized: ticket expired"
+        }
+      }
+    },
+    {
+      "name": "B1 instance onAuth(client, options, context) also works; client.auth set before onJoin",
+      "pass": true,
+      "detail": {
+        "events": [
+          "instance-onAuth",
+          "join-instance-auth"
+        ],
+        "ctx": {
+          "ip": "::ffff:127.0.0.1",
+          "hasHeaders": true
+        }
+      }
+    },
+    {
+      "name": "B2 API-issued reservation (matchMaker.joinOrCreate server-side) + client.consumeSeatReservation lands in same room",
+      "pass": true,
+      "detail": {
+        "reservationKeys": [
+          "name",
+          "sessionId",
+          "roomId",
+          "processId"
+        ],
+        "roomId": "sfXnP2HEV"
+      }
+    },
+    {
+      "name": "B2 3 concurrent API reservations for a NEW world converge on one room (creation lock)",
+      "pass": true,
+      "detail": {
+        "rooms": [
+          "KfGIbhPyM",
+          "KfGIbhPyM",
+          "KfGIbhPyM"
+        ]
+      }
+    },
+    {
+      "name": "B2 matchMaker.findOneRoomAvailable + reserveSeatFor(room, options, authData) => client.auth = authData",
+      "pass": true
+    },
+    {
+      "name": "B3 chat broadcast round-trips (except sender) exactly once",
+      "pass": true,
+      "detail": {
+        "bobGot": [
+          {
+            "from": "_YSMsDgJQ",
+            "text": "hi bob"
+          }
+        ]
+      }
+    },
+    {
+      "name": "B3 room.request()/handler return value round-trip",
+      "pass": true,
+      "detail": {
+        "pong": {
+          "n": 7
+        },
+        "tick": 5
+      }
+    },
+    {
+      "name": "B3 listen(\"revision\"): one immediate call on register, then one per patch that changed it",
+      "pass": true,
+      "detail": {
+        "initial": [
+          1
+        ],
+        "afterTwoEdits": [
+          4
+        ],
+        "note": "two edits inside one patch window coalesce into one change (1 -> 4)"
+      }
+    },
+    {
+      "name": "B1 fixed 30 Hz step integrates validated input; patches arrive at ~patchRate",
+      "pass": true,
+      "detail": {
+        "aliceXSeenByBob": 4,
+        "expected": "≈4 m after 1 s at 4 m/s",
+        "patchesIn1s": 17,
+        "medianPatchIntervalMs": 62.2,
+        "configuredPatchRateMs": 50,
+        "serverTick": 42,
+        "elapsedMs": 1006
+      }
+    },
+    {
+      "name": "B3 onAdd fired exactly once per player per client",
+      "pass": true,
+      "detail": {
+        "alice": {
+          "_YSMsDgJQ": 1,
+          "M0k9YOcxw": 1,
+          "uPYvtW3F1": 1,
+          "ApQzDRDZo": 1,
+          "KX7zTJIF_": 1,
+          "9WW2-hqpb": 1,
+          "Y6SS9MPFq": 1
+        },
+        "bob": {
+          "_YSMsDgJQ": 1,
+          "M0k9YOcxw": 1,
+          "uPYvtW3F1": 1,
+          "ApQzDRDZo": 1
+        }
+      }
+    },
+    {
+      "name": "B3 PITFALL reproduced: registering callbacks inside onStateChange multiplies them",
+      "pass": true,
+      "detail": {
+        "registrations": 5,
+        "callbacksForOneChange": 5
+      }
+    },
+    {
+      "name": "B1 zod validate() rejects bad payload => client disconnected (4002), no reconnection window",
+      "pass": true,
+      "detail": {
+        "closeCode": 4002,
+        "serverEvents": [
+          "join:",
+          "drop:4002",
+          "leave:4002"
+        ]
+      }
+    },
+    {
+      "name": "B5 maxMessagesPerSecond=40 disconnects a flooding client",
+      "pass": true,
+      "detail": {
+        "closeCode": 4002
+      }
+    },
+    {
+      "name": "B5 ws maxPayload=16KiB: 8 KiB message accepted, 40 KiB frame closes socket (1009)",
+      "pass": true,
+      "detail": {
+        "smallReply": {
+          "bytes": 8200
+        },
+        "bigCloseCode": 1009
+      }
+    },
+    {
+      "name": "B3 manual reconnect: client.reconnect(reconnectionToken) within grace keeps sessionId + seat",
+      "pass": true,
+      "detail": {
+        "clientCloseCodeSeen": 1006,
+        "serverEvents": [
+          "join",
+          "drop",
+          "reconnect"
+        ],
+        "aliceConnectedFlips": [
+          "M0k9YOcxw:true->false",
+          "M0k9YOcxw:false->true",
+          "9WW2-hqpb:true->false"
+        ],
+        "bob2AddCounts": {
+          "_YSMsDgJQ": 1,
+          "M0k9YOcxw": 1,
+          "KX7zTJIF_": 1,
+          "9WW2-hqpb": 1,
+          "Y6SS9MPFq": 1
+        }
+      }
+    },
+    {
+      "name": "B3 automatic reconnect: onDrop -> onReconnect on SAME Room object, callbacks keep working",
+      "pass": true,
+      "detail": {
+        "dropped": 1,
+        "reconnected": 1,
+        "aliceAddCounts": {
+          "_YSMsDgJQ": 1,
+          "M0k9YOcxw": 1,
+          "uPYvtW3F1": 1,
+          "ApQzDRDZo": 1,
+          "KX7zTJIF_": 1,
+          "9WW2-hqpb": 1,
+          "Y6SS9MPFq": 1
+        },
+        "bob2Chat": [
+          {
+            "from": "_YSMsDgJQ",
+            "text": "back"
+          },
+          {
+            "from": "Y6SS9MPFq",
+            "text": "hello from browser"
+          },
+          {
+            "from": "_YSMsDgJQ",
+            "text": "hello browser"
+          }
+        ]
+      }
+    },
+    {
+      "name": "B3 grace (4s) expiry => server onLeave, onRemove once, late reconnect rejected",
+      "pass": true,
+      "detail": {
+        "removedAfterMs": 4095,
+        "lateReconnect": {
+          "code": 524,
+          "message": "reconnection token invalid or expired."
+        }
+      }
+    },
+    {
+      "name": "B4 browser joinOrCreate (Vite bundle) sees Node client in state",
+      "pass": true,
+      "detail": {
+        "roomId": "sfXnP2HEV",
+        "players": 3,
+        "isSharedClass": true
+      }
+    },
+    {
+      "name": "B4 browser <-> node message round trip",
+      "pass": true,
+      "detail": [
+        {
+          "from": "_YSMsDgJQ",
+          "text": "hello browser"
+        }
+      ]
+    },
+    {
+      "name": "B4 browser onAdd exactly once per player",
+      "pass": true,
+      "detail": {
+        "_YSMsDgJQ": 1,
+        "M0k9YOcxw": 1,
+        "Y6SS9MPFq": 1
+      }
+    },
+    {
+      "name": "B4 browser consumeSeatReservation(API reservation) joins same room",
+      "pass": true,
+      "detail": {
+        "roomId": "sfXnP2HEV"
+      }
+    },
+    {
+      "name": "B1 gracefullyShutdown(false): onBeforeShutdown -> disconnect(4001) -> onDispose for every room",
+      "pass": true,
+      "detail": {
+        "aliceCloseCode": 4001,
+        "sawBroadcastBeforeClose": true,
+        "events": [
+          "before-shutdown:sfXnP2HEV",
+          "drop:sfXnP2HEV",
+          "drop:sfXnP2HEV",
+          "leave:sfXnP2HEV",
+          "leave:sfXnP2HEV",
+          "dispose:sfXnP2HEV"
+        ]
+      }
+    }
+  ],
+  "roomEvents": [
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "alice",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "create",
+      "roomId": "sfXnP2HEV",
+      "detail": {
+        "worldId": "worldA",
+        "branch": "main",
+        "patchRate": 50,
+        "tickHz": 30
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "_YSMsDgJQ",
+      "detail": {
+        "auth": "alice"
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "bob",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "M0k9YOcxw",
+      "detail": {
+        "auth": "bob"
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "carol",
+        "world": "worldB"
+      }
+    },
+    {
+      "type": "create",
+      "roomId": "6rWB_LHgj",
+      "detail": {
+        "worldId": "worldB",
+        "branch": "main",
+        "patchRate": 50,
+        "tickHz": 30
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "6rWB_LHgj",
+      "sessionId": "EEkk1aiA3",
+      "detail": {
+        "auth": "carol"
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "dave",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "create",
+      "roomId": "m2w61gMIL",
+      "detail": {
+        "worldId": "worldA",
+        "branch": "experiment",
+        "patchRate": 50,
+        "tickHz": 30
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "m2w61gMIL",
+      "sessionId": "yiIM19xUR",
+      "detail": {
+        "auth": "dave"
+      }
+    },
+    {
+      "type": "instance-onAuth",
+      "roomId": "H1Iqaxmco",
+      "sessionId": "Kj2As3Lc_",
+      "detail": {
+        "ip": "::ffff:127.0.0.1",
+        "hasHeaders": true
+      }
+    },
+    {
+      "type": "join-instance-auth",
+      "roomId": "H1Iqaxmco",
+      "sessionId": "Kj2As3Lc_",
+      "detail": {
+        "auth": "ivy"
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "erin",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "uPYvtW3F1",
+      "detail": {
+        "auth": "erin"
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "u1",
+        "world": "worldC"
+      }
+    },
+    {
+      "type": "create",
+      "roomId": "KfGIbhPyM",
+      "detail": {
+        "worldId": "worldC",
+        "branch": "main",
+        "patchRate": 50,
+        "tickHz": 30
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "u2",
+        "world": "worldC"
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "u3",
+        "world": "worldC"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "KfGIbhPyM",
+      "sessionId": "e0E3f0tAA",
+      "detail": {
+        "auth": "u1"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "KfGIbhPyM",
+      "sessionId": "hE8Ddoqez",
+      "detail": {
+        "auth": "u2"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "KfGIbhPyM",
+      "sessionId": "m8rzpUB__",
+      "detail": {
+        "auth": "u3"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "ApQzDRDZo",
+      "detail": {
+        "auth": "frank"
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "KfGIbhPyM",
+      "sessionId": "e0E3f0tAA",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "KfGIbhPyM",
+      "sessionId": "hE8Ddoqez",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "KfGIbhPyM",
+      "sessionId": "m8rzpUB__",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "dispose",
+      "roomId": "KfGIbhPyM"
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "ApQzDRDZo",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "uPYvtW3F1",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "m2w61gMIL",
+      "sessionId": "yiIM19xUR",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "dispose",
+      "roomId": "m2w61gMIL"
+    },
+    {
+      "type": "leave",
+      "roomId": "6rWB_LHgj",
+      "sessionId": "EEkk1aiA3",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "dispose",
+      "roomId": "6rWB_LHgj"
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "mallory",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "r2jKAfq_p",
+      "detail": {
+        "auth": "mallory"
+      }
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "r2jKAfq_p",
+      "detail": {
+        "code": 4002
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "r2jKAfq_p",
+      "detail": {
+        "code": 4002,
+        "consented": false
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "flood",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "6_CKLc8g6",
+      "detail": {
+        "auth": "flood"
+      }
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "6_CKLc8g6",
+      "detail": {
+        "code": 4002
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "6_CKLc8g6",
+      "detail": {
+        "code": 4002,
+        "consented": false
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "big",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "KX7zTJIF_",
+      "detail": {
+        "auth": "big"
+      }
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "KX7zTJIF_",
+      "detail": {
+        "code": 1006
+      }
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "M0k9YOcxw",
+      "detail": {
+        "code": 1006
+      }
+    },
+    {
+      "type": "reconnect",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "M0k9YOcxw"
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "_YSMsDgJQ",
+      "detail": {
+        "code": 1006
+      }
+    },
+    {
+      "type": "reconnect",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "_YSMsDgJQ"
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "gina",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "9WW2-hqpb",
+      "detail": {
+        "auth": "gina"
+      }
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "9WW2-hqpb",
+      "detail": {
+        "code": 1006
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "KX7zTJIF_",
+      "detail": {
+        "code": 1006,
+        "consented": false
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "9WW2-hqpb",
+      "detail": {
+        "code": 1006,
+        "consented": false
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "browser-seat",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "static-onAuth",
+      "roomId": "-",
+      "detail": {
+        "sub": "browser",
+        "world": "worldA"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "Y6SS9MPFq",
+      "detail": {
+        "auth": "browser"
+      }
+    },
+    {
+      "type": "join",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "YKkpYDLfn",
+      "detail": {
+        "auth": "browser-seat"
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "YKkpYDLfn",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "Y6SS9MPFq",
+      "detail": {
+        "code": 4000,
+        "consented": true
+      }
+    },
+    {
+      "type": "before-shutdown",
+      "roomId": "sfXnP2HEV"
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "_YSMsDgJQ",
+      "detail": {
+        "code": 4001
+      }
+    },
+    {
+      "type": "drop",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "M0k9YOcxw",
+      "detail": {
+        "code": 4001
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "_YSMsDgJQ",
+      "detail": {
+        "code": 4001,
+        "consented": false
+      }
+    },
+    {
+      "type": "leave",
+      "roomId": "sfXnP2HEV",
+      "sessionId": "M0k9YOcxw",
+      "detail": {
+        "code": 4001,
+        "consented": false
+      }
+    },
+    {
+      "type": "dispose",
+      "roomId": "sfXnP2HEV"
+    }
+  ],
+  "passed": 28,
+  "failed": 0
+}

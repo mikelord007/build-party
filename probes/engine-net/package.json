@@ -1,0 +1,38 @@
+{
+  "name": "probe-engine-net",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Standalone probes: PlayCanvas runtime GLB, Colyseus typed rooms, Rapier physics. Not part of the pnpm workspace.",
+  "scripts": {
+    "probe:pc": "tsx scripts/probe-pc.ts",
+    "probe:colyseus": "tsx scripts/probe-colyseus.ts",
+    "probe:physics": "tsx scripts/probe-physics.ts",
+    "probe:schema-decorators": "tsx scripts/probe-schema-decorators.ts",
+    "probe:all": "npm run probe:pc && npm run probe:colyseus && npm run probe:physics",
+    "make:glb": "tsx scripts/make-glb.ts",
+    "server": "tsx server/server.ts",
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@colyseus/core": "0.18.30",
+    "@colyseus/schema": "5.0.53",
+    "@colyseus/sdk": "0.18.10",
+    "@colyseus/ws-transport": "0.18.5",
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "@dimforge/rapier3d-deterministic-compat": "0.21.0",
+    "express": "5.3.0",
+    "playcanvas": "2.24.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "22.20.8",
+    "gltf-validator": "2.0.0-dev.3.10",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "8.4.2"
+  }
+}
