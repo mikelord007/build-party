@@ -3090,3 +3090,18 @@ hr {
   font-size: var(--text-sm);
   color: var(--text-secondary);
 }
+
+/* Design review (docs/design/review/REVIEW.md, P1-01 and P1-02): keep the focus ring on controls
+   that set their own box-shadow, and drop the second, square ring inside the prompt cards. */
+.btn:focus-visible,
+.conv-tab:focus-visible,
+.glass-btn:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.btn--primary:focus-visible {
+  box-shadow: var(--shadow-button-ledge), var(--focus-ring);
+}
+.prompt__field:focus-visible,
+.prompt-card__field:focus-visible {
+  box-shadow: none;
+}
