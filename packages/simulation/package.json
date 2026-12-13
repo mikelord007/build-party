@@ -2,7 +2,7 @@
   "name": "@buildparty/simulation",
   "version": "0.1.0",
   "private": true,
-  "description": "Build Party deterministic shared simulation core: seeded RNG, noise, terrain, geometry and placement.",
+  "description": "Build Party deterministic shared simulation core: seeded RNG, noise, terrain, geometry, placement and Rapier-based physics/movement.",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -26,7 +26,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@buildparty/protocol": "workspace:*"
+    "@buildparty/protocol": "workspace:*",
+    "@dimforge/rapier3d-compat": "0.21.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
