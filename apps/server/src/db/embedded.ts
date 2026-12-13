@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -21,6 +21,13 @@ import type { Logger } from "../log/logger.js";
  *   crash recovery for the next start), whereas `pg_ctl stop -m fast` shuts down cleanly.
  * - A cluster that is already running on the same data dir (another dev process, `db:migrate` while
  *   `dev` runs) is reused, never started twice; only the process that started it stops it.
+ * - `pg_ctl` exits after starting the postmaster, so the postmaster is NOT in the owner's process
+ *   tree: a hard kill of the owner (task-manager / tool timeout / `taskkill /T`) never reaches it.
+ *   Three layers stop leaks: (1) `stop()` is awaited by every owner; (2) an owned cluster registers a
+ *   synchronous `process.on("exit")` fallback (and SIGINT/SIGTERM/SIGHUP/SIGBREAK when nothing else
+ *   handles them) that stops the postmaster named in `postmaster.pid` (`pg_ctl stop -m immediate`,
+ *   then `taskkill /F /T` on Windows); (3) starting a cluster in the temp dir first sweeps stale
+ *   `bp-*` temp clusters (see {@link sweepStaleTempClusters}).
  */
 
 export interface EmbeddedPostgresOptions {
@@ -47,7 +54,7 @@ export interface EmbeddedPostgresHandle {
   stop(): Promise<void>;
 }
 
-interface PgBinaries {
+export interface PgBinaries {
   pg_ctl: string;
   initdb: string;
   postgres: string;
@@ -140,6 +147,14 @@ export async function startEmbeddedPostgres(options: EmbeddedPostgresOptions): P
   const timeoutSec = options.startTimeoutSec ?? 60;
   mkdirSync(baseDir, { recursive: true });
   const bins = await loadBinaries();
+  if (isInside(os.tmpdir(), baseDir)) {
+    try {
+      const swept = sweepStaleTempClusters({ bins, keep: baseDir, logger: log });
+      if (swept.removed.length || swept.stopped.length) log?.info("swept stale temp PostgreSQL clusters", { removed: swept.removed.length, stopped: swept.stopped.length });
+    } catch (err) {
+      log?.warn("temp cluster sweep failed", { err: String(err) });
+    }
+  }
   const creds = readCredentials(baseDir);
 
   // 1. initialise once ("already initialised" = PG_VERSION exists).
@@ -228,6 +243,7 @@ function makeHandle(a: {
   bins: PgBinaries;
 }): EmbeddedPostgresHandle {
   let stopped = false;
+  const fallback = a.owned ? installExitFallback(a.bins, a.dataDir) : null;
   return {
     url: `postgres://${encodeURIComponent(a.creds.user)}:${encodeURIComponent(a.creds.password)}@127.0.0.1:${a.port}/${a.database}`,
     port: a.port,
@@ -239,11 +255,219 @@ function makeHandle(a: {
     async stop() {
       if (!a.owned || stopped) return;
       stopped = true;
-      const code = await run(a.bins.pg_ctl, ["stop", "-D", a.dataDir, "-m", "fast", "-w", "-t", "30"], 40_000);
-      if (code !== 0) await run(a.bins.pg_ctl, ["stop", "-D", a.dataDir, "-m", "immediate", "-w", "-t", "15"], 20_000);
-      rmSync(path.join(path.dirname(a.dataDir), "owner.pid"), { force: true });
+      try {
+        const code = await run(a.bins.pg_ctl, ["stop", "-D", a.dataDir, "-m", "fast", "-w", "-t", "30"], 40_000).catch(() => -1);
+        if (code !== 0) await run(a.bins.pg_ctl, ["stop", "-D", a.dataDir, "-m", "immediate", "-w", "-t", "15"], 20_000).catch(() => -1);
+        // Still there (pg_ctl could not signal it): kill the postmaster and its children by pid.
+        if (postmasterAlive(a.dataDir)) killPostmasterSync(a.bins, a.dataDir);
+      } finally {
+        fallback?.dispose();
+        rmSync(path.join(path.dirname(a.dataDir), "owner.pid"), { force: true });
+      }
     },
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Leak protection: exit fallback, pid helpers, stale temp cluster sweep
+// ---------------------------------------------------------------------------------------------
+
+const EXIT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const;
+const SIGNAL_EXIT_CODE: Record<(typeof EXIT_SIGNALS)[number], number> = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129, SIGBREAK: 149 };
+
+/**
+ * Synchronous last-resort stop for an owned cluster: on process exit (any `process.exit`, normal end)
+ * and on termination signals that nobody else handles. Signals that another listener handles (e.g.
+ * `scripts/serve.ts` runs its graceful close) are left to it; the exit hook still covers the end.
+ * Cannot help against a hard kill (TerminateProcess / SIGKILL); the temp sweep covers that.
+ */
+function installExitFallback(bins: PgBinaries, dataDir: string): { dispose(): void } {
+  let done = false;
+  const onExit = () => {
+    if (done) return;
+    done = true;
+    try {
+      if (postmasterAlive(dataDir)) killPostmasterSync(bins, dataDir);
+    } catch {
+      /* exiting anyway */
+    }
+  };
+  const onSignal = (sig: (typeof EXIT_SIGNALS)[number]) => {
+    if (process.listenerCount(sig) > 1) return; // someone else owns shutdown; the exit hook remains
+    onExit();
+    process.exit(SIGNAL_EXIT_CODE[sig]);
+  };
+  const handlers = EXIT_SIGNALS.map((sig) => [sig, () => onSignal(sig)] as const);
+  process.on("exit", onExit);
+  for (const [sig, h] of handlers) {
+    try {
+      process.on(sig, h);
+    } catch {
+      /* signal not supported on this platform */
+    }
+  }
+  return {
+    dispose() {
+      done = true;
+      process.off("exit", onExit);
+      for (const [sig, h] of handlers) process.off(sig, h);
+    },
+  };
+}
+
+/** PID of the postmaster from `<dataDir>/postmaster.pid` (line 1), or null. */
+export function postmasterPid(dataDir: string): number | null {
+  try {
+    const pid = Number(readFileSync(path.join(dataDir, "postmaster.pid"), "utf8").split(/\r?\n/)[0]);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Running postgres PIDs (Windows: one `tasklist` call; elsewhere null = use kill(pid, 0)). */
+function postgresPids(): Set<number> | null {
+  if (os.platform() !== "win32") return null;
+  const r = spawnSync("tasklist", ["/FI", "IMAGENAME eq postgres.exe", "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
+  if (r.status !== 0 || typeof r.stdout !== "string") return null;
+  const pids = new Set<number>();
+  for (const line of r.stdout.split(/\r?\n/)) {
+    const m = /^"postgres\.exe","(\d+)"/i.exec(line.trim());
+    if (m) pids.add(Number(m[1]));
+  }
+  return pids;
+}
+
+/** True when the pid in postmaster.pid is a live (postgres) process. PID reuse by a non-postgres process reads as dead on Windows. */
+function postmasterAlive(dataDir: string, pg: Set<number> | null = postgresPids()): boolean {
+  const pid = postmasterPid(dataDir);
+  if (pid === null) return false;
+  return pg ? pg.has(pid) : pidAlive(pid);
+}
+
+/** Stop the postmaster of `dataDir` synchronously: pg_ctl immediate, then kill the pid (tree on Windows). */
+function killPostmasterSync(bins: PgBinaries | null, dataDir: string): void {
+  if (bins) spawnSync(bins.pg_ctl, ["stop", "-D", dataDir, "-m", "immediate", "-w", "-t", "10"], { stdio: "ignore", windowsHide: true, timeout: 15_000 });
+  const pid = postmasterPid(dataDir);
+  if (pid === null || !postmasterAlive(dataDir)) return;
+  if (os.platform() === "win32") spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 15_000 });
+  else {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* gone */
+    }
+  }
+}
+
+function isInside(parent: string, child: string): boolean {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function readPid(file: string): number | null {
+  try {
+    const pid = Number(readFileSync(file, "utf8").trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SweepResult {
+  /** Temp dirs removed (their postmaster was dead or was an orphan we stopped). */
+  removed: string[];
+  /** Orphaned postmasters stopped (alive, but the owner process recorded in owner.pid is gone). */
+  stopped: string[];
+  /** Dirs left alone because a live owner / live postmaster uses them (or they are too new to judge). */
+  kept: string[];
+}
+
+/**
+ * Remove stale `bp-*` temp dirs that hold an embedded PostgreSQL cluster (test runs: `bp-server-test-pg-*`;
+ * e2e: `bp-e2e-*` with the cluster under `postgres/`). A dir is only touched when nothing uses it:
+ * - postmaster dead (no postmaster.pid, or its pid is not a running postgres) AND the owner process in
+ *   `owner.pid` is dead (or, with no owner.pid, the dir is older than `minAgeMs`, so an initdb in
+ *   progress is never touched) -> the dir is deleted;
+ * - postmaster alive but its recorded owner is dead (the owner was hard-killed: nothing can ever stop
+ *   it any more) -> the postmaster is stopped, then the dir is deleted;
+ * - a live owner, or a live postmaster without an owner record -> left alone.
+ */
+export function sweepStaleTempClusters(o: { tmpDir?: string; keep?: string; logger?: Logger; minAgeMs?: number; bins?: PgBinaries | null } = {}): SweepResult {
+  const tmp = o.tmpDir ?? os.tmpdir();
+  const minAge = o.minAgeMs ?? 10 * 60_000;
+  const out: SweepResult = { removed: [], stopped: [], kept: [] };
+  let names: string[];
+  try {
+    names = readdirSync(tmp).filter((n) => n.startsWith("bp-"));
+  } catch {
+    return out;
+  }
+  const keep = o.keep ? path.resolve(o.keep) : null;
+  let pg: Set<number> | null | undefined;
+  for (const name of names.slice(0, 2000)) {
+    const dir = path.join(tmp, name);
+    if (keep && (keep === dir || isInside(dir, keep))) continue;
+    const base = [dir, path.join(dir, "postgres")].find((b) => existsSync(path.join(b, "data", "PG_VERSION")));
+    if (!base) continue; // not a cluster dir: not ours to judge
+    const dataDir = path.join(base, "data");
+    pg ??= postgresPids();
+    const owner = readPid(path.join(base, "owner.pid"));
+    const ownerAlive = owner !== null && (owner === process.pid || pidAlive(owner));
+    const pmAlive = postmasterAlive(dataDir, pg);
+    // Age = time since the last sign of life (dir entries, server log, pg_control at shutdown).
+    let newest = 0;
+    for (const f of [dir, base, dataDir, path.join(base, "postgres.log"), path.join(dataDir, "global", "pg_control"), path.join(dataDir, "postmaster.pid")]) {
+      try {
+        newest = Math.max(newest, statSync(f).mtimeMs);
+      } catch {
+        /* missing */
+      }
+    }
+    if (newest === 0) continue;
+    const ageMs = Date.now() - newest;
+    if (ownerAlive || (owner === null && (pmAlive || ageMs < minAge))) {
+      out.kept.push(dir);
+      continue;
+    }
+    if (pmAlive) {
+      killPostmasterSync(o.bins ?? null, dataDir);
+      if (postmasterAlive(dataDir)) {
+        out.kept.push(dir);
+        o.logger?.warn("could not stop orphaned temp postgres", { dir });
+        continue;
+      }
+      out.stopped.push(dir);
+    }
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      out.removed.push(dir);
+    } catch (err) {
+      o.logger?.warn("could not remove stale temp cluster", { dir, err: String(err) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Stop whatever postmaster runs on `<baseDir>/data`, whoever started it (harness fallback after a
+ * hard kill of the owning server process). Returns true when nothing is left running.
+ */
+export async function stopEmbeddedPostgresAt(baseDir: string): Promise<boolean> {
+  const dataDir = path.join(path.resolve(baseDir), "data");
+  if (!postmasterAlive(dataDir)) return true;
+  const bins = await loadBinaries().catch(() => null);
+  killPostmasterSync(bins, dataDir);
+  return !postmasterAlive(dataDir);
 }
 
 async function ensureDatabase(adminUrl: string, database: string): Promise<void> {

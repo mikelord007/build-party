@@ -18,6 +18,7 @@ import {
   events,
   gameWorld,
   hold,
+  holdTicks,
   interact,
   lateJoiner,
   me,
@@ -401,11 +402,13 @@ describe("gameplay scenarios (real room + SDK clients)", { timeout: 90_000 }, ()
     await waitFor(() => B.room.state.environment.lakeFrozen === true && B.room.state.environment.weather === "snow", 5_000, "snow + ice replicated");
     expect(state(s, w.worldId).environment.weather.kind).toBe("clear"); // authored world unchanged
 
+    // Measured in server ticks (inputs the room simulated), not wall-clock windows: 75 ticks (2.5 s
+    // of simulated time) pushing forward, then the slide over the next 45 ticks (1.5 s) after release.
     const slide = async (at: V3, yaw: number): Promise<number> => {
       await place(A, at, 400);
-      await hold(A, { move: [0, 1], yawDeg: yaw }, 2_500);
+      await holdTicks(A, { move: [0, 1], yawDeg: yaw }, 75);
       const p0 = [...charOf(A).position];
-      await hold(A, { yawDeg: yaw }, 1_500);
+      await holdTicks(A, { yawDeg: yaw }, 45);
       const p1 = charOf(A).position;
       return Math.hypot(p1[0] - p0[0]!, p1[2] - p0[2]!);
     };

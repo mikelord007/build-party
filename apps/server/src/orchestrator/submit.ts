@@ -153,15 +153,20 @@ const QUOTA_LOCK_KEY = 0x6270_7175; // "bpqu"
 
 export async function checkQuotas(q: Queryable, config: ServerConfig, a: { userId: string; worldId: string }): Promise<void> {
   const Q = config.quotas;
+  // World-creation pieces are server-run template jobs (no model call, not requested as prompts):
+  // they never count against the user's / world's daily requests or per-user / per-world
+  // concurrency, so creating a world from a prompt does not block the creator's first requests.
+  // They still count towards the global concurrency limit (they use the same workers).
   const day = await q.query<{ user: number; world: number }>(
     `SELECT count(*) FILTER (WHERE creator_id = $1)::int AS "user", count(*) FILTER (WHERE world_id = $2)::int AS "world"
-     FROM jobs WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'utc') AT TIME ZONE 'utc'`,
+     FROM jobs WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'utc') AT TIME ZONE 'utc'
+       AND NOT EXISTS (SELECT 1 FROM agent_job_state s WHERE s.job_id = jobs.job_id AND s.kind IN ('world_create', 'world_piece'))`,
     [a.userId, a.worldId],
   );
   const d = day.rows[0]!;
   if (d.user >= Q.generationsPerUserPerDay) throw new QuotaError("dailyGenerationsUser", "You've reached today's limit of agent requests.", { limit: Q.generationsPerUserPerDay, used: d.user });
   if (d.world >= Q.generationsPerWorldPerDay) throw new QuotaError("dailyGenerationsWorld", "This world has reached today's limit of agent requests.", { limit: Q.generationsPerWorldPerDay, used: d.world });
-  const [mine, world, all] = await Promise.all([countActiveJobs(q, { userId: a.userId }), countActiveJobs(q, { worldId: a.worldId }), countActiveJobs(q, {})]);
+  const [mine, world, all] = await Promise.all([countActiveJobs(q, { userId: a.userId, excludeTemplateJobs: true }), countActiveJobs(q, { worldId: a.worldId, excludeTemplateJobs: true }), countActiveJobs(q, {})]);
   if (mine >= Q.jobConcurrencyPerUser) throw new QuotaError("concurrencyUser", "Your agent is already busy with other requests. Wait for one to finish.", { limit: Q.jobConcurrencyPerUser, active: mine });
   if (world >= Q.jobConcurrencyPerWorld) throw new QuotaError("concurrencyWorld", "Too many agent requests are running in this world right now.", { limit: Q.jobConcurrencyPerWorld, active: world });
   if (all >= Q.jobConcurrencyGlobal) throw new QuotaError("concurrencyGlobal", "The server is busy with agent requests. Try again shortly.", { limit: Q.jobConcurrencyGlobal, active: all });

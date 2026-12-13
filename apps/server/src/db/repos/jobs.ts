@@ -165,12 +165,13 @@ export async function recoverExpiredJobLeases(db: Db, options: { now?: number; l
   });
 }
 
-export async function countActiveJobs(q: Queryable, a: { userId?: string; worldId?: string }): Promise<number> {
+export async function countActiveJobs(q: Queryable, a: { userId?: string; worldId?: string; excludeTemplateJobs?: boolean }): Promise<number> {
   const r = await q.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM jobs
      WHERE status NOT IN ('applied', 'cancelled', 'failed', 'conflict')
-       AND ($1::text IS NULL OR creator_id = $1) AND ($2::text IS NULL OR world_id = $2)`,
-    [a.userId ?? null, a.worldId ?? null],
+       AND ($1::text IS NULL OR creator_id = $1) AND ($2::text IS NULL OR world_id = $2)
+       AND (NOT $3::boolean OR NOT EXISTS (SELECT 1 FROM agent_job_state s WHERE s.job_id = jobs.job_id AND s.kind IN ('world_create', 'world_piece')))`,
+    [a.userId ?? null, a.worldId ?? null, a.excludeTemplateJobs === true],
   );
   return r.rows[0]!.n;
 }

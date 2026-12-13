@@ -234,6 +234,19 @@ export const WorldSnapshot = z.strictObject({
   terrainHeights: ContentHash.nullable(),
   /** Every blob the state references (models, behaviours, terrain, ...). */
   assets: z.array(SnapshotAsset),
+  /**
+   * The RECEIVING user's undo/redo history on this branch (server-persisted, survives a refresh).
+   * Additive: absent from older servers and on release (published) rooms.
+   */
+  undo: z
+    .strictObject({
+      undo: z.number().int().min(0),
+      redo: z.number().int().min(0),
+      /** Label of the entry the next undo / redo would revert / re-apply. */
+      undoLabel: z.string().max(200).nullable(),
+      redoLabel: z.string().max(200).nullable(),
+    })
+    .optional(),
 });
 export type WorldSnapshot = z.infer<typeof WorldSnapshot>;
 

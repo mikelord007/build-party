@@ -4,7 +4,8 @@
  *   POST /worlds/:worldId/jobs                      submit a prompt (role: prompt)          -> 202 { job, provider }
  *   GET  /worlds/:worldId/jobs[?mine=1&limit=]      list (own jobs full, others prompt-free)
  *   GET  /worlds/:worldId/jobs/:jobId               detail (own: full; others: public view)
- *   GET  /worlds/:worldId/jobs/:jobId/events[?after=]  own progress replay (JSON, or SSE with Accept: text/event-stream)
+ *   GET  /worlds/:worldId/jobs/:jobId/events[?after=]  own progress replay (JSON, or SSE with Accept: text/event-stream;
+ *                                                    SSE resumes after the `Last-Event-ID` header when it is larger than ?after)
  *   POST /worlds/:worldId/jobs/:jobId/cancel        { reason? }
  *   POST /worlds/:worldId/jobs/:jobId/retry         { confirmHighCost? }
  *   POST /worlds/:worldId/jobs/:jobId/decision      { decision: "apply"|"adjust"|"cancel", prompt? }  (preview)
@@ -23,7 +24,7 @@ import { getBranch } from "../db/repos/worlds.js";
 import { ApiError } from "../http/errors.js";
 import { authorize, worldAccess } from "../worlds/authorize.js";
 import type { AgentOrchestrator, HubEvent } from "./orchestrator.js";
-import { addThreadMessage, type AgentJobState, getAgentState, listProgress, listThread, patchAgentState } from "./store.js";
+import { addThreadMessage, type AgentJobState, getAgentState, listProgress, listThread, listWorkLabels, patchAgentState } from "./store.js";
 import { checkAgentAvailable, checkQuotas, createAgentJob, estimateCost, estimateJobCost, normalisePrompt, requireHighCostConfirmation } from "./submit.js";
 
 const CancelBody = z.strictObject({ reason: z.string().max(200).optional() });
@@ -75,7 +76,7 @@ export function ownJobView(job: JobRecord, st: AgentJobState | null) {
           steps: st.plan.steps.map((s) => ({ id: s.id, tool: s.tool, label: s.label, dependsOn: s.dependsOn, waitFor: s.waitFor })),
         }
       : null,
-    clarification: st?.clarification ? { question: st.clarification.question, answer: st.clarification.answer } : null,
+    clarification: st?.clarification ? { question: st.clarification.question, answer: st.clarification.answer, candidates: st.clarification.candidates ?? [] } : null,
     preview: st?.preview ?? null,
     result: st?.result ? { roots: st.result.roots, notes: st.result.notes, summary: st.result.summary, revision: st.result.revision, firstVisibleMs: (st.result as unknown as { firstVisibleMs?: number }).firstVisibleMs ?? null } : null,
     planner: meta
@@ -174,20 +175,27 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     const job = Id.safeParse(jobId).success ? await getJob(db, jobId) : null;
     if (!job || job.worldId !== world.id) throw new ApiError(404, "notFound", "That job does not exist.");
     const st = await getAgentState(db, jobId);
-    res.json({ job: job.creatorId === a.user.id ? ownJobView(job, st) : publicJobView(job, st) });
+    if (job.creatorId !== a.user.id) {
+      res.json({ job: publicJobView(job, st) });
+      return;
+    }
+    // Work step labels survive a refresh: persisted when a step's label changes.
+    const workLabels = (await listWorkLabels(db, jobId)).map(({ stepId, label, at }) => ({ stepId, label, at }));
+    res.json({ job: { ...ownJobView(job, st), workLabels } });
   });
 
   r.get("/worlds/:worldId/jobs/:jobId/events", requireAuth, authorize(db, "observe"), async (req, res) => {
     const { job } = await loadOwnJob(req);
-    const after = Number(req.query.after ?? 0) || 0;
-    const progress = await listProgress(db, job.jobId, after);
     const sse = String(req.headers.accept ?? "").includes("text/event-stream");
-    if (!sse) {
-      const transitions = await listJobEvents(db, job.jobId);
-      res.json({ jobId: job.jobId, events: progress.map((p) => ({ id: p.id, at: p.at.toISOString(), kind: p.kind, payload: p.payload })), transitions: transitions.map((t) => ({ type: t.type, status: t.status, fence: t.fence })) });
+    const lastEventId = sse ? Number(String(req.headers["last-event-id"] ?? "").trim()) : NaN;
+    const after = Math.max(Number(req.query.after ?? 0) || 0, Number.isInteger(lastEventId) && lastEventId > 0 ? lastEventId : 0);
+    if (sse) {
+      await streamEvents(req, res, orc, job, () => listProgress(db, job.jobId, after));
       return;
     }
-    streamEvents(req, res, orc, job, progress);
+    const progress = await listProgress(db, job.jobId, after);
+    const transitions = await listJobEvents(db, job.jobId);
+    res.json({ jobId: job.jobId, events: progress.map((p) => ({ id: p.id, at: p.at.toISOString(), kind: p.kind, payload: p.payload })), transitions: transitions.map((t) => ({ type: t.type, status: t.status, fence: t.fence })) });
   });
 
   r.post("/worlds/:worldId/jobs/:jobId/cancel", requireAuth, authorize(db, "prompt"), async (req, res) => {
@@ -300,25 +308,53 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
   return r;
 }
 
-function streamEvents(req: Request, res: Response, orc: AgentOrchestrator, job: JobRecord, backlog: Array<{ id: number; at: Date; kind: string; payload: Record<string, unknown> }>): void {
+/**
+ * SSE: subscribe to live events FIRST, then replay the persisted backlog, then flush what arrived in
+ * between, deduplicated by id. Persisted events carry `id:` (so the browser's EventSource sends
+ * `Last-Event-ID` on reconnect and resumes exactly after it); live-only events (work fractions, tool
+ * names) have no id and are not replayed.
+ */
+async function streamEvents(req: Request, res: Response, orc: AgentOrchestrator, job: JobRecord, loadBacklog: () => Promise<Array<{ id: number; at: Date; kind: string; payload: Record<string, unknown> }>>): Promise<void> {
+  const pending: HubEvent[] = [];
+  let live = false;
+  let lastId = 0;
+  let closed = false;
+  const send = (e: { id: number; at: string; kind: string; payload: Record<string, unknown> }) => {
+    if (closed) return;
+    if (e.id > 0) {
+      if (e.id <= lastId) return; // already replayed
+      lastId = e.id;
+    }
+    res.write(`${e.id > 0 ? `id: ${e.id}\n` : ""}event: ${e.kind}\ndata: ${JSON.stringify({ jobId: job.jobId, ...e })}\n\n`);
+  };
+  const onEvent = (e: HubEvent) => {
+    if (e.jobId !== job.jobId) return;
+    if (live) send(e);
+    else pending.push(e);
+  };
+  orc.hub.on("event", onEvent);
+  let ping: ReturnType<typeof setInterval> | null = null;
+  req.on("close", () => {
+    closed = true;
+    if (ping) clearInterval(ping);
+    orc.hub.off("event", onEvent);
+  });
+  let backlog: Awaited<ReturnType<typeof loadBacklog>>;
+  try {
+    backlog = await loadBacklog();
+  } catch (err) {
+    orc.hub.off("event", onEvent);
+    throw err;
+  }
   res.status(200);
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
-  const send = (e: { id: number; at: string; kind: string; payload: Record<string, unknown> }) => {
-    res.write(`${e.id > 0 ? `id: ${e.id}\n` : ""}event: ${e.kind}\ndata: ${JSON.stringify({ jobId: job.jobId, ...e })}\n\n`);
-  };
-  for (const p of backlog) send({ id: p.id, at: p.at.toISOString(), kind: p.kind, payload: p.payload });
-  const onEvent = (e: HubEvent) => {
-    if (e.jobId !== job.jobId) return;
-    send(e);
-  };
-  orc.hub.on("event", onEvent);
-  const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
+  ping = setInterval(() => res.write(": ping\n\n"), 15_000);
   ping.unref();
-  req.on("close", () => {
-    clearInterval(ping);
-    orc.hub.off("event", onEvent);
-  });
+  if (closed) clearInterval(ping);
+  for (const p of backlog) send({ id: p.id, at: p.at.toISOString(), kind: p.kind, payload: p.payload });
+  live = true;
+  for (const e of pending.splice(0)) send(e);
 }

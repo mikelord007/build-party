@@ -2,6 +2,7 @@ import {
   createId,
   CreateWorldRequest,
   CreateWorldResponse,
+  type WorldCreateStep,
   MemberRoleChangeRequest,
   RoomReconnectRequest,
   RoomReconnectResponse,
@@ -104,63 +105,109 @@ export function worldRoutes(ctx: AppContext): Router {
     const a = auth(req);
     const body = CreateWorldRequest.parse(req.body ?? {});
     const worldId = createId("world");
-    let locator: WorldDiskLocator;
-    try {
-      locator = await ctx.storage.createWorldDisk({ worldId, ownerId: a.user.id });
-    } catch (err) {
-      req.log.error("world disk creation failed", { err, worldId });
-      throw new ApiError(503, "storageUnavailable", "World storage is unavailable right now. Try again in a moment.");
+    // Progress steps (disk -> seed -> room [-> agent]): returned in the 201 body, and streamed as SSE
+    // `step` events (then `created` or `error`) when the client asks with Accept: text/event-stream.
+    const sse = String(req.headers.accept ?? "").includes("text/event-stream");
+    const steps: WorldCreateStep[] = [];
+    const sendEvent = (event: string, data: unknown) => {
+      if (sse && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const step = (s2: WorldCreateStep) => {
+      steps.push(s2);
+      sendEvent("step", s2);
+    };
+    const fail = (status: number, code: ApiError["code"], message: string, key: WorldCreateStep["key"]): never => {
+      step({ key, label: key === "disk" ? "Creating the world disk" : "Committing the starter island", status: "failed", ms: null, detail: message.slice(0, 200) });
+      throw new ApiError(status, code, message);
+    };
+    if (sse) {
+      res.status(200);
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders?.();
     }
     try {
-      await db.tx(async (c) => {
-        await insertWorld(c, {
-          id: worldId,
-          title: body.title,
-          description: body.description ?? "",
-          ownerId: a.user.id,
-          createdFromPrompt: body.prompt ?? null,
-          startEmpty: body.startEmpty ?? false,
-          terrain: body.terrain,
-          storage: locator,
-        });
-        await insertBranch(c, { worldId, id: MAIN_BRANCH, name: "Main", createdBy: a.user.id });
-        await insertMembership(c, { worldId, userId: a.user.id, role: "owner", grantedBy: a.user.id });
-        await ctx.audit(c, req, { action: "world.created", worldId, targetType: "world", targetId: worldId, details: { storage: locator.provider, startEmpty: body.startEmpty ?? false } });
-      });
-    } catch (err) {
-      await ctx.storage.deleteWorldDisk(locator).catch((e) => req.log.warn("orphaned world disk cleanup failed", { err: e, worldId }));
-      throw err;
-    }
-    let revision = 0;
-    const services = ctx.services;
-    if (services && services.storage === ctx.storage) {
-      // Revision 1: the generated starter island, published through the commit service.
+      let locator: WorldDiskLocator;
+      const t0 = Date.now();
       try {
-        const started = await createStarterWorld(services, {
-          worldId,
-          branchId: MAIN_BRANCH,
-          diskId: locator.diskId,
-          ownerId: a.user.id,
-          title: body.title,
-          description: body.description ?? "",
-          createdAt: new Date(),
-          terrain: body.terrain,
-        });
-        revision = started.revision;
+        locator = await ctx.storage.createWorldDisk({ worldId, ownerId: a.user.id });
       } catch (err) {
-        req.log.error("starter world generation failed", { err, worldId });
-        await softDeleteWorld(db, worldId).catch(() => undefined);
-        await ctx.storage.deleteWorldDisk(locator).catch(() => undefined);
-        throw new ApiError(503, "storageUnavailable", "The world could not be created right now. Try again in a moment.");
+        req.log.error("world disk creation failed", { err, worldId });
+        return fail(503, "storageUnavailable", "World storage is unavailable right now. Try again in a moment.", "disk");
       }
-      const hook = services.onWorldCreated;
-      if (hook) {
-        Promise.resolve(hook({ worldId, branchId: MAIN_BRANCH, ownerId: a.user.id, revision, startEmpty: body.startEmpty ?? false }, body.prompt ?? null)).catch((err) =>
-          req.log.error("onWorldCreated hook failed", { err, worldId }),
-        );
+      try {
+        await db.tx(async (c) => {
+          await insertWorld(c, {
+            id: worldId,
+            title: body.title,
+            description: body.description ?? "",
+            ownerId: a.user.id,
+            createdFromPrompt: body.prompt ?? null,
+            startEmpty: body.startEmpty ?? false,
+            terrain: body.terrain,
+            storage: locator,
+          });
+          await insertBranch(c, { worldId, id: MAIN_BRANCH, name: "Main", createdBy: a.user.id });
+          await insertMembership(c, { worldId, userId: a.user.id, role: "owner", grantedBy: a.user.id });
+          await ctx.audit(c, req, { action: "world.created", worldId, targetType: "world", targetId: worldId, details: { storage: locator.provider, startEmpty: body.startEmpty ?? false } });
+        });
+      } catch (err) {
+        await ctx.storage.deleteWorldDisk(locator).catch((e) => req.log.warn("orphaned world disk cleanup failed", { err: e, worldId }));
+        throw err;
       }
+      step({
+        key: "disk",
+        label: locator.provider === "archil" ? "Archil world disk created" : "World disk created (local dev mode, not Archil)",
+        status: "done",
+        ms: Date.now() - t0,
+        detail: null,
+      });
+      let revision = 0;
+      const services = ctx.services;
+      if (services && services.storage === ctx.storage) {
+        // Revision 1: the generated starter island, published through the commit service.
+        const t1 = Date.now();
+        try {
+          const started = await createStarterWorld(services, {
+            worldId,
+            branchId: MAIN_BRANCH,
+            diskId: locator.diskId,
+            ownerId: a.user.id,
+            title: body.title,
+            description: body.description ?? "",
+            createdAt: new Date(),
+            terrain: body.terrain,
+          });
+          revision = started.revision;
+        } catch (err) {
+          req.log.error("starter world generation failed", { err, worldId });
+          await softDeleteWorld(db, worldId).catch(() => undefined);
+          await ctx.storage.deleteWorldDisk(locator).catch(() => undefined);
+          return fail(503, "storageUnavailable", "The world could not be created right now. Try again in a moment.", "seed");
+        }
+        step({ key: "seed", label: body.startEmpty ? "Empty world committed" : "Starter island committed", status: "done", ms: Date.now() - t1, detail: `revision ${revision}` });
+        step({ key: "room", label: "World ready to open", status: "done", ms: 0, detail: "The live room starts when the first player joins." });
+        const hook = services.onWorldCreated;
+        if (hook) {
+          if (body.prompt?.trim()) step({ key: "agent", label: "Your agent is building from your prompt", status: "pending", ms: null, detail: "Each piece is a separate agent job; it does not count against your agent limits." });
+          Promise.resolve(hook({ worldId, branchId: MAIN_BRANCH, ownerId: a.user.id, revision, startEmpty: body.startEmpty ?? false }, body.prompt ?? null)).catch((err) =>
+            req.log.error("onWorldCreated hook failed", { err, worldId }),
+          );
+        }
+      }
+      const out = CreateWorldResponse.parse({ worldId, branchId: MAIN_BRANCH, revision, steps });
+      if (sse) {
+        sendEvent("created", out);
+        res.end();
+      } else res.status(201).json(out);
+    } catch (err) {
+      if (!sse) throw err;
+      const e = err instanceof ApiError ? { code: err.code, message: err.message } : { code: "internal", message: "The world could not be created." };
+      if (!(err instanceof ApiError)) req.log.error("world creation failed", { err, worldId });
+      sendEvent("error", { error: e });
+      res.end();
     }
-    res.status(201).json(CreateWorldResponse.parse({ worldId, branchId: MAIN_BRANCH, revision }));
   });
 
   r.get("/worlds", requireAuth, async (req, res) => {

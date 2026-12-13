@@ -72,7 +72,7 @@ export interface AgentJobState {
   plan: Plan | null;
   planMeta: PlanMeta | null;
   checkpoint: Checkpoint;
-  clarification: { question: string; askedAt: number; answer: string | null; answeredAt: number | null } | null;
+  clarification: { question: string; askedAt: number; answer: string | null; answeredAt: number | null; candidates?: Array<{ id: string; label: string; position: [number, number, number] }> } | null;
   preview: { operationIds: string[]; ghostIds: string[]; rootIds: string[]; affected: Array<{ id: string; name: string }>; bounds: { min: number[]; max: number[] } | null } | null;
   result: { roots: string[]; inverse: unknown[]; summary: string; notes: string[]; revision: number | null } | null;
   publicLabel: string;
@@ -173,6 +173,17 @@ export async function listProgress(q: Queryable, jobId: string, afterId = 0, lim
     [jobId, afterId, limit],
   );
   return r.rows;
+}
+
+/** Persisted work labels of a job, oldest first (each `work` event persisted when a step's label changed). */
+export async function listWorkLabels(q: Queryable, jobId: string, limit = 500): Promise<Array<{ id: number; stepId: string; label: string; at: string }>> {
+  const r = await q.query<{ id: number; at: Date; payload: { stepId?: unknown; label?: unknown } }>(
+    `SELECT id::int AS id, at, payload FROM agent_job_progress WHERE job_id = $1 AND kind = 'work' ORDER BY id LIMIT $2`,
+    [jobId, limit],
+  );
+  return r.rows
+    .filter((x) => typeof x.payload?.stepId === "string" && typeof x.payload?.label === "string")
+    .map((x) => ({ id: x.id, stepId: x.payload.stepId as string, label: x.payload.label as string, at: x.at.toISOString() }));
 }
 
 // ---------------------------------------------------------------------------------------------

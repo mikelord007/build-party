@@ -15,12 +15,43 @@ const ASSET_LABEL = { procedural: "Procedural generators (no external service)",
  * beyond what each mode implies.
  */
 export function publicConfig(config: ServerConfig) {
+  const aiConfigured = config.ai.provider === "fixture" ? true : config.ai.provider === "anthropic" ? !!config.ai.anthropicApiKey : !!config.ai.openaiApiKey;
   return {
     mode: config.hosted ? "hosted" : config.nodeEnv,
+    /** Agent availability for the UI (same facts as provenance.ai; no secrets, only key presence). */
+    ai: {
+      configured: aiConfigured,
+      provider: config.ai.provider,
+      mode: config.ai.provider === "fixture" ? ("fixture" as const) : ("live" as const),
+      label: config.ai.provider === "fixture" ? "Fixture agent (scripted rules, not an AI model)" : `Live AI (${AI_LABEL[config.ai.provider]})`,
+    },
     provenance: {
-      storage: { provider: config.storage.provider, label: STORAGE_LABEL[config.storage.provider], cloud: config.storage.provider !== "local" },
-      ai: { provider: config.ai.provider, model: config.ai.provider === "fixture" ? null : config.ai.model, label: AI_LABEL[config.ai.provider], fixture: config.ai.provider === "fixture" },
-      assets: { provider: config.assets.provider, label: ASSET_LABEL[config.assets.provider], cloud: config.assets.provider !== "procedural" },
+      storage: {
+        provider: config.storage.provider,
+        label: STORAGE_LABEL[config.storage.provider],
+        cloud: config.storage.provider !== "local",
+        /** "local" (local dev disk, NOT Archil) or "live" (Archil cloud disks). */
+        mode: config.storage.provider === "local" ? ("local" as const) : ("live" as const),
+        modeLabel: config.storage.provider === "local" ? "Local dev mode (disk on this server, not Archil)" : "Archil cloud disk",
+      },
+      ai: {
+        provider: config.ai.provider,
+        model: config.ai.provider === "fixture" ? null : config.ai.model,
+        label: AI_LABEL[config.ai.provider],
+        fixture: config.ai.provider === "fixture",
+        // Whether the agent can actually run: the fixture always can; a model provider needs its key
+        // (only presence is reported, never the value).
+        configured: aiConfigured,
+        /** "fixture" (scripted rules, not a model) or "live" (a real model provider). */
+        mode: config.ai.provider === "fixture" ? ("fixture" as const) : ("live" as const),
+        modeLabel: config.ai.provider === "fixture" ? "Fixture agent (scripted rules, not an AI model)" : `Live AI (${AI_LABEL[config.ai.provider]})`,
+      },
+      assets: {
+        provider: config.assets.provider,
+        label: ASSET_LABEL[config.assets.provider],
+        cloud: config.assets.provider !== "procedural",
+        mode: config.assets.provider === "procedural" ? ("fixture" as const) : ("live" as const),
+      },
       database: config.database.url ? "external" : "embedded",
     },
     features: { guests: config.session.allowGuests, recoveryLinks: true, emailDelivery: false },

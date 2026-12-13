@@ -192,6 +192,64 @@ export function sendInput(j: GameClient, i: InputLike = {}): void {
   j.send("player.input", { seq: j.seq++, dt: 1 / 30, move: i.move ?? [0, 0], yawDeg: i.yawDeg ?? 0, jump: i.jump ?? false, sprint: i.sprint ?? false, flyUp: i.flyUp ?? false, flyDown: i.flyDown ?? false, interact: false });
 }
 
+/** Highest input seq the server has processed (validated + simulated) for this client's seat. */
+export function ackedSeq(j: GameClient): number {
+  return Number(roomOf(j).state.players.get(j.sessionId)?.lastSeq ?? -1);
+}
+
+/**
+ * Load-insensitive input driving, measured in SERVER TICKS: sends `ticks` inputs over the wire (one
+ * input = one simulated tick of dt 1/30) in small batches and waits until the server has simulated
+ * each batch before sending the next, so the budget is "inputs the server simulated", never
+ * wall-clock time. A slow machine only makes it take longer. `until()` is checked between batches.
+ * (When the client stalls > 150 ms the room adds idle neutral steps on its own; those are not
+ * counted.) `stallMs` is a hang guard per batch only.
+ */
+export async function holdTicks(j: GameClient, input: InputLike | (() => InputLike), ticks: number, until?: () => boolean, o: { batch?: number; stallMs?: number } = {}): Promise<{ done: boolean; ticks: number }> {
+  const batch = Math.max(1, o.batch ?? 2);
+  const seat = () => roomOf(j).seats?.get(j.sessionId) as { rejectedInputs: number; queue: unknown[] } | undefined;
+  let simulated = 0;
+  // Never run ahead of real time (the room's input validator allows only 0.25 s of lead); falling
+  // behind under load is fine: the count, not the clock, is the budget.
+  let next = Date.now();
+  while (simulated < ticks) {
+    if (until?.()) return { done: true, ticks: simulated };
+    const n = Math.min(batch, ticks - simulated);
+    const rejected0 = seat()?.rejectedInputs ?? 0;
+    let last = -1;
+    for (let k = 0; k < n; k++) {
+      last = j.seq;
+      sendInput(j, typeof input === "function" ? input() : input);
+    }
+    await waitFor(() => ackedSeq(j) >= last || ((seat()?.rejectedInputs ?? 0) > rejected0 && (seat()?.queue.length ?? 0) === 0), o.stallMs ?? 15_000, `server to simulate input ${last}`).catch((err: Error) => {
+      throw new Error(`${err.message} (acked ${ackedSeq(j)}, queued ${seat()?.queue.length}, rejected ${seat()?.rejectedInputs})`);
+    });
+    // Only inputs the server accepted and simulated count.
+    simulated += n - Math.min(n, (seat()?.rejectedInputs ?? 0) - rejected0);
+    next = Math.max(next + (n * 1000) / 30, Date.now() - 1000 / 30);
+    const wait = next - Date.now();
+    if (wait > 0) await sleep(wait);
+  }
+  return { done: until ? until() : true, ticks: simulated };
+}
+
+/** Walk toward `target` (steering each input) for at most `maxTicks` server ticks; true when within `r` metres (xz). */
+export async function walkToTicks(j: GameClient, target: readonly number[], maxTicks: number, r = 1.2, sprint = true): Promise<{ done: boolean; ticks: number }> {
+  const near = () => {
+    const c = charOf(j).position;
+    return Math.hypot(c[0] - target[0]!, c[2] - target[2]!) < r;
+  };
+  return holdTicks(
+    j,
+    () => {
+      const c = charOf(j).position;
+      return { move: [0, 1], yawDeg: (Math.atan2(target[0]! - c[0], target[2]! - c[2]) * 180) / Math.PI, sprint };
+    },
+    maxTicks,
+    near,
+  );
+}
+
 /** Send inputs at 30 Hz for `ms` (input may be a function evaluated each frame); stops early when `until()` is true. */
 export async function hold(j: GameClient, input: InputLike | (() => InputLike), ms: number, until?: () => boolean): Promise<boolean> {
   const t0 = Date.now();

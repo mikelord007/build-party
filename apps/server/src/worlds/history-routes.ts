@@ -10,6 +10,8 @@ import type { WorldServices } from "../services.js";
 import { loadWorldState } from "../world/codec.js";
 import { restoreChanges } from "../world/restore.js";
 import { authorize, worldAccess } from "./authorize.js";
+import { behindBranching } from "../branching/behind.js";
+import { getAgentState } from "../orchestrator/store.js";
 
 const HistoryQuery = z.strictObject({
   before: z.coerce.number().int().min(1).optional(),
@@ -82,6 +84,103 @@ export async function readRevisionState(
  *   POST /api/worlds/:worldId/branches/:branchId/revisions/:revision/restore  { operationId? }
  *   GET  /api/worlds/:worldId/behind[?branchId=]
  */
+const ACTIVE_JOB = new Set(["queued", "planning", "generating", "validating", "preview", "committing"]);
+
+/**
+ * Real data for "Behind the world" (additive fields of GET /behind): storage mode label (local dev
+ * mode is never presented as Archil), branch + world ancestry, recent checkpoints / saves, and the
+ * branch's active and recent agent jobs with their sandboxes and the content hashes they produced.
+ * Sandbox provider ids are shown for the caller's own sandboxes only (owners see all).
+ */
+async function behindExtras(ctx: AppContext, world: Parameters<typeof behindBranching>[1], branchId: string, userId: string, role: string) {
+  const db = ctx.db;
+  const provider = ctx.services?.storage.provider ?? null;
+  const storage = {
+    provider,
+    mode: provider === "archil" ? ("archil" as const) : provider === "local" ? ("local" as const) : ("none" as const),
+    modeLabel: provider === "archil" ? "Archil cloud disk" : provider === "local" ? "Local dev mode (disk on this server, not Archil)" : "No world storage (API-only mode)",
+  };
+  // Branch ancestry inside the world: this branch, the branch it was cut from, ... (exact revisions).
+  const branchAncestry: Array<{ branchId: string; name: string; sourceBranchId: string | null; sourceRevision: number | null; sourceCheckpointId: string | null; headRevision: number; createdAt: string }> = [];
+  let cur: string | null = branchId;
+  for (let i = 0; cur && i < 16; i++) {
+    const r: { rows: Array<{ id: string; name: string; src: string | null; rev: number | null; cp: string | null; head: number; at: Date }> } = await db.query(
+      `SELECT id, name, source_branch_id AS src, source_revision AS rev, source_checkpoint_id AS cp, head_revision AS head, created_at AS at FROM world_branches WHERE world_id = $1 AND id = $2`,
+      [world.id, cur],
+    );
+    const b = r.rows[0];
+    if (!b) break;
+    branchAncestry.push({ branchId: b.id, name: b.name, sourceBranchId: b.src, sourceRevision: b.rev, sourceCheckpointId: b.cp, headRevision: b.head, createdAt: b.at.toISOString() });
+    if (b.src === b.id || branchAncestry.some((x) => x.branchId === b.src)) break;
+    cur = b.src;
+  }
+  const branching = await behindBranching(ctx, world, branchId, userId);
+
+  // Agent jobs on this branch: every active one plus the 10 most recent finished ones.
+  const jobs = await db.query<{ record: { jobId: string; creatorId: string; status: string; progress: number; costCategory: string; provider: unknown; appliedRevision?: number | null; operationIds?: string[]; timings: Record<string, number | null>; steps: Array<{ key: string; label: string; status: string }>; error?: { code: string } | null } }>(
+    `(SELECT record, created_at FROM jobs WHERE world_id = $1 AND branch_id = $2 AND status IN ('queued','planning','generating','validating','preview','committing') ORDER BY created_at DESC LIMIT 20)
+     UNION ALL
+     (SELECT record, created_at FROM jobs WHERE world_id = $1 AND branch_id = $2 AND status IN ('applied','failed','cancelled','conflict') ORDER BY created_at DESC LIMIT 10)
+     ORDER BY created_at DESC`,
+    [world.id, branchId],
+  );
+  const sandboxes = await db.query<{ userId: string; provider: string; sandboxId: string | null; status: string; lastUsedAt: Date }>(
+    `SELECT user_id AS "userId", provider, provider_sandbox_id AS "sandboxId", status, last_used_at AS "lastUsedAt" FROM sandboxes WHERE world_id = $1 AND branch_id = $2`,
+    [world.id, branchId],
+  );
+  const showSandbox = (uid: string) => uid === userId || role === "owner";
+  const sandboxOf = (uid: string) => {
+    const sb = sandboxes.rows.find((x) => x.userId === uid);
+    if (!sb) return null;
+    return {
+      provider: sb.provider,
+      providerLabel: sb.provider === "archil" ? "Archil sandbox" : "Local sandbox (local dev mode, not Archil)",
+      sandboxId: showSandbox(uid) ? sb.sandboxId : null,
+      state: sb.status,
+      lastUsedAt: sb.lastUsedAt.toISOString(),
+    };
+  };
+  const agentJobs = [];
+  for (const { record: j } of jobs.rows) {
+    const st = await getAgentState(db, j.jobId).catch(() => null);
+    const artifacts: Array<{ stepId: string; hash: string; kind: string }> = [];
+    const workerJobs: Array<{ stepId: string; workerJobId: string; ms: number; outcome: string }> = [];
+    for (const [stepId, c] of Object.entries(st?.checkpoint?.steps ?? {})) {
+      for (const x of c.output.assets ?? []) artifacts.push({ stepId, hash: x.hash, kind: x.kind });
+      for (const f of Object.values(c.output.files ?? {})) if (!artifacts.some((x) => x.hash === f)) artifacts.push({ stepId, hash: f, kind: "file" });
+      if (c.output.worker) workerJobs.push({ stepId, workerJobId: c.output.worker.jobId, ms: c.output.worker.ms, outcome: c.output.worker.outcome });
+    }
+    agentJobs.push({
+      jobId: j.jobId,
+      creatorId: j.creatorId,
+      mine: j.creatorId === userId,
+      active: ACTIVE_JOB.has(j.status),
+      status: j.status,
+      progress: j.progress,
+      label: st?.publicLabel ?? "Agent job",
+      kind: st?.kind ?? "prompt",
+      provider: j.provider,
+      costCategory: j.costCategory,
+      appliedRevision: j.appliedRevision ?? null,
+      operationIds: j.operationIds ?? [],
+      error: j.error ? { code: j.error.code } : null,
+      timings: j.timings,
+      steps: (j.steps ?? []).map((x) => ({ key: x.key, label: x.label, status: x.status })),
+      sandbox: sandboxOf(j.creatorId),
+      workerJobs,
+      artifacts: artifacts.slice(0, 64),
+    });
+  }
+  return {
+    storage,
+    branchAncestry,
+    worldAncestry: branching.ancestry,
+    saves: branching.saves,
+    agentJobs,
+    sandboxes: sandboxes.rows.map((x) => ({ userId: x.userId, mine: x.userId === userId, provider: x.provider, providerLabel: x.provider === "archil" ? "Archil sandbox" : "Local sandbox (local dev mode, not Archil)", sandboxId: showSandbox(x.userId) ? x.sandboxId : null, state: x.status, lastUsedAt: x.lastUsedAt.toISOString() })),
+  };
+}
+
 export function historyRoutes(ctx: AppContext): Router {
   const r = Router();
   const db = ctx.db;
@@ -192,7 +291,10 @@ export function historyRoutes(ctx: AppContext): Router {
     const avg = (k: "validateMs" | "blobsMs" | "manifestMs" | "dbMs" | "totalMs") => (timings.length ? Math.round((timings.reduce((x, t) => x + t[k], 0) / timings.length) * 100) / 100 : null);
     const provider = s?.storage.provider ?? null;
     const l = lease.rows[0];
+    const a = auth(req);
+    const extra = await behindExtras(ctx, world, branch.id, a.user.id, worldAccess(req).role);
     res.json({
+      ...extra,
       worldId: world.id,
       branchId: branch.id,
       provenance: {

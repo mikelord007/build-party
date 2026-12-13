@@ -54,13 +54,32 @@ export const Plan = z.strictObject({
 });
 export type Plan = z.infer<typeof Plan>;
 
+export const REPAIR_ACTIONS = ["retry", "skip", "abort"] as const;
+
 export const Repair = z.strictObject({
-  action: z.enum(["retry", "skip", "abort"]),
+  action: z.enum(REPAIR_ACTIONS),
   stepId: z.string().describe("the step to re-run with new arguments (its dependents re-run too)"),
-  argsJson: z.string().max(8000).describe("new JSON arguments for that step"),
+  argsJson: z.string().max(8000).describe("new JSON arguments for that step (validated with the same act-tool schema as plan steps)"),
   reason: z.string().max(300).describe("short user-facing explanation of the fix"),
 });
 export type Repair = z.infer<typeof Repair>;
+
+/**
+ * The repair turn's output schema for one plan: like {@link Repair}, but `stepId` is an enum of the
+ * plan's own step ids (the same strictness the planning call gets from `tool: z.enum(ACT_TOOLS)`).
+ * The new `argsJson` is validated with the SAME act-tool schemas ({@link parseActArgs}) as plan steps,
+ * and the turn can dry-run it with the strict `checkStepArgs` read tool before answering.
+ */
+export function repairSchemaFor(plan: { steps: ReadonlyArray<{ id: string }> }): z.ZodType<Repair> {
+  const ids = [...new Set(plan.steps.map((s) => s.id))];
+  if (ids.length === 0) return Repair;
+  return z.strictObject({
+    action: z.enum(REPAIR_ACTIONS),
+    stepId: z.enum(ids as [string, ...string[]]).describe("the step to re-run with new arguments (its dependents re-run too)"),
+    argsJson: z.string().max(8000).describe("new JSON arguments for that step (validated with the same act-tool schema as plan steps; dry-run with checkStepArgs)"),
+    reason: z.string().max(300).describe("short user-facing explanation of the fix"),
+  }) as unknown as z.ZodType<Repair>;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Act tool arguments (validated server-side; documented to the model in the system prompt)
@@ -76,9 +95,13 @@ export const PlaceRef = z.string().min(1).max(120);
 const Num = z.number().finite();
 const Params = z.record(z.string().max(40), z.union([z.string().max(256), z.number(), z.boolean()])).default({});
 
+/** Allowed `place.relation` values (single source: act-tool schema, prompt reference, error messages). */
+export const PLACE_RELATIONS = ["behind", "inFrontOf", "leftOf", "rightOf", "near"] as const;
+export type PlaceRelation = (typeof PLACE_RELATIONS)[number];
+
 export const Placement = z.strictObject({
   at: PlaceRef,
-  relation: z.enum(["behind", "inFrontOf", "leftOf", "rightOf", "near"]).optional(),
+  relation: z.enum(PLACE_RELATIONS).optional(),
   distance: z.number().min(0).max(500).optional(),
   faceToward: PlaceRef.optional(),
   yawDeg: Num.optional(),
@@ -203,10 +226,66 @@ export const ActArgs = {
 
 export type ActArgsOf<T extends ActTool> = z.output<(typeof ActArgs)[T]>;
 
+type Issue = z.core.$ZodIssue;
+
+/** One zod issue as a model-readable line that names the allowed values / keys where zod knows them. */
+function valueAt(raw: unknown, path: readonly PropertyKey[]): unknown {
+  let v = raw;
+  for (const k of path) v = v !== null && typeof v === "object" ? (v as Record<PropertyKey, unknown>)[k] : undefined;
+  return v;
+}
+
+function describeIssue(i: Issue, prefix: PropertyKey[] = [], raw?: unknown): string[] {
+  const full = [...prefix, ...i.path];
+  const path = full.map(String).join(".") || "(root)";
+  switch (i.code) {
+    case "invalid_value": {
+      const vals = (i as { values?: unknown[] }).values ?? [];
+      const got = valueAt(raw, full);
+      return [`${path}: ${got === undefined ? "value" : JSON.stringify(got)} is not allowed; allowed values: ${vals.map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(" | ")}`];
+    }
+    case "unrecognized_keys":
+      return [`${path}: unknown key${i.keys.length > 1 ? "s" : ""} ${i.keys.join(", ")} (remove ${i.keys.length > 1 ? "them" : "it"})`];
+    case "invalid_union": {
+      // Report the branch that got furthest (fewest issues) instead of zod's generic "Invalid input".
+      const branches = ((i as { errors?: Issue[][] }).errors ?? []).filter((b) => b.length > 0);
+      if (!branches.length) return [`${path}: ${i.message}`];
+      const best = branches.reduce((a, b) => (b.length < a.length ? b : a));
+      return best.slice(0, 3).flatMap((x) => describeIssue(x, full, raw));
+    }
+    default:
+      return [`${path}: ${i.message}`];
+  }
+}
+
+/** Format zod issues for the model (plan rejection and repair feedback). */
+export function formatArgIssues(issues: readonly Issue[], raw?: unknown, max = 4): string {
+  return issues.flatMap((i) => describeIssue(i, [], raw)).slice(0, max).join("; ");
+}
+
+/**
+ * Validate one step's argsJson with its act-tool schema. Used for plan steps, repairs and the
+ * `checkStepArgs` read tool, so all three accept exactly the same arguments.
+ */
+export function parseActArgs(tool: ActTool, argsJson: string): { ok: true; value: unknown } | { ok: false; error: string } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(argsJson);
+  } catch {
+    return { ok: false, error: "argsJson is not valid JSON" };
+  }
+  const schema = ActArgs[tool] as unknown as z.ZodType | undefined;
+  if (!schema) return { ok: false, error: `unknown tool ${String(tool)}; allowed tools: ${ACT_TOOLS.join(" | ")}` };
+  const r = schema.safeParse(raw);
+  if (!r.success) return { ok: false, error: formatArgIssues(r.error.issues, raw) };
+  return { ok: true, value: r.data };
+}
+
 /** Human reference of the act tools for the (stable, cached) system prompt. */
 export const ACT_TOOL_REFERENCE = `
 Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
 - generateStructure {kind, params?, seed?, place:{at, relation?, distance?, faceToward?, yawDeg?}, name?, levelGround?=true}
+  place.relation (every tool) is one of: ${PLACE_RELATIONS.join(" | ")}; omit it for "at" the ref itself.
   Procedural recipe kinds: castle, tower, gate, wall, bridge, house, village, plant, rock, path, race-track, obstacle, farm, ride, floating-island, spawn-pad, quest-prop.
 - scatterInstances {prototypes:[{kind:"plant"|"rock", params?, weight?}], around, radius, innerRadius?=0, count, minSpacing?=3, keepEntrancesClear?=true, corridorWidth?=3, name?}
   Trees: {kind:"plant", params:{variant:"pine"|"oak"|"birch"|"palm"|"bush"|"flowers"|"mushroom"}}; rocks: {kind:"rock", params:{variant:"rock"|"boulder"|"pebbles"}}. Keeps entrances of structures in the area clear.

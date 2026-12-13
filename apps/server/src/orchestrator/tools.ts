@@ -36,7 +36,7 @@ import type { AssetProvider } from "../assets-provider/provider.js";
 import type { ServerPrefabs } from "../world/prefabs.js";
 import type { BehaviourCompiler } from "./behaviour.js";
 import { behaviourReadTools, decodeDocChanges, docChanges, expandTemplateInput, type TemplateInput } from "./behaviour-tools.js";
-import { type ActArgsOf, ActArgs, type ActTool } from "./plan.js";
+import { type ActArgsOf, ActArgs, ACT_TOOLS, type ActTool, parseActArgs } from "./plan.js";
 import { type StepAnchorInfo, WorldView, aabbUnion } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
 import { alternativesFor } from "../alternatives/registry.js"; // --- branching/alternatives
@@ -908,8 +908,24 @@ export const ACT_TOOL_DEFS: { [K in ActTool]: ActToolDef<K> } = {
 const P = z.strictObject({ x: z.number(), z: z.number() });
 
 export function readTools(getView: () => WorldView): AnyToolSpec[] {
-  return [...worldReadTools(getView), ...behaviourReadTools(getView)];
+  return [...worldReadTools(getView), ...behaviourReadTools(getView), checkStepArgsTool];
 }
+
+/**
+ * Strict dry-run of one step's arguments against the act-tool schema (the same validation plan
+ * steps and repairs go through). Errors name the allowed values, e.g. place.relation.
+ */
+export const checkStepArgsTool: AnyToolSpec = {
+  name: "checkStepArgs",
+  description: "Validate a plan step's argsJson for an act tool without running it (the same validation the server applies to plan steps and repairs). Returns {ok:true} or an error naming the allowed values. Use when unsure about an argument, e.g. place.relation.",
+  permission: "read",
+  input: z.strictObject({ tool: z.enum(ACT_TOOLS), argsJson: z.string().max(8000) }),
+  async execute(i: { tool: ActTool; argsJson: string }) {
+    const r = parseActArgs(i.tool, i.argsJson);
+    if (!r.ok) throw new ToolError("invalidInput", `arguments for ${i.tool}: ${r.error}`, { hint: "fix exactly the reported fields and check again" });
+    return { ok: true };
+  },
+};
 
 function worldReadTools(getView: () => WorldView): AnyToolSpec[] {
   const describe = (v: WorldView, id: string) => {

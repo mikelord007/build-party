@@ -19,7 +19,7 @@ describe("worlds", () => {
     const g = await newGuest(s.baseUrl, "Maker");
     const r = await as(s.baseUrl, g).post("/api/worlds", { title: "  Castle Island ", prompt: "a castle on a hill", startEmpty: true, terrain: { kind: "island", seed: 7 } });
     expect(r.status).toBe(201);
-    expect(r.body).toEqual({ worldId: expect.stringMatching(/^wld_/), branchId: "main", revision: 0 });
+    expect(r.body).toEqual({ worldId: expect.stringMatching(/^wld_/), branchId: "main", revision: 0, steps: [expect.objectContaining({ key: "disk", status: "done" })] });
     expect(s.storage.disks.get(r.body.worldId)).toMatchObject({ ownerId: g.userId, provider: "memory" });
     const got = await as(s.baseUrl, g).get(`/api/worlds/${r.body.worldId}`);
     expect(got.body.world).toMatchObject({ title: "Castle Island", role: "owner", startEmpty: true, createdFromPrompt: "a castle on a hill", storage: { provider: "memory" } });

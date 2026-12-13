@@ -402,7 +402,9 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
 
   private sendSnapshot(seat: Seat): void {
     const snap = this.snapshot();
-    seat.client.send("world.snapshot", snap);
+    // Per-user undo/redo depth (persisted on the branch, so it survives a refresh).
+    const undo = this.host ? this.host.service.undoDepth(seat.userId) : null;
+    seat.client.send("world.snapshot", undo ? { ...snap, undo: { ...undo, undoLabel: undo.undoLabel?.slice(0, 200) ?? null, redoLabel: undo.redoLabel?.slice(0, 200) ?? null } } : snap);
     seat.sentRevision = snap.revision;
   }
 

@@ -17,6 +17,7 @@ import {
   type OperationLog,
   type OperationsFile,
   recordOperation,
+  userStack,
   type RevisionManifest,
   type TerrainDescriptor,
   type UndoStacks,
@@ -231,6 +232,15 @@ function mergeAttribution(a: RevisionManifest["attribution"], b: RevisionManifes
 }
 // --- end branching
 
+/** Entries per list kept in the persisted undo / redo stacks. */
+export const UNDO_PERSIST_DEPTH = 50;
+
+interface PersistedUndo {
+  undo: Array<{ label: string; groupId?: string; operationIds: string[] }>;
+  redo: Array<{ label: string; groupId?: string; operationIds: string[] }>;
+  ops: Record<string, string>;
+}
+
 export class CommitService {
   readonly worldId: string;
   readonly branchId: string;
@@ -261,6 +271,10 @@ export class CommitService {
   private byRevision = new Map<number, StoredCommitResult>();
   private deleted = new Map<string, Entity>();
   private _undo: UndoStacks = createUndoStacks();
+  /** operationId -> revisionId, for operations referenced by undo stacks (persisted with them). */
+  private opRevision = new Map<string, string>();
+  /** Per-user serialised writes of the persisted undo stack (latest wins, never out of order). */
+  private undoWrites = new Map<string, Promise<void>>();
   private queue: Promise<unknown> = Promise.resolve();
   private buckets = new Map<string, TokenBucket>();
   private readonly userRate: { perSec: number; burst: number };
@@ -327,6 +341,7 @@ export class CommitService {
       svc.names.set(c.userId, c.displayName);
     }
     await svc.preload(o.preloadOperations ?? 50);
+    await svc.restoreUndo();
     return svc;
   }
 
@@ -347,8 +362,95 @@ export class CommitService {
         this.results.set(op.operationId, stored);
         this.byRevision.set(row.number, stored);
         this._undo = recordOperation(this._undo, op);
+        this.opRevision.set(op.operationId, row.id);
       }
     });
+  }
+
+  // -------------------------------------------------------------------------- undo persistence
+
+  /** Undo/redo depth of one user on this branch (sent in `world.snapshot`). */
+  undoDepth(userId: string): { undo: number; redo: number; undoLabel: string | null; redoLabel: string | null } {
+    const s = userStack(this._undo, userId);
+    return { undo: s.undo.length, redo: s.redo.length, undoLabel: s.undo[s.undo.length - 1]?.label ?? null, redoLabel: s.redo[s.redo.length - 1]?.label ?? null };
+  }
+
+  /**
+   * Restore persisted per-user stacks (written after every commit; bounded to the last
+   * {@link UNDO_PERSIST_DEPTH} entries per list). They replace what the preload window rebuilt, and
+   * operations they reference that fell outside that window are read back from their revisions.
+   */
+  private async restoreUndo(): Promise<void> {
+    let rows: Array<{ userId: string; stack: PersistedUndo }>;
+    try {
+      const r = await this.db.query<{ userId: string; stack: PersistedUndo }>(`SELECT user_id AS "userId", stack FROM undo_stacks WHERE world_id = $1 AND branch_id = $2`, [this.worldId, this.branchId]);
+      rows = r.rows;
+    } catch (err) {
+      this.logger?.warn("undo stacks not restored", { err, worldId: this.worldId, branchId: this.branchId });
+      return;
+    }
+    const need = new Map<string, Set<string>>(); // revisionId -> missing operation ids
+    for (const { stack } of rows) {
+      for (const e of [...(stack.undo ?? []), ...(stack.redo ?? [])])
+        for (const id of e.operationIds) {
+          if (getLoggedOperation(this.log, id)) continue;
+          const rev = stack.ops?.[id];
+          if (!rev) continue;
+          (need.get(rev) ?? need.set(rev, new Set()).get(rev)!).add(id);
+        }
+    }
+    const revs = [...need.keys()].slice(0, 200);
+    const docs = await Promise.all(revs.map((id) => this.disk.readRevision(id).catch(() => null)));
+    revs.forEach((rid, i) => {
+      for (const op of docs[i]?.operations?.operations ?? []) {
+        if (!need.get(rid)!.has(op.operationId)) continue;
+        this.log = appendOperation(this.log, op);
+        this.opRevision.set(op.operationId, rid);
+      }
+    });
+    let users = { ...this._undo.users };
+    for (const { userId, stack } of rows) {
+      const keep = (list: PersistedUndo["undo"]) => (list ?? []).filter((e) => Array.isArray(e.operationIds) && e.operationIds.length > 0).slice(-UNDO_PERSIST_DEPTH);
+      users = { ...users, [userId]: { undo: keep(stack.undo), redo: keep(stack.redo) } };
+      for (const [op, rev] of Object.entries(stack.ops ?? {})) if (!this.opRevision.has(op)) this.opRevision.set(op, rev);
+    }
+    this._undo = { ...this._undo, users };
+  }
+
+  /** Persist one user's stack after a commit (fire-and-forget; failures are logged, never fatal). */
+  private persistUndo(userId: string, revision: number): void {
+    const s = userStack(this._undo, userId);
+    const undo = s.undo.slice(-UNDO_PERSIST_DEPTH);
+    const redo = s.redo.slice(-UNDO_PERSIST_DEPTH);
+    const ops: Record<string, string> = {};
+    for (const e of [...undo, ...redo]) for (const id of e.operationIds) {
+      const rev = this.opRevision.get(id);
+      if (rev) ops[id] = rev;
+    }
+    const stack: PersistedUndo = { undo: undo.map((e) => ({ ...e, operationIds: [...e.operationIds] })), redo: redo.map((e) => ({ ...e, operationIds: [...e.operationIds] })), ops };
+    const prev = this.undoWrites.get(userId) ?? Promise.resolve();
+    const next = prev
+      .then(() =>
+        this.db.query(
+          `INSERT INTO undo_stacks (world_id, branch_id, user_id, stack, revision) VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (world_id, branch_id, user_id) DO UPDATE SET stack = EXCLUDED.stack, revision = EXCLUDED.revision, updated_at = now()
+           WHERE undo_stacks.revision <= EXCLUDED.revision`,
+          [this.worldId, this.branchId, userId, JSON.stringify(stack), revision],
+        ),
+      )
+      .then(
+        () => undefined,
+        (err: unknown) => this.logger?.warn("undo stack not persisted", { err: String(err), worldId: this.worldId, branchId: this.branchId }),
+      );
+    this.undoWrites.set(userId, next);
+    void next.then(() => {
+      if (this.undoWrites.get(userId) === next) this.undoWrites.delete(userId);
+    });
+  }
+
+  /** Wait for pending undo-stack writes (tests, graceful close). */
+  async flushUndo(): Promise<void> {
+    await Promise.all([...this.undoWrites.values()]);
   }
 
   get state(): WorldState {
@@ -428,6 +530,7 @@ export class CommitService {
   /** Wait for queued commits to finish (graceful shutdown). */
   async drain(): Promise<void> {
     await this.queue.catch(() => undefined);
+    await this.flushUndo();
   }
 
   private async findStored(operationId: string): Promise<StoredCommitResult | null> {
@@ -682,6 +785,9 @@ export class CommitService {
       this.pendingAttribution = []; // --- branching
       this.log = appendOperation(this.log, applied);
       this._undo = recordOperation(this._undo, applied);
+      this.opRevision.set(applied.operationId, revisionId);
+      if (this.opRevision.size > 10_000) this.opRevision.delete(this.opRevision.keys().next().value as string);
+      this.persistUndo(applied.actor.userId, applied.revision);
       this.results.set(applied.operationId, stored);
       this.byRevision.set(applied.revision, stored);
       if (this.byRevision.size > 2_000) this.byRevision.delete(Math.min(...this.byRevision.keys()));

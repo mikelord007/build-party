@@ -36,7 +36,7 @@ import type { WorldServices } from "../services.js";
 import type { BehaviourCompiler } from "./behaviour.js";
 import { buildContext, PLANNER_SYSTEM, REPAIR_SYSTEM } from "./context.js";
 import { fixturePlanner, fixtureRepair } from "./fixture-planner.js";
-import { ActArgs, ACT_TOOLS, Plan, type PlanStep, Repair, STEP_ID_RE } from "./plan.js";
+import { ACT_TOOLS, parseActArgs, Plan, type PlanStep, Repair, repairSchemaFor, STEP_ID_RE } from "./plan.js";
 import {
   addThreadMessage,
   type AgentJobState,
@@ -124,6 +124,10 @@ interface Run {
   usage: TokenUsage;
   done: Promise<void> | null;
   lastPush: number;
+  /** Last persisted work label per step (a changed label is persisted; fractions stay live-only). */
+  workLabels: Map<string, string>;
+  /** Persisted work labels this run (bounded). */
+  workPersisted: number;
   notes: string[];
 }
 
@@ -142,6 +146,9 @@ export interface HubEvent {
 const ACTIVE = new Set(["planning", "generating", "validating", "committing"]);
 /** AI provider failures surfaced as the protocol code `agentUnavailable` (provider down / not configured). */
 const AGENT_UNAVAILABLE_KINDS: ReadonlySet<string> = new Set(["not_configured", "auth", "rate_limit", "overloaded", "server", "network"]);
+/** Cap on persisted `work` label events per job run (labels change rarely; this bounds a chatty worker). */
+const MAX_PERSISTED_WORK_LABELS = 200;
+
 const NON_REPAIRABLE = new Set(["cancelled", "agentUnavailable", "highCostConfirmationRequired", "dailySpendUser", "dailySpendGlobal","providerNotConfigured","permissionDenied", "deadlineExceeded", "dependencyMissing", "worldUnavailable", "nothingToUndo", "noSelection", "noHitPoint"]);
 
 const sha = (s: string, n = 16) => createHash("sha256").update(s).digest("hex").slice(0, n);
@@ -338,6 +345,8 @@ export class AgentOrchestrator {
       usage: emptyUsage(),
       done: null,
       lastPush: 0,
+      workLabels: new Map(),
+      workPersisted: 0,
       notes: [],
     };
     this.running.set(leased.job.jobId, run);
@@ -554,10 +563,11 @@ export class AgentOrchestrator {
 
       if (plan.clarification && plan.steps.length === 0) {
         if (st.clarification) throw new JobFailure("needsClarification", "I still couldn't tell what to build. Try describing it differently.", false);
-        const clarification = { question: plan.clarification, askedAt: Date.now(), answer: null, answeredAt: null };
+        const candidates = clarificationCandidates(view, plan, job);
+        const clarification = { question: plan.clarification, askedAt: Date.now(), answer: null, answeredAt: null, candidates };
         await patchAgentState(db, job.jobId, { clarification, planMeta: meta, publicLabel: "Waiting for an answer" }, job.fence);
         await addThreadMessage(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: plan.clarification, jobId: job.jobId });
-        await this.publish(job, "clarification", { question: plan.clarification });
+        await this.publish(job, "clarification", { question: plan.clarification, candidates });
         run.st = { ...st, clarification };
         this.pushStatus(job, "Waiting for an answer");
         await this.park(run, "clarification");
@@ -778,9 +788,20 @@ export class AgentOrchestrator {
       lastJob: lastJob?.result ? { jobId: lastJob.jobId, roots: lastJob.result.roots, inverse: lastJob.result.inverse as Change[] } : null,
       progress: (f, label) => {
         const now = Date.now();
+        const lbl = label ? label.slice(0, 120) : null;
+        const fraction = Math.round(f * 100) / 100;
+        // A NEW label is persisted (replayed after a refresh and listed in the job detail as
+        // workLabels); fraction-only updates are throttled and live-only.
+        if (lbl && run.workLabels.get(step.id) !== lbl && run.workPersisted < MAX_PERSISTED_WORK_LABELS) {
+          run.workLabels.set(step.id, lbl);
+          run.workPersisted += 1;
+          run.lastPush = now;
+          void this.publish(job, "work", { stepId: step.id, fraction, label: lbl }, true);
+          return;
+        }
         if (now - run.lastPush < 400) return;
         run.lastPush = now;
-        void this.publish(job, "work", { stepId: step.id, fraction: Math.round(f * 100) / 100, label: label ? label.slice(0, 120) : null }, false);
+        void this.publish(job, "work", { stepId: step.id, fraction, label: lbl }, false);
       },
     };
     const out = await (def.execute as (a: unknown, c: ExecCtx) => Promise<StepOutput>)(parsed.value, ctx);
@@ -813,27 +834,50 @@ export class AgentOrchestrator {
     if (announced) await patchAgentState(this.o.db, job.jobId, { waitingOn: null }, job.fence);
   }
 
+  /**
+   * One repair: the fast model gets the plan, the failed step and the typed error, the same strict
+   * read tools as the planning call (incl. checkStepArgs), and an output schema whose stepId is an
+   * enum of this plan's steps. Repair arguments are validated with the same act-tool schemas as plan
+   * steps; invalid ones go back to the model once, with the errors naming the allowed values, before
+   * the job fails with repairInvalid.
+   */
   private async repairTurn(run: Run, plan: Plan, step: PlanStep, argsJson: string, err: ToolError, attempt: number): Promise<Repair> {
     const ai = this.o.ai;
     if ("error" in ai) throw new JobFailure(err.code, err.message, err.retryable);
     const failed = { stepId: step.id, tool: step.tool, argsJson, error: { code: err.code, message: err.message, hint: err.hint ?? null, details: err.details ?? null } };
     const mp = modelFor(ai.models, "fast");
-    const res = await ai.provider.run<Repair>({
-      ...(mp.model ? { model: mp.model } : {}),
-      effort: mp.effort,
-      ...(ai.provider.id === "fixture" ? { fixture: async () => fixtureRepair({ failed: step, argsJson, code: err.code, details: err.details, plan, attempt }) } : {}),
-      system: REPAIR_SYSTEM,
-      context: `Plan:\n${JSON.stringify({ intent: plan.intent, steps: plan.steps, successConditions: plan.successConditions })}\n\nFailed step:\n${JSON.stringify(failed).slice(0, 6000)}`,
-      messages: [{ role: "user", text: `Step ${step.id} failed with ${err.code}. Return one repair.` }],
-      tools: [],
-      allowedPermissions: [],
-      output: { name: "repair", schema: Repair },
-      limits: { maxToolCalls: 0, maxOutputTokens: 4000, maxIterations: 2, deadlineAt: Math.min(run.deadlineAt, Date.now() + 60_000), signal: run.ctl.signal },
-    });
-    if (run.st.planMeta) this.addRepairTurn(run.st.planMeta, res);
-    run.usage = addUsage(run.usage, res.usage);
-    await this.billTurn(run, `repair-${step.id}-${attempt}${run.job.retryCount ? `-r${run.job.retryCount}` : ""}`, res);
-    return res.output;
+    const byId = new Map(plan.steps.map((s) => [s.id, s]));
+    const view = this.view(run);
+    const messages: ChatMessage[] = [{ role: "user", text: `Step ${step.id} failed with ${err.code}. Return one repair.` }];
+    let lastError = "";
+    let lastRepair: Repair | null = null;
+    for (let round = 0; round < 2; round++) {
+      const res = await ai.provider.run<Repair>({
+        ...(mp.model ? { model: mp.model } : {}),
+        effort: mp.effort,
+        ...(ai.provider.id === "fixture" ? { fixture: async () => fixtureRepair({ failed: step, argsJson, code: err.code, details: err.details, plan, attempt }) } : {}),
+        system: REPAIR_SYSTEM,
+        context: `Plan:\n${JSON.stringify({ intent: plan.intent, steps: plan.steps, successConditions: plan.successConditions })}\n\nFailed step:\n${JSON.stringify(failed).slice(0, 6000)}`,
+        messages,
+        tools: readTools(() => view),
+        allowedPermissions: ["read"],
+        output: { name: "repair", schema: repairSchemaFor(plan) },
+        limits: { maxToolCalls: 4, maxOutputTokens: 4000, maxIterations: 4, deadlineAt: Math.min(run.deadlineAt, Date.now() + 60_000), signal: run.ctl.signal },
+      });
+      if (run.st.planMeta) this.addRepairTurn(run.st.planMeta, res);
+      run.usage = addUsage(run.usage, res.usage);
+      await this.billTurn(run, `repair-${step.id}-${attempt}${round ? `-v${round}` : ""}${run.job.retryCount ? `-r${run.job.retryCount}` : ""}`, res);
+      const repair = res.output;
+      lastRepair = repair;
+      if (repair.action !== "retry") return repair;
+      const target = byId.get(repair.stepId) ?? step;
+      const parsed = parseActArgs(target.tool, repair.argsJson);
+      if (parsed.ok) return { ...repair, stepId: target.id };
+      lastError = `arguments for ${target.tool} (step ${target.id}): ${parsed.error}`;
+      this.o.logger.warn("repair rejected", { jobId: run.job.jobId, stepId: target.id, error: lastError.slice(0, 300) });
+      messages.push({ role: "assistant", text: JSON.stringify(repair).slice(0, 8000) }, { role: "user", text: `Your repair was rejected by the server: ${lastError.slice(0, 1500)}. Return a corrected repair (use checkStepArgs to validate argsJson first).` });
+    }
+    throw new JobFailure("repairInvalid", `The repair produced invalid arguments: ${lastError}`.slice(0, 480), true, { stepId: lastRepair?.stepId ?? step.id });
   }
 
   // ---------------------------------------------------------------------------------- validate
@@ -1143,15 +1187,44 @@ export class AgentOrchestrator {
 // ---------------------------------------------------------------------------------------------
 
 export function parseArgs(tool: PlanStep["tool"], argsJson: string): { ok: true; value: unknown } | { ok: false; error: string } {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(argsJson);
-  } catch {
-    return { ok: false, error: "argsJson is not valid JSON" };
+  return parseActArgs(tool, argsJson);
+}
+
+export interface ClarificationCandidate {
+  id: string;
+  label: string;
+  position: [number, number, number];
+}
+
+/**
+ * Entities the clarifying question is about, for the client to highlight: the plan's
+ * affectedEntityIds, then the player's selection; with neither, root entities near the aimed point
+ * whose name / tags share a word with the prompt. Only entities that exist at the pinned revision.
+ */
+export function clarificationCandidates(view: WorldView, plan: Plan, job: JobRecord, max = 8): ClarificationCandidate[] {
+  const st = view.state;
+  const ids: string[] = [];
+  const push = (id: string) => {
+    if (st.entities[id] && !ids.includes(id) && ids.length < max) ids.push(id);
+  };
+  for (const id of plan.affectedEntityIds) push(id);
+  for (const s of job.selection.selected) push(s.id);
+  if (ids.length === 0) {
+    const words = new Set((job.prompt.toLowerCase().match(/[a-z]{3,}/g) ?? []).map((w) => w.replace(/s$/, "")));
+    const at = job.selection.hit?.point ?? job.selection.player?.position ?? null;
+    if (at && words.size) {
+      for (const id of view.nearby([at[0]!, at[1]!, at[2]!], 60, 60)) {
+        const e = st.entities[id]!;
+        if (e.parent !== null) continue;
+        const hay = [e.name, e.type, ...e.tags].join(" ").toLowerCase().match(/[a-z]{3,}/g) ?? [];
+        if (hay.some((w) => words.has(w.replace(/s$/, "")))) push(id);
+      }
+    }
   }
-  const r = (ActArgs[tool] as unknown as { safeParse(x: unknown): { success: boolean; data?: unknown; error?: { issues: Array<{ path: PropertyKey[]; message: string }> } } }).safeParse(raw);
-  if (!r.success) return { ok: false, error: (r.error?.issues ?? []).slice(0, 3).map((i) => `${i.path.map(String).join(".") || "(root)"}: ${i.message}`).join("; ") };
-  return { ok: true, value: r.data };
+  return ids.map((id) => {
+    const c = view.entityCentre(id);
+    return { id, label: (st.entities[id]!.name || st.entities[id]!.type).slice(0, 80), position: [Math.round(c[0] * 100) / 100, Math.round(c[1] * 100) / 100, Math.round(c[2] * 100) / 100] };
+  });
 }
 
 /** Server-side plan validation (structure, DAG, typed arguments, permissions). */

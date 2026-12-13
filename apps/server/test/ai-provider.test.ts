@@ -12,7 +12,7 @@ import { FIXTURE_LABEL, FixtureProvider } from "../src/ai/fixture.js";
 import { AgentError } from "../src/ai/provider.js";
 import { checkAnthropicRequestBudget, lintPortableSchema, toAnthropicSchema } from "../src/ai/schema.js";
 import { loadConfig } from "../src/config/config.js";
-import { Plan, Repair } from "../src/orchestrator/plan.js";
+import { Plan, Repair, repairSchemaFor } from "../src/orchestrator/plan.js";
 import { readTools } from "../src/orchestrator/tools.js";
 import { as, newGuest, testConfig } from "./helpers.js";
 import { landmarks, selection, startAgentServer, stateOf, submit, waitJob, type AgentServer } from "./agents-helpers.js";
@@ -63,6 +63,10 @@ describe("provider selection", () => {
       expect(lint.errors).toEqual([]);
     }
     expect(checkAnthropicRequestBudget(toolSchemas, toAnthropicSchema(Plan))).toEqual([]);
+    // The repair turn sends the same strict read tools plus its per-plan output schema.
+    const repairOut = toAnthropicSchema(repairSchemaFor({ steps: [{ id: "castle" }, { id: "towers" }, { id: "check-gate" }] }));
+    expect(lintPortableSchema(repairOut, { target: "anthropic" }).errors).toEqual([]);
+    expect(checkAnthropicRequestBudget(toolSchemas, repairOut)).toEqual([]);
   });
 });
 

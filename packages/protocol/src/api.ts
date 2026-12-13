@@ -31,7 +31,29 @@ export const CreateWorldRequest = z.strictObject({
 });
 export type CreateWorldRequest = z.infer<typeof CreateWorldRequest>;
 
-export const CreateWorldResponse = z.strictObject({ worldId: WorldId, branchId: BranchId, revision: RevisionNumber });
+/**
+ * One step of world creation, in order: `disk` (world disk created), `seed` (starter island committed
+ * as revision 1), `room` (the world can be opened; its live room starts on the first join), `agent`
+ * (pending: the creator's agent builds the prompt's pieces as separate jobs). Also streamed as SSE
+ * `step` events when POST /api/worlds is called with `Accept: text/event-stream`.
+ */
+export const WorldCreateStep = z.strictObject({
+  key: z.enum(["disk", "seed", "room", "agent"]),
+  label: z.string().min(1).max(120),
+  status: z.enum(["done", "pending", "failed"]),
+  /** Time this step took on the server (null when pending). */
+  ms: z.number().int().min(0).nullable(),
+  detail: z.string().max(200).nullable(),
+});
+export type WorldCreateStep = z.infer<typeof WorldCreateStep>;
+
+export const CreateWorldResponse = z.strictObject({
+  worldId: WorldId,
+  branchId: BranchId,
+  revision: RevisionNumber,
+  /** Additive: the creation steps (see {@link WorldCreateStep}). */
+  steps: z.array(WorldCreateStep).max(8).optional(),
+});
 export type CreateWorldResponse = z.infer<typeof CreateWorldResponse>;
 
 // ---------------------------------------------------------------------------------------------

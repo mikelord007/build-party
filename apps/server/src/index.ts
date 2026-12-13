@@ -10,7 +10,7 @@ export { createLogger, createMemoryLogger, silentLogger, type Logger, type LogLe
 export { createRedactor, REDACTED, type Redactor } from "./log/redact.js";
 
 export { createDb, type Db, type Queryable, isUniqueViolation, isSerializationFailure } from "./db/db.js";
-export { startEmbeddedPostgres, findFreePort, type EmbeddedPostgresHandle, type EmbeddedPostgresOptions } from "./db/embedded.js";
+export { startEmbeddedPostgres, findFreePort, sweepStaleTempClusters, stopEmbeddedPostgresAt, postmasterPid, type EmbeddedPostgresHandle, type EmbeddedPostgresOptions, type SweepResult } from "./db/embedded.js";
 export { migrate, loadMigrations, resetSchema, MIGRATIONS_DIR } from "./db/migrate.js";
 export * as heads from "./db/repos/heads.js";
 export * as jobs from "./db/repos/jobs.js";

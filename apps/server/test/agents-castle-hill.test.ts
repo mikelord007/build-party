@@ -3,16 +3,17 @@
  * rules, not a model) with the real worker: generateStructure places the castle on the hilltop facing
  * the player (standing in the village) and the orchestrator commits ALL of placement's site works
  * (foundation flatten, graded approach ramp, path paint) with the castle. The entranceUsable check
- * must PASS (no "couldn't confirm" note), and a player then walks over the wire (player.input at
- * 30 Hz) from the village up the ramp, over the drawbridge, into the courtyard of the committed world.
- * Only the start position uses the server teleport seam.
+ * must PASS (no "couldn't confirm" note), and a player then walks over the wire (player.input, one
+ * input per server tick) from the village up the ramp, over the drawbridge, into the courtyard of the
+ * committed world. Each leg's budget is in server ticks (inputs the room simulated), not wall-clock
+ * time, so a loaded machine is slower but not flakier. Only the start position uses the teleport seam.
  */
 import { buildTerrain, heightAt } from "@buildparty/simulation";
 import { resolveAnchor } from "@buildparty/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { as, newGuest } from "./helpers.js";
 import { events, landmarks, selection, startAgentServer, stateOf, submit, waitJob, type AgentServer } from "./agents-helpers.js";
-import { charOf, type GameClient, place, type V3, walkTo } from "./gameplay-helpers.js";
+import { charOf, type GameClient, place, type V3, walkToTicks } from "./gameplay-helpers.js";
 import { joinWorld } from "./world-helpers.js";
 
 let s: AgentServer;
@@ -76,19 +77,20 @@ describe("castle on the hill (agent job, fixture planner, real worker)", () => {
     const A = Object.assign(joined, { guest: owner, userId: owner.userId, sessionId: joined.room.sessionId, seq: 1 }) as GameClient;
     const hf = buildTerrain(st.terrain.descriptor, st.terrain.edits).heightfield;
     await place(A, [village[0], heightAt(hf, village[0], village[2]) + 0.3, village[2]], 600);
+    // Budgets in server ticks at 30 Hz (same simulated time as the former 60 / 20 / 15 / 15 s windows).
     const route: [string, V3, number][] = [
-      ["ramp foot", ramp.to, 60_000],
-      ["entrance (ramp top)", entrance, 20_000],
-      ["gate passage", gateInside, 15_000],
-      ["courtyard", courtyard, 15_000],
+      ["ramp foot", ramp.to, 1_800],
+      ["entrance (ramp top)", entrance, 600],
+      ["gate passage", gateInside, 450],
+      ["courtyard", courtyard, 450],
     ];
-    for (const [label, target, ms] of route) {
-      const ok = await walkTo(A, target, ms, label === "courtyard" ? 1.5 : 2.0);
+    for (const [label, target, maxTicks] of route) {
+      const r = await walkToTicks(A, target, maxTicks, label === "courtyard" ? 1.5 : 2.0);
       const c = charOf(A).position as V3;
-      expect(ok, `${label}: player stopped at ${c.map((v) => v.toFixed(2)).join(", ")} (target ${target.map((v) => v.toFixed(2)).join(", ")})`).toBe(true);
+      expect(r.done, `${label}: player stopped at ${c.map((v) => v.toFixed(2)).join(", ")} after ${r.ticks} ticks (target ${target.map((v) => v.toFixed(2)).join(", ")})`).toBe(true);
     }
     const end = charOf(A).position as V3;
     expect(Math.hypot(end[0] - courtyard[0], end[2] - courtyard[2])).toBeLessThan(1.5);
     expect(Math.abs(end[1] - courtyard[1])).toBeLessThan(1.0);
-  }, 300_000);
+  }, 600_000);
 });

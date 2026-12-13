@@ -121,7 +121,14 @@ describe.skipIf(!LIVE)("FULL LIVE: Claude plans, Archil sandbox builds, Archil d
       // Viewer stands south of the hill looking north (+Z).
       const player = { position: [hill[0], hill[1], hill[2] - 50] as V3, facingYawDeg: 0 };
 
+      // Spend guard: stop before the next prompt once this attempt's Claude spend passes the budget.
+      const SPEND_CAP_USD = 0.3;
+      let spentUsd = 0;
       const run = async (label: string, prompt: string, sel: unknown) => {
+        if (spentUsd > SPEND_CAP_USD) {
+          result.stoppedBySpendGuard = { beforeStep: label, spentUsd };
+          throw new Error(`spend guard: $${spentUsd.toFixed(3)} > $${SPEND_CAP_USD} before "${label}"`);
+        }
         const head = (await stateOf(s, worldId)).head.revision;
         const t0 = Date.now();
         const j = await submit(s.baseUrl, owner, worldId, { prompt, selection: sel, baseRevision: head });
@@ -144,6 +151,7 @@ describe.skipIf(!LIVE)("FULL LIVE: Claude plans, Archil sandbox builds, Archil d
           usageLedger: rows.map((r) => ({ category: r.category, inputTokens: Number(r.input_tokens), outputTokens: Number(r.output_tokens), costUsd: Number(r.estimated_cost_micros) / 1e6 })),
         };
         jobs.push(rec);
+        spentUsd += rec.usageLedger.reduce((n, u) => n + u.costUsd, 0);
         timings[`job:${label}`] = Date.now() - t0;
         return { job, jobId: j.jobId };
       };
@@ -174,7 +182,13 @@ describe.skipIf(!LIVE)("FULL LIVE: Claude plans, Archil sandbox builds, Archil d
       const towersJob = await run("towers", "put two little towers beside the gate but leave room for horses", selection({ revision: st.head.revision, player }));
       expect(towersJob.job.status).toBe("applied");
       st = await stateOf(s, worldId);
-      const towers = Object.values(st.state.entities).filter((e) => e.author.jobId === towersJob.jobId && e.parent === null);
+      // composePrefab makes ONE composite root whose parts are the towers (as in agents-gameplay.test.ts);
+      // a plan that placed separate roots is accepted too.
+      const towerRoots = Object.values(st.state.entities).filter((e) => e.author.jobId === towersJob.jobId && e.parent === null);
+      let towerParts = Object.values(st.state.entities).filter((e) => e.parent !== null && towerRoots.some((r) => r.id === e.parent));
+      if (towerParts.length > 2 && towerParts.filter((e) => /tower/i.test(`${e.name} ${e.tags.join(" ")}`)).length >= 2) towerParts = towerParts.filter((e) => /tower/i.test(`${e.name} ${e.tags.join(" ")}`));
+      const towers = towerParts.length >= 2 ? towerParts : towerRoots;
+      result.towerRoots = towerRoots.map((e) => ({ id: e.id, name: e.name }));
       result.towers = towers.map((e) => ({ id: e.id, name: e.name, colour: e.material.baseColour, position: worldTransform(st.state, e.id).position }));
       expect(towers.length).toBeGreaterThanOrEqual(2);
       const pair = towers.slice(0, 2);

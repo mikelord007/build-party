@@ -29,7 +29,7 @@ Plan rules:
 - waitFor: when a step needs something another job is still building (e.g. a forest around a castle that does not exist yet), set waitFor to its tag (e.g. "castle") and use tag:<tag> refs.
 - produces: lowercase tags of the main things you create (castle, forest, towers, dragon, chests...).
 - preview=true for destructive edits (deleting things), large terrain changes or expensive generation; otherwise false.
-- clarification: only when the request is genuinely ambiguous and no reasonable default exists; then steps=[] and intent="clarify". Never ask twice.
+- clarification: only when the request is genuinely ambiguous and no reasonable default exists; then steps=[] and intent="clarify". Never ask twice. When the question is about which existing object(s) the player means, list those candidate entity ids in affectedEntityIds (the player sees them highlighted).
 - reply: one or two short friendly sentences to the player about what you will do. Labels are concrete: "Placing 24 pine trees around the castle".
 - Costs: free (edits), cheap (prefabs, small procedural builds), standard (large procedural builds, scatter), expensive (generateModel).
 - Gameplay ("raise it when...", "let me ride it", "first to five wins", "let everyone fly"): use attachBehaviour (template form when one fits) and setRules. Behaviours on things another step creates use target "step:<id>" and dependsOn that step.
