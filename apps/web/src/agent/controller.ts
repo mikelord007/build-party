@@ -16,6 +16,10 @@ import { AgentApi, AgentApiError, refusalCopy } from "./api";
 import { boxCentre, freezeForSubmit, sanitiseBox, targetArea, unionBoxes } from "./freeze";
 import { ACTIVE, type JobModel, RUNNING, applyEvent, applyProgress, applySummary, applyView, currentLabel, emptyModel, labelSource, noteShown, uiState } from "./model";
 import type { AgentEvent, AgentUsage, Box, JobProvider, JobSummary, OwnJob, PublicJob, SubmitRequest, ThreadMessage } from "./types";
+import { highCostEstimateOf } from "../branching/api"; // branching: high-cost confirmation
+import { askHighCost, DECLINED_COPY } from "../branching/highCost";
+import { flyToBounds } from "../branching/cameraFly";
+import { effectiveReducedMotion, settingsStore } from "../lib/settings";
 
 export interface PendingPrompt {
   id: string;
@@ -476,7 +480,15 @@ export class AgentController {
       return req.jobId;
     } catch (e) {
       const err = e instanceof AgentApiError ? e : new AgentApiError("server", String(e), null, null, null, null, null);
-      const text = refusalCopy(err);
+      // branching: high-cost confirmation (402) -> ask with the server's estimate, resend confirmed.
+      const estimate = (req as { confirmHighCost?: boolean }).confirmHighCost ? null : highCostEstimateOf(err);
+      const declined = estimate ? !(await askHighCost(estimate, req.prompt)) : false;
+      if (estimate && !declined) {
+        const confirmed = { ...req, confirmHighCost: true } as SubmitRequest;
+        this.requests.set(req.jobId, confirmed);
+        return this.send(confirmed);
+      }
+      const text = declined ? DECLINED_COPY : refusalCopy(err);
       this.set((s) => {
         const { [req.jobId]: _gone, ...jobs } = s.jobs;
         return {
@@ -629,7 +641,7 @@ export class AgentController {
     const m = this.store.get().jobs[jobId];
     if (!m) return;
     const b = this.resultBox(m);
-    if (b) this.view.camera.frame(boxCentre(b));
+    if (b) flyToBounds(this.view, b, { reducedMotion: effectiveReducedMotion(settingsStore.get()) }); // branching: smooth framing
   }
 
   // ------------------------------------------------------------------------------------ debug

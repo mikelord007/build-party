@@ -3,6 +3,7 @@
  *   /                Home
  *   /sandbox         Offline single-player sandbox (internal dev route; join card first)
  *   /w/:id           A shared world on the server (live room)
+ *   /play/:releaseId A published game: card, Play (release room, player role), Remix, family tree
  *   /join#token      Invite: inspect, pick name / look, redeem, enter (/join/:code kept for old links)
  *   /recover#token   Owner recovery link
  *   /dev/components  Static component gallery with fixtures
@@ -19,6 +20,7 @@ const WorldEntry = lazy(() => import("./routes/WorldEntry"));
 const JoinRoute = lazy(() => import("./routes/WorldEntry").then((m) => ({ default: m.JoinRoute })));
 const RecoverRoute = lazy(() => import("./routes/WorldEntry").then((m) => ({ default: m.RecoverRoute })));
 const DevComponents = lazy(() => import("./routes/DevComponents"));
+const PlayRoute = lazy(() => import("./gallery/PlayRoute"));
 
 class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   override state = { error: null as Error | null };
@@ -57,6 +59,7 @@ export function App() {
   if (path === "/") page = <Home />;
   else if (path === "/sandbox") page = <SandboxRoute />;
   else if ((m = match("/w/:id", path))) page = <WorldEntry worldId={m.id!} />;
+  else if ((m = match("/play/:releaseId", path))) page = <PlayRoute key={m.releaseId} releaseId={m.releaseId!} />;
   else if (path === "/join") page = <JoinRoute />;
   else if ((m = match("/join/:code", path))) page = <JoinRoute legacyCode={m.code!} />;
   else if (path === "/recover") page = <RecoverRoute />;

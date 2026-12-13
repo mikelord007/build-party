@@ -1,13 +1,13 @@
 /** Home (spec 1): logo, "What do you want to play?", prompt card, editable examples, recent worlds, discover. */
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import type { GalleryCard as GalleryCardData } from "@buildparty/protocol";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Link, navigate } from "../lib/router";
 import { Button } from "../ui/primitives";
 import { Icon } from "../ui/icons";
-import { loadRecent, relativeTime } from "../lib/time";
 import { personStore } from "../lib/identity";
 import { useStore } from "../lib/store";
-import { GalleryCard } from "../components/GalleryCard";
+import { Discover } from "../gallery/Discover";
+import { MyWorlds } from "../gallery/MyWorlds";
+import { CreateProgress } from "../gallery/CreateProgress";
 
 export const EXAMPLES = [
   "Make a low-poly medieval island with a castle on the hill, a village, a forest and a lake at sunset.",
@@ -38,14 +38,6 @@ const loadApi = () => import("../lib/apiClient");
 const loadErrors = () => import("../lib/api");
 const loadIdentity = () => import("../net/identity");
 
-interface RecentTile {
-  id: string;
-  title: string;
-  editedAt: number;
-  meta: string;
-  href: string;
-}
-
 export function Home() {
   const person = useStore(personStore);
   const online = useOnline();
@@ -54,36 +46,6 @@ export function Home() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const localRecent = useMemo(() => loadRecent(), []);
-  const [serverRecent, setServerRecent] = useState<RecentTile[] | null>(null);
-  useEffect(() => {
-    let live = true;
-    void loadApi()
-      .then(async ({ api }) => ((await api.session()) ? api.listWorlds() : []))
-      .then(
-        (list) => live && setServerRecent(list.map((w) => ({ id: w.worldId, title: w.title, editedAt: Date.parse(w.lastOpenedAt ?? w.updatedAt), meta: w.role === "owner" ? "Yours" : `By ${w.ownerName}`, href: `/w/${w.worldId}` }))),
-        () => live && setServerRecent([]),
-      );
-    return () => {
-      live = false;
-    };
-  }, []);
-  const recent: RecentTile[] = [
-    ...(serverRecent ?? []),
-    ...localRecent.filter((w) => w.id === "wld_sandbox").map((w) => ({ id: w.id, title: `${w.title} (local)`, editedAt: w.editedAt, meta: "Local sandbox", href: "/sandbox" })),
-  ].sort((a, b) => b.editedAt - a.editedAt);
-  const [gallery, setGallery] = useState<{ state: "loading" } | { state: "ok"; cards: GalleryCardData[] } | { state: "error" }>({ state: "loading" });
-
-  const loadGallery = () => {
-    setGallery({ state: "loading" });
-    void loadApi()
-      .then(({ api }) => api.gallery())
-      .then(
-      (cards) => setGallery({ state: "ok", cards }),
-      () => setGallery({ state: "error" }),
-    );
-  };
-  useEffect(loadGallery, []);
 
   useEffect(() => {
     if (window.matchMedia?.("(min-width: 1024px) and (pointer: fine)").matches) field.current?.focus();
@@ -201,6 +163,7 @@ export function Home() {
                 {creating ? "Creating…" : "Create World"}
               </Button>
             </div>
+            {creating && <CreateProgress />}
             {createError && (
               <p className="inline-error" role="alert">
                 <Icon.X size={16} /> {createError}
@@ -230,60 +193,9 @@ export function Home() {
           </p>
         </section>
 
-        {recent.length > 0 && (
-          <section id="recent" className="home__section" aria-labelledby="recent-title">
-            <div className="section-head">
-              <h2 id="recent-title">Jump back in</h2>
-              <a href="#recent">All your worlds</a>
-            </div>
-            <ul className="tiles">
-              {recent.slice(0, 8).map((w) => (
-                <li key={w.id}>
-                  <Link className="tile" href={w.href} aria-label={`${w.title}, opened ${relativeTime(w.editedAt)}`} data-testid="recent-world">
-                    <span className="tile__thumb" aria-hidden="true" />
-                    <span className="tile__title">{w.title}</span>
-                    <span className="tile__meta">Opened {relativeTime(w.editedAt)}</span>
-                    <span className="tile__meta">{w.meta}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        <MyWorlds />
 
-        <section id="discover" className="home__section" aria-labelledby="discover-title">
-          <div className="section-head">
-            <h2 id="discover-title">Discover public games</h2>
-            <a href="#discover">See all</a>
-          </div>
-          {gallery.state === "loading" && (
-            <ul className="cards">
-              {[0, 1, 2, 3].map((i) => (
-                <li key={i} className="skeleton" aria-hidden="true" />
-              ))}
-            </ul>
-          )}
-          {gallery.state === "error" && (
-            <div className="empty">
-              <p>We couldn't load public games.</p>
-              <Button onClick={loadGallery}>Try again</Button>
-            </div>
-          )}
-          {gallery.state === "ok" && gallery.cards.length === 0 && (
-            <div className="empty">
-              <p>Nothing published yet. Public games will show up here.</p>
-            </div>
-          )}
-          {gallery.state === "ok" && gallery.cards.length > 0 && (
-            <ul className="cards">
-              {gallery.cards.map((c) => (
-                <li key={c.releaseId}>
-                  <GalleryCard card={c} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        <Discover />
       </main>
       <footer className="home__footer">
         <img src="/brand/symbol-mono.svg" alt="" aria-hidden="true" width={24} height={24} />

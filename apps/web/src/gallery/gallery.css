@@ -1,0 +1,537 @@
+/* Gallery, play page, remix and lineage (src/gallery). Tokens only (tokens.css); builds on the
+   existing .gcard / .tile / .cards / .skeleton / .empty / .lt__* classes in app.css. */
+
+/* ----------------------------------------------------------------------------- shared */
+.gal-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Cover: real thumbnail, or a faceted placeholder in a brand tone with the title's initial. */
+.gal-cover {
+  --c-hi: var(--bp-coral-300);
+  --c-mid: var(--bp-coral-500);
+  --c-lo: var(--bp-coral-700);
+  --c-ink: var(--bp-cream);
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: inherit;
+  container-type: inline-size;
+  background:
+    linear-gradient(152deg, color-mix(in srgb, var(--c-hi) 55%, transparent) 0 34%, transparent 34%),
+    linear-gradient(208deg, transparent 0 58%, color-mix(in srgb, var(--c-lo) 70%, transparent) 58%),
+    linear-gradient(118deg, transparent 0 66%, color-mix(in srgb, var(--bp-dusk-900) 35%, transparent) 66%),
+    linear-gradient(165deg, var(--c-mid), var(--bp-dusk-700));
+}
+.gal-cover--teal {
+  --c-hi: var(--bp-teal-300);
+  --c-mid: var(--bp-teal-500);
+  --c-lo: var(--bp-teal-700);
+}
+.gal-cover--violet {
+  --c-hi: var(--bp-violet-300);
+  --c-mid: var(--bp-violet-500);
+  --c-lo: var(--bp-violet-700);
+}
+.gal-cover--gold {
+  --c-hi: var(--bp-gold-300);
+  --c-mid: var(--bp-gold-500);
+  --c-lo: var(--bp-gold-700);
+  --c-ink: var(--bp-ink);
+}
+.gal-cover__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.gal-cover__initial {
+  font-family: var(--font-display);
+  font-weight: var(--weight-semibold);
+  font-size: clamp(1.25rem, 22cqi, 3.5rem);
+  line-height: 1;
+  color: var(--c-ink);
+  text-shadow: var(--text-shadow-world);
+}
+.gal-cover.is-gone {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+
+/* Indeterminate progress: a sliding segment; under reduced motion an opacity pulse (11.2). */
+.gal-working {
+  margin-top: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.gal-working__bar {
+  position: relative;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+.gal-working__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  border-radius: inherit;
+  background: var(--action-primary);
+  animation: gal-slide 1.6s var(--ease-in-out) infinite;
+}
+@keyframes gal-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(270%);
+  }
+}
+@keyframes gal-pulse {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.gal-working__line {
+  margin: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.gal-working__time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+/* Skeletons: the shared faceted shimmer, but none at all under reduced motion (spec 1.3). */
+.gal-skeleton {
+  list-style: none;
+}
+.gal-skeleton--node {
+  display: inline-block;
+  width: 120px;
+  height: 96px;
+  aspect-ratio: auto;
+  margin: var(--space-2) var(--space-2) 0 0;
+  border-radius: var(--radius-md);
+}
+
+/* ----------------------------------------------------------------------------- gallery cards */
+.gal-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  transition:
+    transform var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+.gal-card:hover,
+.gal-card:focus-within {
+  border-color: var(--border-default);
+  transform: translateY(calc(var(--motion-distance-sm, 6px) * -0.5));
+}
+.gal-card__thumb {
+  position: relative;
+  display: block;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  overflow: hidden;
+}
+.gal-card .gcard__body {
+  flex: 1;
+}
+.gal-card .gcard__title,
+.gal-card .gcard__meta {
+  margin: 0;
+}
+.gal-card .gcard__actions {
+  margin-top: auto;
+  padding-top: var(--space-2);
+}
+.gal-card__title-link {
+  color: inherit;
+  text-decoration: none;
+}
+.gal-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+.gal-more__error {
+  margin: 0;
+  color: var(--status-danger);
+  font-size: var(--text-sm);
+}
+
+/* ----------------------------------------------------------------------------- my worlds tiles */
+.gal-tile__thumb {
+  position: relative;
+  display: block;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  margin-bottom: var(--space-2);
+}
+.gal-tile:hover .gal-cover,
+.gal-tile:focus-visible .gal-cover {
+  filter: brightness(1.08);
+}
+.gal-tile .tile__meta .badge {
+  margin-left: var(--space-1);
+}
+
+/* ----------------------------------------------------------------------------- play page */
+.gal-play {
+  position: relative;
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-6);
+  border-radius: var(--radius-xl);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-4);
+  color: var(--text-primary);
+}
+.gal-play--notice {
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+}
+.gal-play__home {
+  align-self: flex-start;
+  display: inline-flex;
+  margin-bottom: var(--space-2);
+}
+.gal-play__cover {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  margin-bottom: var(--space-2);
+}
+.gal-play__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-3xl);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+.gal-play__by,
+.gal-play__meta,
+.gal-play__line,
+.gal-play__desc {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.gal-play__desc {
+  color: var(--text-primary);
+  font-size: var(--text-lg);
+}
+.gal-play__meta {
+  font-size: var(--text-sm);
+}
+.gal-play__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+.gal-play--notice .gal-play__actions {
+  justify-content: center;
+}
+
+/* ----------------------------------------------------------------------------- lineage tree (7.8) */
+.gal-lt {
+  position: relative;
+  container-type: inline-size;
+}
+.gal-lt__scroll {
+  overflow-x: auto;
+  padding: var(--space-2) var(--space-1) var(--space-3);
+}
+.gal-lt__tree,
+.gal-lt__group {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.gal-lt__tree {
+  --mid: 52px; /* padding 4 + half the 96 px node: where connectors meet a node */
+  width: max-content;
+  min-width: 100%;
+}
+.gal-lt__item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  padding-block: 4px;
+  outline: none;
+}
+.gal-lt__group {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: -4px 0 0 16px;
+}
+.gal-lt__group::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  top: var(--mid);
+  width: 16px;
+  border-top: 2px solid var(--border-strong);
+}
+.gal-lt__group > .gal-lt__item {
+  padding-left: 40px;
+}
+.gal-lt__group > .gal-lt__item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: var(--mid);
+  width: 40px;
+  border-top: 2px solid var(--border-strong);
+  border-top-left-radius: 0;
+}
+.gal-lt__group > .gal-lt__item.is-remix::before {
+  border-top-style: dashed;
+}
+.gal-lt__group > .gal-lt__item::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--border-strong);
+}
+.gal-lt__group > .gal-lt__item:first-child::after {
+  top: var(--mid);
+}
+.gal-lt__group > .gal-lt__item:last-child::after {
+  bottom: auto;
+  height: var(--mid);
+}
+.gal-lt__group > .gal-lt__item:only-child::after {
+  display: none;
+}
+.gal-lt__edge {
+  position: absolute;
+  left: 6px;
+  top: calc(var(--mid) - 17px);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.gal-lt__node {
+  flex: none;
+  height: 96px;
+  overflow: hidden;
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+.gal-lt__node:hover,
+.gal-lt__node.is-open {
+  background: var(--surface-hover);
+}
+.gal-lt__item:focus-visible > .gal-lt__node {
+  box-shadow: var(--focus-ring);
+}
+.gal-lt__item:focus-visible > .gal-lt__node.is-here {
+  box-shadow: 0 0 0 1px var(--bp-gold-500), var(--focus-ring);
+}
+.gal-lt__node.is-locked {
+  color: var(--text-secondary);
+  border-style: dashed;
+}
+.gal-lt__thumb.gal-cover,
+.gal-lt__lock {
+  flex: none;
+  width: 100%;
+  height: 36px;
+  aspect-ratio: auto;
+  border-radius: var(--radius-xs);
+}
+.gal-lt__thumb .gal-cover__initial {
+  font-size: var(--text-lg);
+}
+.gal-lt__lock {
+  display: grid;
+  place-items: center;
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+}
+.gal-lt__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.gal-lt__title,
+.gal-lt__text .lt__who {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gal-lt__more {
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+}
+.gal-lt__note {
+  margin: 0 var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.gal-lt-pop {
+  position: absolute;
+  width: min(280px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: gal-pop-in var(--duration-base) var(--ease-out);
+}
+@keyframes gal-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-distance-sm, 6px)) scale(0.98);
+  }
+}
+.gal-lt-pop__kind {
+  margin: 0;
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+}
+.gal-lt-pop__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+.gal-lt-pop__line {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.gal-lt-pop__actions,
+.gal-lt-pop__release {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.gal-lt-pop__actions {
+  margin-top: var(--space-2);
+}
+
+/* Narrow container (phone, 440 px panel): a vertical indented list with the same connectors. */
+@container (max-width: 559px) {
+  .gal-lt__tree {
+    --mid: 28px; /* padding 4 + half the 48 px row */
+    width: auto;
+  }
+  .gal-lt__item {
+    display: block;
+  }
+  .gal-lt__group {
+    margin: 0 0 0 12px;
+  }
+  .gal-lt__group::before {
+    display: none;
+  }
+  .gal-lt__group > .gal-lt__item {
+    padding-left: 34px;
+  }
+  .gal-lt__group > .gal-lt__item::before {
+    width: 34px;
+  }
+  .gal-lt__group > .gal-lt__item:first-child::after {
+    top: 0;
+  }
+  .gal-lt__group > .gal-lt__item:only-child::after {
+    display: block;
+    top: 0;
+    bottom: auto;
+    height: var(--mid);
+  }
+  .gal-lt__edge {
+    left: 3px;
+    top: calc(var(--mid) - 16px);
+  }
+  .gal-lt__node {
+    width: auto;
+    height: auto;
+    min-height: 48px;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .gal-lt__thumb.gal-cover,
+  .gal-lt__lock {
+    width: 44px;
+    height: 32px;
+  }
+  .gal-lt__text {
+    flex: 1;
+  }
+}
+
+/* ----------------------------------------------------------------------------- screen classes */
+@media (max-width: 599px) {
+  .gal-play {
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    padding: var(--space-5) var(--space-4) calc(var(--space-5) + env(safe-area-inset-bottom));
+  }
+  .gal-play__title {
+    font-size: var(--text-2xl);
+  }
+  .gal-play__actions .btn {
+    flex: 1 1 auto;
+  }
+}
+
+/* ----------------------------------------------------------------------------- reduced motion (11.2) */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduced-motion="false"]) .gal-skeleton {
+    animation: none;
+  }
+  :root:not([data-reduced-motion="false"]) .gal-working__fill {
+    width: 100%;
+    animation: gal-pulse 1.6s var(--ease-in-out) infinite;
+  }
+  :root:not([data-reduced-motion="false"]) .gal-card:hover,
+  :root:not([data-reduced-motion="false"]) .gal-card:focus-within {
+    transform: none;
+  }
+}
+:root[data-reduced-motion="true"] .gal-skeleton {
+  animation: none;
+}
+:root[data-reduced-motion="true"] .gal-working__fill {
+  width: 100%;
+  animation: gal-pulse 1.6s var(--ease-in-out) infinite;
+}
+:root[data-reduced-motion="true"] .gal-card:hover,
+:root[data-reduced-motion="true"] .gal-card:focus-within {
+  transform: none;
+}

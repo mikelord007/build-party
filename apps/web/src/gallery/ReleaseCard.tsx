@@ -1,0 +1,56 @@
+/**
+ * Gallery card for a published release (spec 7.7). An `article` named
+ * "{title} by {creator}. {n} playing now. Played {n} times."; Play (primary, small) and Remix (quiet,
+ * small, only when the creator allows remixing) are separate tab stops. The thumbnail and title also
+ * link to Play (for pointer users; not extra tab stops).
+ */
+import type { GalleryCardDto } from "@buildparty/protocol";
+import { Link, navigate } from "../lib/router";
+import { Button } from "../ui/primitives";
+import { Icon } from "../ui/icons";
+import { cardLabel, playedCopy } from "./model";
+import { Cover } from "./shared";
+
+export function playHref(releaseId: string): string {
+  return `/play/${encodeURIComponent(releaseId)}`;
+}
+
+export function ReleaseCard({ card, onRemix }: { card: GalleryCardDto; onRemix: (card: GalleryCardDto) => void }) {
+  const href = playHref(card.releaseId);
+  const played = playedCopy(card.playCount);
+  return (
+    <article className="gcard gal-card" aria-label={cardLabel(card)} data-testid="gallery-card" data-release-id={card.releaseId}>
+      <Link href={href} className="gal-card__thumb" tabIndex={-1} aria-hidden="true">
+        <Cover seed={card.releaseId} title={card.title} url={card.thumbnail?.url} />
+        {card.currentPlayers > 0 && (
+          <span className="live-badge">
+            <span className="live-dot" /> {card.currentPlayers} playing
+          </span>
+        )}
+      </Link>
+      <div className="gcard__body">
+        <h3 className="gcard__title">
+          <Link href={href} tabIndex={-1} className="gal-card__title-link">
+            {card.title}
+          </Link>
+        </h3>
+        <p className="gcard__meta">by {card.creatorName}</p>
+        {played && (
+          <p className="gcard__meta">
+            <Icon.Play size={14} /> {played.charAt(0).toLowerCase() + played.slice(1)}
+          </p>
+        )}
+        <div className="gcard__actions">
+          <Button variant="primary" size="sm" aria-label={`Play ${card.title}`} onClick={() => navigate(href)} data-testid="gallery-play">
+            Play
+          </Button>
+          {card.remixAllowed && (
+            <Button size="sm" aria-label={`Remix ${card.title}`} onClick={() => onRemix(card)} data-testid="gallery-remix">
+              Remix
+            </Button>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}

@@ -34,7 +34,7 @@ export interface WorldScreenProps {
   weather?: "clear" | "rain" | "snow" | "fog";
   timeOfDay?: number;
   /** A shared world on the server. Absent = the offline sandbox. */
-  net?: { api: ApiClient; worldId: string; config: PublicConfig | null };
+  net?: { api: ApiClient; worldId: string; config: PublicConfig | null; onSession?: (session: NetSession) => void /* branching: release play page */ };
 }
 
 const isTouch = () => typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
@@ -63,6 +63,7 @@ export default function WorldScreen({ person, worldName, empty = false, weather,
         if (cancelled) return;
         const session = new NetSession(net.api, net.worldId, { id: person.id, name: person.name || "You", look: person.look, role: person.role });
         attachGameplay(session); // gameplay client (src/play): before the join, so join-time views arrive
+        net.onSession?.(session); // branching: release play page (asset gateway for the release)
         cleanup = () => session.dispose();
         try {
           await session.start();
