@@ -1,0 +1,87 @@
+import { z } from "zod";
+
+/** Raw environment map (process.env or a test fixture). */
+export type EnvMap = Readonly<Record<string, string | undefined>>;
+
+const bool = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine((v) => ["true", "false", "1", "0", "yes", "no"].includes(v), { message: "expected true|false" })
+  .transform((v) => v === "true" || v === "1" || v === "yes");
+
+const port = z.coerce.number().int().min(0).max(65535);
+const posInt = z.coerce.number().int().min(1);
+const nonNegNum = z.coerce.number().min(0);
+
+/**
+ * Every environment variable the server reads. Empty strings are treated as unset (see {@link parseEnv}).
+ * Keep `.env.example` at the repo root in sync with this list.
+ */
+export const EnvSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  HOSTED: bool.default(false),
+  HOST: z.string().min(1).default("0.0.0.0"),
+  PORT: port.default(2567),
+  APP_ORIGIN: z.url().optional(),
+  ALLOWED_ORIGINS: z.string().optional(),
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  DATA_DIR: z.string().min(1).optional(),
+  LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+
+  DATABASE_URL: z.string().min(1).optional(),
+  DATABASE_POOL_MAX: posInt.default(10),
+
+  SESSION_SECRET: z.string().optional(),
+  SESSION_TTL_DAYS: posInt.max(365).default(30),
+  ROOM_TICKET_TTL_SEC: posInt.max(600).default(60),
+  RECOVERY_LINK_TTL_MIN: posInt.max(7 * 24 * 60).default(30),
+  ALLOW_GUESTS: bool.default(true),
+
+  STORAGE_PROVIDER: z.enum(["local", "archil"]).optional(),
+  ARCHIL_API_KEY: z.string().optional(),
+  ARCHIL_REGION: z.string().optional(),
+  STORAGE_GATEWAY_URL: z.url().optional(),
+  WORKER_IMAGE: z.string().optional(),
+
+  AI_PROVIDER: z.enum(["fixture", "anthropic", "openai"]).optional(),
+  AI_MODEL: z.string().optional(),
+  ANTHROPIC_API_KEY: z.string().optional(),
+  OPENAI_API_KEY: z.string().optional(),
+
+  ASSET_PROVIDER: z.enum(["procedural", "meshy"]).optional(),
+  MESHY_API_KEY: z.string().optional(),
+
+  QUOTA_GENERATIONS_PER_USER_PER_DAY: posInt.default(60),
+  QUOTA_GENERATIONS_PER_WORLD_PER_DAY: posInt.default(300),
+  JOB_CONCURRENCY_PER_USER: posInt.default(2),
+  JOB_CONCURRENCY_PER_WORLD: posInt.default(8),
+  JOB_CONCURRENCY_GLOBAL: posInt.default(32),
+  JOB_DEADLINE_SEC: posInt.default(600),
+  JOB_LEASE_TTL_SEC: posInt.default(30),
+  DAILY_SPEND_CAP_PER_USER_USD: nonNegNum.default(5),
+  DAILY_SPEND_CAP_GLOBAL_USD: nonNegNum.default(100),
+});
+export type ParsedEnv = z.infer<typeof EnvSchema>;
+
+/** Variable names that hold secrets: their values are never printed and are registered with the redactor. */
+export const SECRET_ENV_VARS = [
+  "SESSION_SECRET",
+  "DATABASE_URL",
+  "ARCHIL_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "MESHY_API_KEY",
+] as const;
+
+export function parseEnv(env: EnvMap): { ok: true; value: ParsedEnv } | { ok: false; problems: string[] } {
+  const cleaned: Record<string, string> = {};
+  for (const key of Object.keys(EnvSchema.shape)) {
+    const v = env[key];
+    if (v !== undefined && v.trim() !== "") cleaned[key] = v.trim();
+  }
+  const result = EnvSchema.safeParse(cleaned);
+  if (result.success) return { ok: true, value: result.data };
+  // Never echo the offending value: it may be a secret.
+  return { ok: false, problems: result.error.issues.map((i) => `${i.path.join(".") || "(env)"}: ${i.message}`) };
+}

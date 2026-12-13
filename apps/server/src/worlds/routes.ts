@@ -1,0 +1,352 @@
+import {
+  createId,
+  CreateWorldResponse,
+  Invite,
+  InviteCreateRequest,
+  InviteCreateResponse,
+  InviteRedeemRequest,
+  InviteRedeemResponse,
+  type Role,
+} from "@buildparty/protocol";
+import { Router } from "express";
+import { mintRoomTicket } from "../auth/room-ticket.js";
+import { auth, requireAuth } from "../auth/session.js";
+import { constantTimeEqual, generateToken, hashToken, tokenHasKind } from "../auth/tokens.js";
+import type { AppContext } from "../context.js";
+import { findInviteByHash, incrementInviteUses, insertInvite, type InviteRow, listInvites, lockInviteByHash, revokeInvite } from "../db/repos/invites.js";
+import { getUser, type UserRow } from "../db/repos/users.js";
+import {
+  deleteMembership,
+  getBranch,
+  getMembership,
+  getWorld,
+  insertBranch,
+  insertMembership,
+  insertWorld,
+  listBranches,
+  listMembers,
+  listWorldsForUser,
+  setMemberRole,
+  softDeleteWorld,
+  touchMembershipOpened,
+  transferOwnership,
+  updateWorld,
+  type WorldRow,
+} from "../db/repos/worlds.js";
+import { ChangeRoleBody, CreateWorldBody, RoomTicketBody, TransferOwnershipBody, UpdateWorldBody } from "../http/dto.js";
+import { ApiError } from "../http/errors.js";
+import { rateLimit } from "../http/rate-limit.js";
+import type { WorldDiskLocator } from "../storage/world-storage.js";
+import { authorize, resolveReleaseAccess, ROLE_RANK, roleCan, worldAccess } from "./authorize.js";
+
+const MAIN_BRANCH = "main";
+
+function inviteDto(i: InviteRow): Invite {
+  return Invite.parse({
+    inviteId: i.id,
+    worldId: i.worldId,
+    role: i.role,
+    createdBy: i.createdBy,
+    createdAt: i.createdAt.toISOString(),
+    expiresAt: i.expiresAt.toISOString(),
+    maxUses: i.maxUses,
+    uses: i.uses,
+    revoked: i.revokedAt !== null,
+  });
+}
+
+function worldDto(w: WorldRow, role: Role) {
+  return {
+    worldId: w.id,
+    title: w.title,
+    description: w.description,
+    ownerId: w.ownerId,
+    visibility: w.visibility,
+    startEmpty: w.startEmpty,
+    defaultBranchId: w.defaultBranchId,
+    role,
+    // Provenance label so the UI can say where the world lives (never secrets).
+    storage: { provider: w.storageProvider, region: w.storageRegion },
+    createdAt: w.createdAt.toISOString(),
+    updatedAt: w.updatedAt.toISOString(),
+    // The creation prompt is private to people who can build.
+    ...(roleCan(role, "edit") && w.createdFromPrompt ? { createdFromPrompt: w.createdFromPrompt } : {}),
+  };
+}
+
+function inviteError(i: (InviteRow & { expired: boolean }) | null): ApiError | null {
+  if (!i) return new ApiError(404, "inviteNotFound", "This invite link is not valid. Ask for a new one.");
+  if (i.revokedAt) return new ApiError(410, "inviteRevoked", "This invite was cancelled by the world owner.");
+  if (i.expired) return new ApiError(410, "inviteExpired", "This invite has expired. Ask for a new one.");
+  if (i.uses >= i.maxUses) return new ApiError(410, "inviteUsedUp", "This invite has already been used the maximum number of times.");
+  return null;
+}
+
+export function worldRoutes(ctx: AppContext): Router {
+  const r = Router();
+  const { db, config } = ctx;
+
+  // -------------------------------------------------------------------------------------------
+  // Worlds
+  // -------------------------------------------------------------------------------------------
+
+  r.post("/worlds", requireAuth, async (req, res) => {
+    const a = auth(req);
+    const body = CreateWorldBody.parse(req.body ?? {});
+    const worldId = createId("world");
+    let locator: WorldDiskLocator;
+    try {
+      locator = await ctx.storage.createWorldDisk({ worldId, ownerId: a.user.id });
+    } catch (err) {
+      req.log.error("world disk creation failed", { err, worldId });
+      throw new ApiError(503, "storageUnavailable", "World storage is unavailable right now. Try again in a moment.");
+    }
+    try {
+      await db.tx(async (c) => {
+        await insertWorld(c, {
+          id: worldId,
+          title: body.title,
+          description: body.description ?? "",
+          ownerId: a.user.id,
+          createdFromPrompt: body.prompt ?? null,
+          startEmpty: body.startEmpty ?? false,
+          terrain: body.terrain,
+          storage: locator,
+        });
+        await insertBranch(c, { worldId, id: MAIN_BRANCH, name: "Main", createdBy: a.user.id });
+        await insertMembership(c, { worldId, userId: a.user.id, role: "owner", grantedBy: a.user.id });
+        await ctx.audit(c, req, { action: "world.created", worldId, targetType: "world", targetId: worldId, details: { storage: locator.provider, startEmpty: body.startEmpty ?? false } });
+      });
+    } catch (err) {
+      await ctx.storage.deleteWorldDisk(locator).catch((e) => req.log.warn("orphaned world disk cleanup failed", { err: e, worldId }));
+      throw err;
+    }
+    res.status(201).json(CreateWorldResponse.parse({ worldId, branchId: MAIN_BRANCH, revision: 0 }));
+  });
+
+  r.get("/worlds", requireAuth, async (req, res) => {
+    const worlds = await listWorldsForUser(db, auth(req).user.id);
+    res.json({
+      worlds: worlds.map((w) => ({ ...w, lastOpenedAt: w.lastOpenedAt?.toISOString() ?? null, updatedAt: w.updatedAt.toISOString() })),
+    });
+  });
+
+  r.get("/worlds/:worldId", requireAuth, authorize(db, "observe"), async (req, res) => {
+    const { world, role } = worldAccess(req);
+    const branches = await listBranches(db, world.id);
+    res.json({
+      world: worldDto(world, role),
+      branches: branches.map((b) => ({ branchId: b.id, name: b.name, headRevision: b.headRevision, headRevisionId: b.headRevisionId })),
+    });
+  });
+
+  r.patch("/worlds/:worldId", requireAuth, authorize(db, "edit"), async (req, res) => {
+    const { world, role } = worldAccess(req);
+    const body = UpdateWorldBody.parse(req.body ?? {});
+    if (body.visibility !== undefined && !roleCan(role, "changeVisibility")) {
+      throw new ApiError(403, "forbidden", "Only the owner can change who can see this world.", { action: "changeVisibility", role });
+    }
+    const updated = await db.tx(async (c) => {
+      const w = await updateWorld(c, world.id, body);
+      if (!w) throw new ApiError(404, "worldNotFound", "This world does not exist.");
+      await ctx.audit(c, req, { action: "world.updated", worldId: world.id, targetType: "world", targetId: world.id, details: { fields: Object.keys(body) } });
+      return w;
+    });
+    res.json({ world: worldDto(updated, role) });
+  });
+
+  r.delete("/worlds/:worldId", requireAuth, authorize(db, "deleteWorld"), async (req, res) => {
+    const { world } = worldAccess(req);
+    await db.tx(async (c) => {
+      await softDeleteWorld(c, world.id);
+      await ctx.audit(c, req, { action: "world.deleted", worldId: world.id, targetType: "world", targetId: world.id });
+    });
+    res.status(204).end();
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // Members and roles
+  // -------------------------------------------------------------------------------------------
+
+  r.get("/worlds/:worldId/members", requireAuth, authorize(db, "observe"), async (req, res) => {
+    const members = await listMembers(db, worldAccess(req).world.id);
+    res.json({ members: members.map((m) => ({ ...m, joinedAt: m.joinedAt.toISOString() })) });
+  });
+
+  r.patch("/worlds/:worldId/members/:userId", requireAuth, authorize(db, "manageRoles"), async (req, res) => {
+    const { world } = worldAccess(req);
+    const { role } = ChangeRoleBody.parse(req.body ?? {});
+    const targetId = String(req.params.userId);
+    await db.tx(async (c) => {
+      const m = await getMembership(c, world.id, targetId, true);
+      if (!m) throw new ApiError(404, "memberNotFound", "That person is not a member of this world.");
+      if (m.role === "owner") throw new ApiError(409, "ownerCannotBeChanged", "Transfer ownership instead of changing the owner's role.");
+      await setMemberRole(c, world.id, targetId, role, auth(req).user.id);
+      await ctx.audit(c, req, { action: "member.roleChanged", worldId: world.id, targetType: "user", targetId, details: { from: m.role, to: role } });
+    });
+    res.json({ userId: targetId, role });
+  });
+
+  r.delete("/worlds/:worldId/members/:userId", requireAuth, authorize(db, "manageRoles"), async (req, res) => {
+    const { world } = worldAccess(req);
+    const targetId = String(req.params.userId);
+    await db.tx(async (c) => {
+      const m = await getMembership(c, world.id, targetId, true);
+      if (!m) throw new ApiError(404, "memberNotFound", "That person is not a member of this world.");
+      if (m.role === "owner") throw new ApiError(409, "ownerCannotBeChanged", "The owner cannot be removed. Transfer ownership first.");
+      await deleteMembership(c, world.id, targetId);
+      await ctx.audit(c, req, { action: "member.removed", worldId: world.id, targetType: "user", targetId, details: { role: m.role } });
+    });
+    res.status(204).end();
+  });
+
+  r.post("/worlds/:worldId/leave", requireAuth, authorize(db, "observe"), async (req, res) => {
+    const { world, membership } = worldAccess(req);
+    if (!membership) throw new ApiError(404, "memberNotFound", "You are not a member of this world.");
+    if (membership.role === "owner") throw new ApiError(409, "ownerCannotBeChanged", "Transfer ownership before leaving your world.");
+    await db.tx(async (c) => {
+      await deleteMembership(c, world.id, membership.userId);
+      await ctx.audit(c, req, { action: "member.left", worldId: world.id, targetType: "user", targetId: membership.userId });
+    });
+    res.status(204).end();
+  });
+
+  r.post("/worlds/:worldId/transfer-ownership", requireAuth, authorize(db, "transferOwnership"), async (req, res) => {
+    const { world } = worldAccess(req);
+    const { userId } = TransferOwnershipBody.parse(req.body ?? {});
+    const me = auth(req).user.id;
+    if (userId === me) throw new ApiError(400, "invalidRequest", "You already own this world.");
+    await db.tx(async (c) => {
+      const target = await getMembership(c, world.id, userId, true);
+      if (!target) throw new ApiError(404, "memberNotFound", "Ownership can only go to a member of this world.");
+      await transferOwnership(c, world.id, me, userId);
+      await ctx.audit(c, req, { action: "world.ownershipTransferred", worldId: world.id, targetType: "user", targetId: userId, details: { from: me } });
+    });
+    res.json({ worldId: world.id, ownerId: userId });
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // Invites
+  // -------------------------------------------------------------------------------------------
+
+  r.post("/worlds/:worldId/invites", requireAuth, authorize(db, "manageInvites"), async (req, res) => {
+    const { world } = worldAccess(req);
+    const body = InviteCreateRequest.parse({ worldId: world.id, ...(req.body ?? {}) });
+    if (body.worldId !== world.id) throw new ApiError(400, "invalidRequest", "worldId in the body does not match the URL.");
+    const token = generateToken("invite");
+    const invite = await db.tx(async (c) => {
+      const i = await insertInvite(c, {
+        id: createId("invite"),
+        worldId: world.id,
+        role: body.role,
+        codeHash: hashToken(token),
+        createdBy: auth(req).user.id,
+        expiresInSec: body.expiresInSec,
+        maxUses: body.maxUses,
+      });
+      await ctx.audit(c, req, { action: "invite.created", worldId: world.id, targetType: "invite", targetId: i.id, details: { role: i.role, maxUses: i.maxUses } });
+      return i;
+    });
+    // Fragment, not query: the code never reaches access logs or Referer headers.
+    res.status(201).json(InviteCreateResponse.parse({ invite: inviteDto(invite), token, url: `${config.appOrigin}/join#${token}` }));
+  });
+
+  r.get("/worlds/:worldId/invites", requireAuth, authorize(db, "manageInvites"), async (req, res) => {
+    const invites = await listInvites(db, worldAccess(req).world.id);
+    res.json({ invites: invites.map(inviteDto) });
+  });
+
+  r.post("/worlds/:worldId/invites/:inviteId/revoke", requireAuth, authorize(db, "manageInvites"), async (req, res) => {
+    const { world } = worldAccess(req);
+    const invite = await db.tx(async (c) => {
+      const i = await revokeInvite(c, world.id, String(req.params.inviteId), auth(req).user.id);
+      if (!i) throw new ApiError(404, "inviteNotFound", "No such invite in this world.");
+      await ctx.audit(c, req, { action: "invite.revoked", worldId: world.id, targetType: "invite", targetId: i.id });
+      return i;
+    });
+    res.json({ invite: inviteDto(invite) });
+  });
+
+  const inviteLimiter = rateLimit(ctx.limiters.inviteRedeem, (req) => [`ip:${req.ip}`, req.auth ? `user:${req.auth.user.id}` : null]);
+
+  /** What an invite opens (for the invitation card) without consuming it. */
+  r.post("/invites/inspect", requireAuth, inviteLimiter, async (req, res) => {
+    const { token } = InviteRedeemRequest.parse(req.body ?? {});
+    const hash = hashToken(token);
+    const invite = tokenHasKind(token, "invite") ? await findInviteByHash(db, hash) : null;
+    const err = inviteError(invite && constantTimeEqual(invite.codeHash, hash) ? invite : null);
+    if (err) throw err;
+    const world = await getWorld(db, invite!.worldId);
+    if (!world) throw new ApiError(404, "inviteNotFound", "This invite link is not valid.");
+    const owner = await getUser(db, world.ownerId);
+    res.json({ worldId: world.id, worldTitle: world.title, ownerName: owner?.displayName ?? null, role: invite!.role, expiresAt: invite!.expiresAt.toISOString() });
+  });
+
+  r.post("/invites/redeem", requireAuth, inviteLimiter, async (req, res) => {
+    const { token } = InviteRedeemRequest.parse(req.body ?? {});
+    const me = auth(req).user;
+    if (!tokenHasKind(token, "invite")) throw inviteError(null)!;
+    const hash = hashToken(token);
+    const result = await db.tx(async (c) => {
+      const invite = await lockInviteByHash(c, hash);
+      const err = inviteError(invite && constantTimeEqual(invite.codeHash, hash) ? invite : null);
+      if (err) throw err;
+      const i = invite!;
+      const world = await getWorld(c, i.worldId);
+      if (!world) throw new ApiError(404, "inviteNotFound", "This invite link is not valid.");
+      const existing = await getMembership(c, i.worldId, me.id, true);
+      if (existing && ROLE_RANK[existing.role] >= ROLE_RANK[i.role]) {
+        // Never downgrade; nothing changes, so the invite use is not consumed.
+        return { worldId: i.worldId, role: existing.role, changed: false };
+      }
+      if (existing) await setMemberRole(c, i.worldId, me.id, i.role, i.createdBy, i.id);
+      else await insertMembership(c, { worldId: i.worldId, userId: me.id, role: i.role, grantedBy: i.createdBy, viaInviteId: i.id });
+      await incrementInviteUses(c, i.id);
+      await ctx.audit(c, req, { action: "invite.redeemed", worldId: i.worldId, targetType: "invite", targetId: i.id, details: { role: i.role, upgradedFrom: existing?.role ?? null } });
+      return { worldId: i.worldId, role: i.role as Role, changed: true };
+    });
+    res.json(InviteRedeemResponse.parse({ worldId: result.worldId, role: result.role }));
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // Room tickets
+  // -------------------------------------------------------------------------------------------
+
+  const ticketClaimsFor = (user: UserRow, sessionId: string) => ({
+    sub: user.id,
+    displayName: user.displayName,
+    sid: sessionId,
+    avatarColour: user.avatarColour,
+    avatar: user.avatar,
+  });
+
+  r.post("/worlds/:worldId/room-ticket", requireAuth, authorize(db, "observe"), async (req, res) => {
+    const a = auth(req);
+    const { world, role, membership } = worldAccess(req);
+    const { branchId = world.defaultBranchId } = RoomTicketBody.parse(req.body ?? {});
+    const branch = await getBranch(db, world.id, branchId);
+    if (!branch) throw new ApiError(404, "notFound", "This branch does not exist.");
+    const { ticket, claims } = mintRoomTicket(
+      ctx.ticketKey,
+      { ...ticketClaimsFor(a.user, a.session.id), worldId: world.id, branchId, role, target: { kind: "draft" } },
+      { ttlSec: config.roomTicketTtlSec, nowMs: ctx.now() },
+    );
+    if (membership) await touchMembershipOpened(db, world.id, a.user.id);
+    res.json({ ticket, expiresAt: new Date(claims.exp * 1000).toISOString(), worldId: world.id, branchId, role, target: claims.target });
+  });
+
+  r.post("/releases/:releaseId/room-ticket", requireAuth, async (req, res) => {
+    const a = auth(req);
+    const access = await resolveReleaseAccess(db, String(req.params.releaseId), a.user.id);
+    if (!access) throw new ApiError(404, "releaseNotFound", "This game does not exist or is not shared with you.");
+    const { release } = access;
+    const { ticket, claims } = mintRoomTicket(
+      ctx.ticketKey,
+      { ...ticketClaimsFor(a.user, a.session.id), worldId: release.worldId, branchId: release.branchId, role: access.role, target: { kind: "release", releaseId: release.id } },
+      { ttlSec: config.roomTicketTtlSec, nowMs: ctx.now() },
+    );
+    res.json({ ticket, expiresAt: new Date(claims.exp * 1000).toISOString(), releaseId: release.id, role: access.role, target: claims.target });
+  });
+
+  return r;
+}

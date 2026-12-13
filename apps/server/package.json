@@ -1,0 +1,49 @@
+{
+  "name": "@buildparty/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build Party long-lived Node service: config, PostgreSQL, auth, membership, invitations, REST API (Colyseus rooms attach to the same HTTP server).",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@buildparty/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "migrations"
+  ],
+  "scripts": {
+    "dev": "tsx watch --conditions=@buildparty/source src/main.ts",
+    "start": "node dist/main.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "db:migrate": "tsx --conditions=@buildparty/source src/cli/db.ts migrate",
+    "db:seed": "tsx --conditions=@buildparty/source src/cli/db.ts seed",
+    "db:reset": "tsx --conditions=@buildparty/source src/cli/db.ts reset"
+  },
+  "dependencies": {
+    "@buildparty/protocol": "workspace:*",
+    "embedded-postgres": "18.7.0-beta.19",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
