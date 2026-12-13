@@ -40,7 +40,9 @@ const add = (a: readonly number[], b: readonly number[]): V3 => [a[0]! + b[0]!, 
 const CAN_FLY = 64;
 const GROUNDED = 1;
 
-describe("gameplay scenarios (real room + SDK clients)", () => {
+// Each scenario drives a real 30 Hz room in wall-clock time (10-25 s under load). The per-test timeout
+// is a hang guard only; every behavioural deadline stays in the scenario's own waitFor calls.
+describe("gameplay scenarios (real room + SDK clients)", { timeout: 90_000 }, () => {
   let s: WorldTestServer;
   beforeAll(async () => {
     s = await startWorldServer();
@@ -531,14 +533,20 @@ describe("gameplay scenarios (real room + SDK clients)", () => {
     const head = tagged(s, w.worldId, "hazard", "hammer")[0]!;
     // Step into the swinging hammer head (wherever it is right now) until it knocks A back.
     const ouch = () => events(A).some((e) => e.type === "toast" && /checkpoint/i.test(e.text));
-    for (let i = 0; i < 120 && !ouch(); i++) { // generous: the room ticks slower when the whole suite runs in parallel
+    // Stop on the AUTHORITATIVE respawn (server character back at the checkpoint), not only on the
+    // client toast: the toast crosses the socket later, and teleporting A into the hammer again after
+    // the server already respawned it knocks A away while the hazard is on cooldown (no second respawn).
+    let placed = false; // A starts at the checkpoint: only a return after a placement counts
+    const respawned = () => placed && dist(charOf(A).position, worldPos(s, w.worldId, "ocp1")) < 4;
+    for (let i = 0; i < 120 && !ouch() && !respawned(); i++) { // generous: the room ticks slower when the whole suite runs in parallel
       const pose = roomOf(A).physicsWorld.getEntityPose(head);
       const ctr = (state(s, w.worldId).entities[head]!.collision.shape as any).centre ?? [0, 0, 0];
       const hp = transformPoint({ position: pose.position, rotation: pose.rotation, scale: [1, 1, 1] }, ctr);
       roomOf(A).placeCharacter(A.sessionId, [hp[0]!, hp[1]! - 1.2, hp[2]!]);
+      placed = true;
       await sleep(100);
     }
-    expect(ouch()).toBe(true);
+    await waitFor(ouch, 5_000, "checkpoint respawn toast");
     await sleep(300);
     expect(dist(charOf(A).position, worldPos(s, w.worldId, "ocp1"))).toBeLessThan(4);
     await place(A, add(worldPos(s, w.worldId, "ofin"), [0, 0.3, 0]), 300);

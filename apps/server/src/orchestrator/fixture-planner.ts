@@ -181,11 +181,16 @@ export function fixturePlan(i: FixturePlanInput): Plan {
   const kind = /\b(house|cottage|tower|bridge|windmill|tavern|shop|farm|well|fountain)\b/.exec(text)?.[1];
   if (kind && /\b(build|make|create|add|put|place)\b/.test(text)) {
     const recipe = ["house", "tower", "bridge", "farm"].includes(kind);
+    // "... and show me 3 alternatives": build one, then fan out held-aside variants of it (costly; the
+    // job must carry the high-cost confirmation, see requestAlternatives).
+    const alts = recipe && /\b(alternatives?|variations?|variants?|versions)\b/.test(text) ? Math.min(4, Math.max(2, countIn(text, /(?:alternatives?|variations?|variants?|versions)/, 3))) : 0;
+    const build = recipe ? step(kind, "generateStructure", `Building a ${kind}`, { kind, params: {}, place: { at } }) : step(kind, "placePrefab", `Placing a ${kind}`, { prefab: kind, place: { at } });
     return plan({
-      reply: `Building a ${kind} ${hasHit ? "where you pointed" : "here"}.`,
+      reply: `Building a ${kind} ${hasHit ? "where you pointed" : "here"}${alts ? ` and ${alts} alternatives to compare` : ""}.`,
       intent: "build",
       produces: [kind],
-      steps: [recipe ? step(kind, "generateStructure", `Building a ${kind}`, { kind, params: {}, place: { at } }) : step(kind, "placePrefab", `Placing a ${kind}`, { prefab: kind, place: { at } })],
+      ...(alts ? { costCategory: "expensive" as const } : {}),
+      steps: alts ? [build, step("alternatives", "requestAlternatives", `Generating ${alts} alternatives`, { count: alts, reason: "the player asked for alternatives" }, [kind])] : [build],
     });
   }
 

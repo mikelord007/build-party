@@ -254,6 +254,11 @@ export const HighCostEstimate = z.strictObject({
   /** Thresholds that triggered the confirmation. */
   thresholdUsd: z.number().min(0),
   thresholdGenerations: z.number().int().min(0),
+  /**
+   * Requested alternatives fan-out (variants generated side by side). Additive; absent = 1. Any
+   * fan-out above 1 always needs the explicit confirmation, whatever the thresholds.
+   */
+  alternatives: z.number().int().min(1).max(100).optional(),
 });
 export type HighCostEstimate = z.infer<typeof HighCostEstimate>;
 

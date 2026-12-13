@@ -102,6 +102,8 @@ export interface SessionPlayer extends HostPlayer {
   visVersion: number;
   respawn: V3 | null;
   impulse: V3 | null;
+  /** Tick of the last respawn / teleport: knockback from the same contact must not fling the relocated player. */
+  relocatedTick: number;
   lastInteractTick: number;
   touching: Set<string>;
   seat: number;
@@ -696,6 +698,8 @@ export class GameSession implements GameHost {
         const safe = this.safePoint(op.position);
         p.pendingChar = teleportCharacter(p.pendingChar ?? p.char ?? createCharacterState(safe), safe, op.yaw ?? undefined);
         p.position = safe;
+        p.impulse = null;
+        p.relocatedTick = this.tick;
         return { ok: true };
       }
       case "respawn": {
@@ -708,6 +712,8 @@ export class GameSession implements GameHost {
         c.swimming = false;
         p.pendingChar = c;
         p.position = at;
+        p.impulse = null;
+        p.relocatedTick = this.tick;
         return { ok: true };
       }
       case "respawnPoint": {
@@ -719,6 +725,10 @@ export class GameSession implements GameHost {
       case "impulse": {
         const p = this.playersById.get(op.userId);
         if (!p || p.mountedOn) return { ok: false, reason: "missing" };
+        // A respawn / teleport this tick or the previous one (the same contact can reach several
+        // behaviours, e.g. a hammer's swing knockback and the course's hazard respawn, in either order,
+        // and event delivery may lag a tick) wins: the relocated player is not flung from the new spot.
+        if (this.tick - p.relocatedTick <= 1) return { ok: true };
         p.impulse = [clamp(op.velocity[0], -30, 30), clamp(op.velocity[1], -30, 30), clamp(op.velocity[2], -30, 30)];
         return { ok: true };
       }
@@ -1082,6 +1092,7 @@ export class GameSession implements GameHost {
         visVersion: 1,
         respawn: null,
         impulse: null,
+        relocatedTick: -1000,
         lastInteractTick: -1000,
         touching: new Set(),
         seat: 0,
@@ -1312,7 +1323,7 @@ export class GameSession implements GameHost {
         const p = this.playersById.get(pid) as SessionPlayer;
         if (!p.connected || p.mountedOn) continue;
         const d = dist(p.position, pos);
-        if (d < size.radius + 0.9 && !p.impulse) {
+        if (d < size.radius + 0.9 && !p.impulse && this.tick - p.relocatedTick > 1) {
           const dx = (p.position[0] - pos[0]) / (d || 1);
           const dz = (p.position[2] - pos[2]) / (d || 1);
           p.impulse = [dx * 8, 5, dz * 8];

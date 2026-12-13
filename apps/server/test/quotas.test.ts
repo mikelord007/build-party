@@ -78,7 +78,12 @@ describe("high-cost confirmation and agentUnavailable", () => {
     expect(estimateJobCost(cfg, { prompt: "generate 6 dragon statues", costCategory: "expensive" }).generations).toBe(6);
     expect(estimateJobCost(cfg, { prompt: "generate a statue of a knight, give me 4 alternatives", costCategory: "expensive" }).generations).toBe(4);
     expect(estimateJobCost(cfg, { prompt: "plant a forest", costCategory: "standard" }).generations).toBe(0);
-    expect(needsHighCostConfirmation(estimateJobCost(cfg, { prompt: "build a castle", costCategory: "standard", fanOut: 4 }))).toBe(false);
+    // Any alternatives fan-out is a high-cost fan-out (one worker generation per variant), even for
+    // procedural kinds: the alternatives service refuses it without the confirmation, so ask up front.
+    expect(estimateJobCost(cfg, { prompt: "build a castle", costCategory: "standard", fanOut: 4 })).toMatchObject({ generations: 4, alternatives: 4 });
+    expect(needsHighCostConfirmation(estimateJobCost(cfg, { prompt: "build a castle", costCategory: "standard", fanOut: 4 }))).toBe(true);
+    expect(needsHighCostConfirmation(estimateJobCost(cfg, { prompt: "build a castle, show me 2 versions", costCategory: "standard" }))).toBe(true);
+    expect(needsHighCostConfirmation(estimateJobCost(cfg, { prompt: "build a castle", costCategory: "standard" }))).toBe(false);
     expect(needsHighCostConfirmation(estimateJobCost(cfg, { prompt: "x", costCategory: "expensive", generations: 3 }))).toBe(true);
   });
 

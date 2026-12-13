@@ -40,6 +40,12 @@ if (process.env.FULL_LIVE === "1" && existsSync(ENV_FILE)) {
 const LIVE = process.env.FULL_LIVE === "1" && !!liveEnv.ARCHIL_API_KEY && !!liveEnv.ARCHIL_REGION && !!liveEnv.ANTHROPIC_API_KEY;
 const RUN = randomBytes(3).toString("hex");
 const PREFIX = `bp-test-fl${RUN}-`;
+/**
+ * Production job-lease TTL (JOB_LEASE_TTL_SEC default 30). The agent test harness uses 3 s for its
+ * crash/takeover tests; with multi-round Claude planning on a loaded machine a 3 s lease was reaped
+ * mid-plan (`workerLost`) in the first live attempt, so the live proof runs production semantics.
+ */
+const LEASE_MS = 30_000;
 
 function archilEnv(): NodeJS.ProcessEnv {
   const e: Record<string, string> = {};
@@ -103,7 +109,7 @@ describe.skipIf(!LIVE)("FULL LIVE: Claude plans, Archil sandbox builds, Archil d
     const jobs: unknown[] = [];
     const result: Record<string, unknown> = { run: RUN, region: liveEnv.ARCHIL_REGION, storage: "archil", ai: "anthropic" };
     try {
-      a = await t("serverStart", () => startAgentServer({ env, database, storage: testStorage(), agents: { sandboxNamePrefix: PREFIX } }));
+      a = await t("serverStart", () => startAgentServer({ env, database, storage: testStorage(), agents: { sandboxNamePrefix: PREFIX, leaseTtlMs: LEASE_MS } }));
       const s = a;
       const owner = await newGuest(s.baseUrl, "Live");
       const w = await t("worldCreate", () => as(s.baseUrl, owner).post("/api/worlds", { title: "Full live" }));
@@ -210,7 +216,7 @@ describe.skipIf(!LIVE)("FULL LIVE: Claude plans, Archil sandbox builds, Archil d
       a = null;
 
       // Fresh server, fresh storage client, same database: reload and compare.
-      b = await t("freshServerStart", () => startAgentServer({ env, database, storage: testStorage(), agents: { autoStart: false, sandboxNamePrefix: PREFIX } }));
+      b = await t("freshServerStart", () => startAgentServer({ env, database, storage: testStorage(), agents: { autoStart: false, sandboxNamePrefix: PREFIX, leaseTtlMs: LEASE_MS } }));
       const after = await t("freshReload", () => stateOf(b!, worldId));
       expect(after.head.revision).toBe(finalA.head.revision);
       expect(after.head.manifestHash).toBe(finalA.head.manifestHash);

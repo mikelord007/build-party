@@ -57,6 +57,8 @@ interface Live {
   lastUsed: number;
   queue: Promise<unknown>;
   busy: number;
+  /** Last world revision this sandbox's mount was refreshed for (Archil mount caches, see refreshMount). */
+  mountRevisionId?: string;
 }
 
 export interface ToolRun<T extends ToolName> {
@@ -78,7 +80,7 @@ export class Workspaces {
   private readonly live = new Map<string, Live>();
   private readonly bundle: { bytes: Uint8Array; sha256: string };
   private timer: NodeJS.Timeout | null = null;
-  readonly stats = { created: 0, reused: 0, recreated: 0, bundleUploads: 0, stopped: 0 };
+  readonly stats = { created: 0, reused: 0, recreated: 0, bundleUploads: 0, stopped: 0, mountRefreshes: 0 };
 
   constructor(private readonly o: WorkspaceOptions) {
     if (!existsSync(o.bundlePath)) throw new Error(`worker bundle missing at ${o.bundlePath}; run the worker package's bundle script`);
@@ -162,6 +164,23 @@ export class Workspaces {
     this.o.logger?.info("agent workspace recreated", { worldId: l.worldId, sandboxId: l.sandboxId, mode: this.mode });
   }
 
+  /**
+   * A warm Archil sandbox's FUSE mount caches directory listings for up to 5 minutes, so a revision
+   * committed after the previous job (written through the object API) can be invisible to the reader
+   * ("revision ... is not on the world mount"). Documented hand-off (docs/probes/archil.md §4): the
+   * writer has committed, the orchestrator signals, the reader runs `archil invalidate-cache` before
+   * reading. Done once per new revision per sandbox (~0.3 s live); a failure is logged and the worker
+   * still reports `worldUnavailable` if the revision really is missing.
+   */
+  private async refreshMount(l: Live, revisionId: string): Promise<void> {
+    if (this.mode !== "archil" || l.mountRevisionId === revisionId) return;
+    const r = await this.provider.exec(l.sandboxId, ["archil", "invalidate-cache", ARCHIL_WORLD_MOUNT], { timeoutMs: 60_000, maxOutputBytes: 2000, idempotent: true }).catch((e: unknown) => ({ exitCode: -1, stdout: "", stderr: String(e) }));
+    if (r.exitCode === 0) {
+      l.mountRevisionId = revisionId;
+      this.stats.mountRefreshes += 1;
+    } else this.o.logger?.warn("archil invalidate-cache failed", { sandboxId: l.sandboxId, exitCode: r.exitCode, stderr: String(r.stderr ?? "").slice(0, 200) });
+  }
+
   /** Upload the bundle once per sandbox; verify the guest copy by sha256 (Archil). */
   private async ensureBundle(l: Live): Promise<void> {
     if (l.bundleVerified || this.mode === "local") {
@@ -235,6 +254,7 @@ export class Workspaces {
           mount = handoffMount(this.mode, run.workerJobId);
         }
         // --- end branching
+        if (run.world && !mount) await this.refreshMount(l, run.world.revisionId);
         return await client.runTool({
           jobId: run.workerJobId,
           tool: run.tool,

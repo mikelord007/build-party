@@ -69,14 +69,16 @@ export function estimateJobCost(config: ServerConfig, a: { prompt: string; costC
   const alternatives = /\b(alternatives?|variations?|versions|options|variants)\b/.test(text) ? (countBefore(text, /alternatives?|variations?|versions|options|variants/) ?? 3) : 1;
   const fanOut = Math.max(1, Math.min(100, Math.floor(a.fanOut ?? alternatives)));
   const items = a.costCategory === "expensive" ? Math.max(1, Math.min(100, countBefore(text, /models?|statues?|sculptures?|figures?|creatures?|characters?|[a-z]+s\b/) ?? 1)) : 0;
-  const generations = Math.max(0, Math.floor(a.generations ?? items * fanOut));
+  // Every alternative is a separate generation (a worker run per variant even for procedural kinds).
+  const generations = Math.max(0, Math.floor(a.generations ?? (fanOut > 1 ? Math.max(1, items) * fanOut : items)));
   const Q = config.quotas;
   const estimatedUsd = Math.round((PLANNING_USD[a.costCategory] * fanOut + generations * Q.assetGenerationCostUsd) * 100) / 100;
-  return { costCategory: a.costCategory, generations, estimatedUsd, thresholdUsd: Q.highCostConfirmUsd, thresholdGenerations: Q.highCostConfirmGenerations };
+  return { costCategory: a.costCategory, generations, estimatedUsd, thresholdUsd: Q.highCostConfirmUsd, thresholdGenerations: Q.highCostConfirmGenerations, ...(fanOut > 1 ? { alternatives: fanOut } : {}) };
 }
 
+/** Over a threshold, or any alternatives fan-out (the alternatives service always requires the confirmation). */
 export function needsHighCostConfirmation(e: HighCostEstimate): boolean {
-  return e.generations > e.thresholdGenerations || e.estimatedUsd > e.thresholdUsd;
+  return e.generations > e.thresholdGenerations || e.estimatedUsd > e.thresholdUsd || (e.alternatives ?? 1) > 1;
 }
 
 /** Refuse a high-cost request the user has not explicitly confirmed (HTTP 402, typed, with the estimate). */
@@ -111,7 +113,7 @@ export function planCostEstimate(config: ServerConfig, plan: Pick<Plan, "steps" 
       fanOut = Math.max(fanOut, Math.min(100, Math.floor(n)));
     }
   }
-  return estimateJobCost(config, { prompt: "", costCategory: plan.costCategory, fanOut, generations: models * fanOut });
+  return estimateJobCost(config, { prompt: "", costCategory: plan.costCategory, fanOut, generations: fanOut > 1 ? Math.max(1, models) * fanOut : models });
 }
 
 /**
