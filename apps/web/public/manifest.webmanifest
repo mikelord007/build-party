@@ -1,0 +1,14 @@
+{
+  "name": "Build Party",
+  "short_name": "Build Party",
+  "description": "Build worlds together",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1E1430",
+  "theme_color": "#1E1430",
+  "icons": [
+    { "src": "/brand/app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/brand/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/brand/app-icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

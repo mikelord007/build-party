@@ -1,0 +1,37 @@
+{
+  "name": "@buildparty/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build Party web client: React app shell + framework-free PlayCanvas world view.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "e2e:install": "playwright install chromium"
+  },
+  "dependencies": {
+    "@buildparty/protocol": "workspace:*",
+    "@buildparty/simulation": "workspace:*",
+    "@fontsource/figtree": "^5.3.1",
+    "@fontsource/fredoka": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "playcanvas": "2.24.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

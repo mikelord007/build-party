@@ -1,0 +1,1592 @@
+/**
+ * `createWorldView(canvas, options)`: the framework-free world renderer and input owner.
+ * React talks to it only through the returned `WorldView` API and its typed `events` emitter.
+ * `dispose()` destroys every GPU resource, listener and the WebGL context (StrictMode-safe).
+ */
+import { type ClientProposal, type Entity, type Environment, type SelectionContext, type Transform, createId, entityContentOf } from "@buildparty/protocol";
+import { type GeneratedTerrain, type Heightfield, heightAt, isInsideTerrain, raycastTerrain } from "@buildparty/simulation";
+import { pc, Resources } from "./pc";
+import { Emitter } from "./emitter";
+import { Disposables, bumpCounter } from "./disposables";
+import type { EditResult, EditSink, InputSink, MeshProvider, PlayerSource, Vec3, WorldEvent, WorldSource } from "./sources";
+import { type Rig, type WorldPalette, DEFAULT_PALETTE, hexToRgb, lerpRig, mixRgb, playerColour, rigForHour, scaleRgb } from "./palette";
+import { Sky, sunDirection } from "./sky";
+import { Glints, OuterOcean, WaterBody } from "./water";
+import { WeatherVfx } from "./weather";
+import { TerrainView } from "./terrainView";
+import { getTerrain } from "./terrainCache";
+import { EntityView } from "./entities";
+import { InstanceView } from "./instances";
+import { AvatarView, type AvatarState } from "./avatars";
+import { Overlays, type AreaOverlay, type FlagMarker, type PointerMarker } from "./overlays";
+import { FollowCamera, cameraForward } from "./camera";
+import { InputController, type PointerInfo } from "./input";
+import type { Command, Mode } from "./inputContext";
+import { DEFAULT_SNAP, Gizmo, type GizmoMode, type SnapSettings } from "./gizmo";
+import { type NamedThing, type NamingContext, type Target, areaLabel, buildSelectionContext, groupLabel, hullOfStamps, objectLabel, polygonArea, spotLabel, wrapDeg } from "./targets";
+
+export type Tool = "select" | "mark" | "paint" | "group";
+export type Quality = "auto" | "smooth" | "pretty";
+
+export interface WorldViewOptions {
+  world: WorldSource;
+  players: PlayerSource;
+  input: InputSink;
+  /** Null for roles that cannot edit (players, spectators). */
+  edits: EditSink | null;
+  meshes: MeshProvider;
+  palette?: WorldPalette;
+  /** Element that hosts DOM name labels (positioned over the canvas). */
+  labelHost?: HTMLElement | null;
+  reducedMotion?: boolean;
+  quality?: Quality;
+  mode?: Mode;
+  /** Skip the WebGL device (unit tests); nothing renders. */
+  headless?: boolean;
+  /** Display name for a user id (hover tooltips "by Priya's agent"). */
+  userName?: (userId: string) => string;
+}
+
+export interface HoverInfo {
+  kind: "entity" | "instance" | "terrain" | "water" | null;
+  id: string | null;
+  label: string | null;
+  author: string | null;
+  x: number;
+  y: number;
+}
+
+export interface FrameStats {
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+}
+
+export type WorldViewEvents = {
+  progress: { stage: "device" | "terrain" | "objects" | "ready"; label: string; fraction: number };
+  ready: { ms: number };
+  error: { message: string };
+  targets: { targets: readonly Target[] };
+  selection: { ids: readonly string[] };
+  hover: HoverInfo;
+  command: { cmd: Command; handled: boolean };
+  tool: { tool: Tool };
+  gizmo: { mode: GizmoMode; readout: string | null; x: number; y: number; atLimit: boolean; active: boolean };
+  edit: { result: EditResult; label: string };
+  announce: { text: string };
+  pointerLock: { locked: boolean };
+  frame: FrameStats;
+  flight: { flying: boolean };
+  boxSelect: { rect: { x0: number; y0: number; x1: number; y1: number } | null };
+  environment: { environment: Environment };
+};
+
+export interface RemoteSelection {
+  userId: string;
+  colour: string;
+  ids: readonly string[];
+}
+
+export interface WorldDebugState {
+  ready: boolean;
+  disposed: boolean;
+  entities: number;
+  instances: number;
+  instanceTiles: number;
+  avatars: number;
+  chunks: number;
+  visibleChunks: number;
+  flags: number;
+  areas: number;
+  selection: string[];
+  targets: Target[];
+  pose: { position: Vec3; yawDeg: number; flying: boolean } | null;
+  camera: { position: Vec3; yawDeg: number; pitchDeg: number; distance: number } | null;
+  weather: { kind: string; intensity: number; snow: number; frozen: boolean };
+  timeOfDay: number;
+  mode: Mode;
+  tool: Tool;
+  inputEnabled: boolean;
+  pressedKeys: number;
+  gizmo: { attached: boolean; mode: GizmoMode; screen: { origin: [number, number]; x: [number, number]; y: [number, number]; z: [number, number] } | null };
+  stats: FrameStats;
+  labels: { id: string; mode: string }[];
+  materials: number;
+  gpuResources: number;
+}
+
+export interface WorldView {
+  readonly events: Emitter<WorldViewEvents>;
+  setMode(mode: Mode): void;
+  setTool(tool: Tool): void;
+  /** False while a dialog is open or the user is typing; clears held keys. */
+  setInputEnabled(on: boolean): void;
+  clearKeys(): void;
+  setReducedMotion(on: boolean): void;
+  setQuality(q: Quality): void;
+  setBiggerLabels(on: boolean): void;
+  setLocalTyping(on: boolean): void;
+  setSensitivity(s: number, invertY: boolean): void;
+  readonly touch: {
+    move(x: number, y: number, run: boolean): void;
+    button(which: "jump" | "interact", down: boolean): void;
+    look(dxPx: number, dyPx: number): void;
+    zoom(factor: number): void;
+  };
+  readonly camera: { reset(): void; zoom(factor: number): void; frame(point: Vec3): void };
+  targets(): readonly Target[];
+  removeTarget(id: string): void;
+  clearTargets(): void;
+  select(ids: readonly string[], additive?: boolean): void;
+  setRemoteSelections(list: readonly RemoteSelection[]): void;
+  setGizmoMode(mode: GizmoMode): void;
+  setSnap(s: Partial<SnapSettings>): void;
+  snap(): SnapSettings;
+  duplicateSelection(): Promise<EditResult>;
+  deleteSelection(): Promise<EditResult>;
+  recolourSelection(hex: string): Promise<EditResult>;
+  undo(): Promise<EditResult>;
+  redo(): Promise<EditResult>;
+  markHere(): void;
+  toggleFlight(): void;
+  /** Ghost previews (agent output before Apply). */
+  setPreview(entities: readonly Entity[]): void;
+  captureSelectionContext(): Readonly<SelectionContext>;
+  debugState(): WorldDebugState;
+  /** Project a world point to canvas pixels (null when behind the camera). */
+  project(p: Vec3): { x: number; y: number } | null;
+  dispose(): void;
+}
+
+const NOTHING: EditResult = { ok: false, kind: "nothing", message: "Nothing selected." };
+const NO_EDITS: EditResult = { ok: false, kind: "unavailable", message: "Editing is not available here." };
+
+function nightFactorForHour(h: number): number {
+  const x = ((h % 24) + 24) % 24;
+  if (x >= 21 || x < 4.5) return 1;
+  if (x >= 19 && x < 21) return (x - 19) / 2;
+  if (x >= 4.5 && x < 6) return 1 - (x - 4.5) / 1.5;
+  return 0;
+}
+
+export function createWorldView(canvas: HTMLCanvasElement, options: WorldViewOptions): WorldView {
+  const impl = new WorldViewImpl(canvas, options);
+  return impl.api;
+}
+
+class WorldViewImpl {
+  readonly events = new Emitter<WorldViewEvents>();
+  private readonly d = new Disposables();
+  private disposed = false;
+  private ready = false;
+  private readonly startedAt = performance.now();
+  private app: pc.AppBase | null = null;
+  private device: pc.GraphicsDevice | null = null;
+  private res = new Resources();
+  private palette: WorldPalette;
+  private cameraEntity: pc.Entity | null = null;
+  private sun: pc.Entity | null = null;
+  private fill: pc.Entity | null = null;
+  private sky: Sky | null = null;
+  private terrainView: TerrainView | null = null;
+  private sea: WaterBody | null = null;
+  private lake: WaterBody | null = null;
+  private ocean: OuterOcean | null = null;
+  private glints: Glints | null = null;
+  private weather: WeatherVfx | null = null;
+  private entities: EntityView | null = null;
+  private instances: InstanceView | null = null;
+  private avatars: AvatarView | null = null;
+  private overlays: Overlays | null = null;
+  private gizmo: Gizmo | null = null;
+  private outline: pc.OutlineRenderer | null = null;
+  private outlineLayer: pc.Layer | null = null;
+  private skyLayer: pc.Layer | null = null;
+  private gizmoLayer: pc.Layer | null = null;
+  private input: InputController | null = null;
+  private readonly cam = new FollowCamera();
+  private terrain: GeneratedTerrain | null = null;
+  private env: Environment;
+  private rig: Rig;
+  private rigFrom: Rig;
+  private rigTarget: Rig;
+  private rigT = 1;
+  private snowTarget = 0;
+  private snow = 0;
+  private time = 0;
+  private acc = 0;
+  private seq = 0;
+  private motionScale = 1;
+  private quality: Quality;
+  private mode: Mode;
+  private tool: Tool = "select";
+  private inputEnabled = true;
+  private flying = false;
+  private localTyping = false;
+  private selection: string[] = [];
+  private targetList: Target[] = [];
+  private remoteSelections: RemoteSelection[] = [];
+  private outlined = new Map<string, string>();
+  private hoverId: string | null = null;
+  private pendingHover: { x: number; y: number } | null = null;
+  private lastRay: { origin: Vec3; direction: Vec3 } | null = null;
+  private lastHit: { point: Vec3; normal: Vec3; kind: "terrain" | "entity" | "water"; entityId: string | null } | null = null;
+  private revision = 0;
+  private snapSettings: SnapSettings = { ...DEFAULT_SNAP };
+  private paintStamps: { x: number; z: number; r: number }[] = [];
+  private brushRadius = 3;
+  private boxStart: PointerInfo | null = null;
+  private markStart: { point: Vec3; normal: Vec3 } | null = null;
+  private gizmoTarget: { id: string; startLocal: Transform; parent: string | null; bottomOffset: number } | null = null;
+  private frameTimes: number[] = [];
+  private stats: FrameStats = { fps: 0, frameMs: 0, drawCalls: 0 };
+  private lastStatsEmit = 0;
+  private lastLabels: { id: string; mode: string }[] = [];
+  private canvasSize = { w: 1, h: 1 };
+  private unsubWorld: (() => void) | null = null;
+  private unsubPlayers: (() => void) | null = null;
+  readonly api: WorldView;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly opts: WorldViewOptions,
+  ) {
+    this.palette = opts.palette ?? DEFAULT_PALETTE;
+    this.quality = opts.quality ?? "auto";
+    this.mode = opts.mode ?? "build";
+    this.motionScale = opts.reducedMotion ? 0 : 1;
+    const snap = opts.world.snapshot();
+    this.env = snap.environment;
+    this.revision = snap.revision;
+    this.rig = rigForHour(this.palette, this.env.timeOfDay);
+    this.rigFrom = this.rig;
+    this.rigTarget = this.rig;
+    this.snowTarget = this.snowFor(this.env);
+    this.snow = this.snowTarget;
+    bumpCounter("views", 1);
+    bumpCounter("created", 1);
+    this.api = this.buildApi();
+    if (typeof window !== "undefined" && window.__bpDebug) window.__bpDebug.view = this.api;
+    if (!opts.headless) void this.init();
+  }
+
+  // ------------------------------------------------------------------------------------- setup
+
+  private async init(): Promise<void> {
+    this.emitProgress("device", "Starting the renderer", 0.02);
+    let device: pc.GraphicsDevice;
+    try {
+      device = await pc.createGraphicsDevice(this.canvas, { deviceTypes: [pc.DEVICETYPE_WEBGL2], antialias: true, alpha: false, powerPreference: "high-performance" } as unknown as Parameters<typeof pc.createGraphicsDevice>[1]);
+    } catch (err) {
+      this.events.emit("error", { message: `This browser could not start 3D graphics (${String((err as Error)?.message ?? err)}).` });
+      return;
+    }
+    if (this.disposed) {
+      this.destroyDevice(device);
+      return;
+    }
+    this.device = device;
+    bumpCounter("contexts", 1);
+    device.maxPixelRatio = Math.min(typeof window !== "undefined" ? window.devicePixelRatio : 1, this.quality === "pretty" ? 2 : this.quality === "smooth" ? 1 : 1.5);
+    const app = new pc.AppBase(this.canvas);
+    const ao = new pc.AppOptions();
+    ao.graphicsDevice = device;
+    ao.componentSystems = [pc.RenderComponentSystem, pc.CameraComponentSystem, pc.LightComponentSystem];
+    ao.resourceHandlers = [pc.TextureHandler, pc.ContainerHandler];
+    app.init(ao);
+    app.setCanvasFillMode(pc.FILLMODE_NONE);
+    app.setCanvasResolution(pc.RESOLUTION_AUTO);
+    this.app = app;
+    this.resize();
+    const host = this.canvas.parentElement ?? this.canvas;
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => this.resize());
+      ro.observe(host);
+      this.d.add(() => ro.disconnect());
+    }
+    this.d.listen(window, "resize", () => this.resize());
+
+    // Layers: sky first (behind everything), gizmo last (clears depth), outline (not on camera).
+    const layers = app.scene.layers;
+    this.skyLayer = new pc.Layer({ name: "Sky" });
+    layers.insert(this.skyLayer, 0);
+    this.gizmoLayer = new pc.Layer({ name: "Gizmo", clearDepthBuffer: true } as unknown as { name: string });
+    this.gizmoLayer.clearDepthBuffer = true;
+    layers.push(this.gizmoLayer);
+    this.outlineLayer = new pc.Layer({ name: "OutlineLayer" });
+    layers.push(this.outlineLayer);
+    const worldLayer = layers.getLayerByName("World") as pc.Layer;
+    const immediate = layers.getLayerByName("Immediate") as pc.Layer;
+    const uiLayer = layers.getLayerByName("UI") as pc.Layer;
+    const depth = layers.getLayerByName("Depth");
+
+    const camera = new pc.Entity("camera");
+    camera.addComponent("camera", {
+      fov: 55,
+      nearClip: 0.1,
+      farClip: 3200,
+      clearColor: new pc.Color(0.5, 0.4, 0.5),
+      toneMapping: pc.TONEMAP_LINEAR,
+      gammaCorrection: pc.GAMMA_SRGB,
+      layers: [this.skyLayer.id, worldLayer.id, ...(depth ? [depth.id] : []), immediate.id, uiLayer.id, this.gizmoLayer.id],
+    });
+    app.root.addChild(camera);
+    this.cameraEntity = camera;
+
+    const sun = new pc.Entity("sun");
+    sun.addComponent("light", {
+      type: "directional",
+      intensity: 1.2,
+      castShadows: this.quality !== "smooth",
+      shadowResolution: this.quality === "pretty" ? 2048 : 1024,
+      shadowDistance: 70,
+      shadowBias: 0.25,
+      normalOffsetBias: 0.06,
+      shadowType: pc.SHADOW_PCF3_32F,
+    });
+    app.root.addChild(sun);
+    this.sun = sun;
+    const fill = new pc.Entity("fill");
+    fill.addComponent("light", { type: "directional", intensity: 0.25, castShadows: false });
+    app.root.addChild(fill);
+    this.fill = fill;
+    app.scene.fog.type = pc.FOG_LINEAR;
+
+    const res = this.res;
+    this.sky = new Sky(app, res, this.skyLayer.id);
+    this.terrainView = new TerrainView(app, res);
+    this.entities = new EntityView(app, res, this.opts.meshes, () => this.palette.albedos);
+    this.entities.onVisual = (id) => this.refreshOutline(id);
+    this.instances = new InstanceView(app, res, this.opts.meshes, () => this.palette.albedos);
+    this.avatars = new AvatarView(app, res, () => this.palette, this.opts.labelHost ?? null);
+    this.overlays = new Overlays(app, res);
+    this.gizmo = new Gizmo(app, res, this.gizmoLayer.id);
+    this.weather = new WeatherVfx(app, res);
+    this.glints = new Glints(app, res);
+    try {
+      this.outline = new pc.OutlineRenderer(app, this.outlineLayer);
+    } catch (err) {
+      console.warn("outline renderer unavailable", err);
+    }
+
+    this.input = new InputController(this.canvas, {
+      command: (cmd, e) => this.onCommand(cmd, e),
+      look: (dx, dy) => this.cam.look(dx * 0.22, dy * 0.18),
+      zoom: (f) => this.cam.zoom(f),
+      click: (p) => this.onClick(p),
+      dragStart: (p) => this.onDragStart(p),
+      dragMove: (p) => this.onDragMove(p),
+      dragEnd: (p, c) => this.onDragEnd(p, c),
+      hover: (p) => {
+        this.pendingHover = p;
+        if (!p) this.setHover(null);
+      },
+      pointerLockChange: (locked) => this.events.emit("pointerLock", { locked }),
+      keysCleared: () => undefined,
+      altWheel: (dir) => {
+        this.brushRadius = Math.max(1, Math.min(12, this.brushRadius + dir));
+        this.events.emit("announce", { text: `Brush ${this.brushRadius} m` });
+      },
+    });
+    this.input.setMode(this.mode);
+    this.input.setEnabled(this.inputEnabled);
+
+    app.on("update", (dt: number) => this.frame(dt));
+    app.start();
+
+    // Content.
+    const snap = this.opts.world.snapshot();
+    this.emitProgress("terrain", "Shaping the island", 0.08);
+    this.terrain = getTerrain(snap.terrain.descriptor, snap.terrain.edits);
+    const hf = this.terrain.heightfield;
+    await this.terrainView.build(hf, this.colourContext(), (f) => this.emitProgress("terrain", "Shaping the island", 0.1 + f * 0.5), () => this.disposed);
+    if (this.disposed) return;
+    this.buildWater(hf);
+    this.overlays.setHeightfield(hf);
+    this.emitProgress("objects", "Placing things", 0.62);
+    this.entities.setAll(snap.entities);
+    this.instances.setAll(snap.instanceBatches);
+    this.unsubWorld = this.opts.world.subscribe((e) => this.onWorldEvent(e));
+    this.unsubPlayers = this.opts.players.subscribe((e) => {
+      if (e.type === "teleport") this.cam.snapTo(this.opts.players.local(1).position);
+    });
+    this.applyEnvironment(this.env, true);
+    const pose = this.opts.players.local(1);
+    this.cam.reset(pose.yawDeg, true);
+    this.cam.snapTo(pose.position);
+    // Wait for meshes (GLB parses are async) with honest progress, max 10 s.
+    const total = Math.max(1, this.entities.pendingLoads);
+    const t0 = performance.now();
+    while (!this.disposed && this.entities.pendingLoads > 0 && performance.now() - t0 < 10000) {
+      this.emitProgress("objects", "Placing things", 0.62 + (1 - this.entities.pendingLoads / total) * 0.33);
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    if (this.disposed) return;
+    this.emitProgress("ready", "Ready", 1);
+    this.ready = true;
+    this.events.emit("ready", { ms: Math.round(performance.now() - this.startedAt) });
+  }
+
+  private emitProgress(stage: WorldViewEvents["progress"]["stage"], label: string, fraction: number): void {
+    if (!this.disposed) this.events.emit("progress", { stage, label, fraction });
+  }
+
+  private resize(): void {
+    if (!this.app) return;
+    const host = this.canvas.parentElement ?? this.canvas;
+    const w = Math.max(1, host.clientWidth || this.canvas.clientWidth || 1);
+    const h = Math.max(1, host.clientHeight || this.canvas.clientHeight || 1);
+    this.canvasSize = { w, h };
+    this.app.resizeCanvas(w, h);
+  }
+
+  private colourContext() {
+    return {
+      albedos: this.palette.albedos,
+      surfaceEnv: {
+        waterLevel: this.env.waterLevel,
+        ...(this.terrain?.landmarks.lakeCentre && this.terrain.landmarks.lakeSurface !== null && this.terrain.landmarks.lakeRadius !== null
+          ? { waterBodies: [{ centre: [this.terrain.landmarks.lakeCentre[0], this.terrain.landmarks.lakeCentre[2]] as [number, number], radius: this.terrain.landmarks.lakeRadius, level: this.terrain.landmarks.lakeSurface }] }
+          : {}),
+      },
+      waterLevel: this.env.waterLevel,
+      seed: this.terrain?.features.seed ?? 1,
+    };
+  }
+
+  private buildWater(hf: Heightfield): void {
+    if (!this.app) return;
+    const lm = this.terrain?.landmarks;
+    const lakeExclude = lm?.lakeCentre && lm.lakeRadius ? [{ centre: [lm.lakeCentre[0], lm.lakeCentre[2]] as [number, number], radius: lm.lakeRadius * 0.9 }] : [];
+    const half = Math.max(320, hf.size / 2 + 64);
+    this.sea = new WaterBody(this.app, this.res, hf, { name: "sea", level: this.env.waterLevel, centre: [0, 0], halfExtent: half, spacing: this.quality === "smooth" ? 8 : 5, cullDryAbove: 1.5, exclude: lakeExclude, hasGlints: true });
+    if (lm?.lakeCentre && lm.lakeSurface !== null && lm.lakeRadius !== null) {
+      const r = lm.lakeRadius * 1.25;
+      this.lake = new WaterBody(this.app, this.res, hf, { name: "lake", level: lm.lakeSurface, centre: [lm.lakeCentre[0], lm.lakeCentre[2]], halfExtent: r, spacing: 2.5, radius: r, cullDryAbove: 0.6 });
+    }
+    this.ocean = new OuterOcean(this.app, this.res, this.env.waterLevel, half, 2600);
+  }
+
+  private destroyDevice(device: pc.GraphicsDevice): void {
+    const gl = (device as unknown as { gl?: WebGL2RenderingContext }).gl;
+    try {
+      device.destroy();
+    } catch {
+      /* ignore */
+    }
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+
+  // ------------------------------------------------------------------------------------- world events
+
+  private onWorldEvent(e: WorldEvent): void {
+    if (!this.entities || !this.instances) return;
+    switch (e.type) {
+      case "entity.add":
+        this.entities.add(e.entity);
+        break;
+      case "entity.update":
+        this.entities.update(e.entity);
+        if (this.gizmoTarget?.id === e.entity.id && !this.gizmo?.dragging) this.attachGizmo();
+        this.refreshTargetsLabels();
+        break;
+      case "entity.remove":
+        this.entities.remove(e.id);
+        if (this.selection.includes(e.id)) {
+          this.selection = this.selection.filter((x) => x !== e.id);
+          this.targetList = this.targetList.filter((t) => !(t.kind === "object" && t.entityId === e.id));
+          this.emitSelection();
+        }
+        this.outlined.delete(e.id);
+        this.syncOutlines();
+        break;
+      case "environment":
+        this.applyEnvironment(e.environment, false);
+        break;
+      case "terrain": {
+        const snap = this.opts.world.snapshot();
+        this.terrain = getTerrain(snap.terrain.descriptor, e.edits);
+        this.terrainView?.rebuild(this.terrain.heightfield, e.dirty, this.colourContext());
+        this.overlays?.setHeightfield(this.terrain.heightfield);
+        break;
+      }
+      case "instances.set":
+        void this.instances.set(e.batch);
+        break;
+      case "instances.remove":
+        this.instances.remove(e.batchId);
+        break;
+      case "revision":
+        this.revision = e.revision;
+        break;
+    }
+  }
+
+  private snowFor(env: Environment): number {
+    return env.weather.kind === "snow" ? Math.min(1, env.weather.intensity / 0.3) : 0;
+  }
+
+  private applyEnvironment(env: Environment, instant: boolean): void {
+    const prevHour = this.env.timeOfDay;
+    this.env = env;
+    const target = rigForHour(this.palette, env.timeOfDay);
+    if (instant || this.motionScale === 0) {
+      this.rig = target;
+      this.rigT = 1;
+    } else if (prevHour !== env.timeOfDay || JSON.stringify(target) !== JSON.stringify(this.rigTarget)) {
+      this.rigFrom = this.rig;
+      this.rigT = 0;
+    }
+    this.rigTarget = target;
+    this.snowTarget = this.snowFor(env);
+    if (instant || this.motionScale === 0) this.snow = this.snowTarget;
+    const frozen = env.weather.kind === "snow" && env.weather.intensity >= 0.5;
+    this.lake?.setFrozen(frozen, this.palette.albedos.ice);
+    this.weather?.set(env.weather.kind === "snow" ? "snow" : env.weather.kind === "rain" ? "rain" : "none", env.weather.intensity * (this.motionScale === 0 ? 0.35 : 1));
+    this.applyRig(this.rig);
+    this.events.emit("environment", { environment: env });
+  }
+
+  private applyRig(rig: Rig): void {
+    if (!this.app || !this.sun || !this.fill || !this.cameraEntity) return;
+    const nf = nightFactorForHour(this.env.timeOfDay);
+    this.sky?.setRig(rig, nf);
+    // The sky draws the sun disc at the token elevation; the key light is raised a little so
+    // flat ground still catches warm light at sunset instead of going flat olive.
+    const sd = sunDirection(Math.max(4, rig.sunElevation + 10), rig.sunAzimuth);
+    // Directional lights shine along local -Y: point -Y at -sunDir.
+    this.sun.lookAt(-sd[0] * 10 + 0, -sd[1] * 10, -sd[2] * 10);
+    this.sun.rotateLocal(-90, 0, 0);
+    const sl = hexToRgb(rig.sunLight);
+    this.sun.light!.color = new pc.Color(sl[0], sl[1], sl[2]);
+    this.sun.light!.intensity = rig.sunIntensity;
+    const fd = sunDirection(25, rig.sunAzimuth + 180);
+    this.fill.lookAt(-fd[0] * 10, -fd[1] * 10, -fd[2] * 10);
+    this.fill.rotateLocal(-90, 0, 0);
+    const g = hexToRgb(rig.ambientGround);
+    this.fill.light!.color = new pc.Color(g[0], g[1], g[2]);
+    this.fill.light!.intensity = 0.3 * rig.ambientIntensity;
+    // Token colours are sRGB; the engine linearises them, which crushes a 0.62 ambient. The 1.7
+    // boost keeps the hue of the rig and restores the intended brightness of shaded faces.
+    const amb = scaleRgb(mixRgb(hexToRgb(rig.ambientSky), hexToRgb(rig.ambientGround), 0.35), Math.min(1, rig.ambientIntensity * 1.7));
+    this.app.scene.ambientLight = new pc.Color(amb[0], amb[1], amb[2]);
+    // Fog: weather pulls it in.
+    const w = this.env.weather;
+    const fogEndScale = w.kind === "fog" ? 1 - 0.75 * w.intensity : w.kind === "snow" ? 1 - 0.45 * w.intensity : w.kind === "rain" ? 1 - 0.35 * w.intensity : 1;
+    let fogCol = hexToRgb(rig.fog);
+    if (w.kind === "snow") fogCol = mixRgb(fogCol, [0.92, 0.92, 0.96], 0.35 * w.intensity);
+    if (w.kind === "rain") fogCol = mixRgb(fogCol, [0.55, 0.58, 0.66], 0.3 * w.intensity);
+    const fog = this.app.scene.fog;
+    fog.color = new pc.Color(fogCol[0], fogCol[1], fogCol[2]);
+    fog.start = rig.fogStart * Math.max(0.3, fogEndScale);
+    fog.end = rig.fogEnd * fogEndScale;
+    this.cameraEntity.camera!.clearColor = new pc.Color(fogCol[0], fogCol[1], fogCol[2]);
+    const ice = this.palette.albedos.ice;
+    this.sea?.setRig(rig, ice);
+    this.lake?.setRig(rig, ice);
+    this.ocean?.setRig(rig);
+  }
+
+  // ------------------------------------------------------------------------------------- frame
+
+  private frame(dt: number): void {
+    if (this.disposed || !this.app || !this.cameraEntity) return;
+    const t0 = performance.now();
+    dt = Math.min(dt, 0.1);
+    this.time += dt;
+    const ms = this.motionScale;
+    const camComp = this.cameraEntity.camera!;
+
+    // Fixed-rate input frames.
+    const step = this.opts.input.stepSeconds;
+    this.acc += dt;
+    let steps = 0;
+    while (this.acc >= step && steps < 5) {
+      this.acc -= step;
+      steps++;
+      const m = this.input?.movement() ?? { move: [0, 0] as [number, number], jump: false, sprint: false, flyUp: false, flyDown: false, interact: false };
+      this.opts.input.send({ seq: this.seq++, dt: step, move: m.move, yawDeg: wrapDeg(this.cam.yaw), jump: m.jump, sprint: m.sprint, flyUp: m.flyUp, flyDown: m.flyDown, interact: m.interact });
+    }
+    if (this.acc > step) this.acc = step;
+    const pose = this.opts.players.local(this.acc / step);
+    const hf = this.terrain?.heightfield ?? null;
+    const cp = this.cam.update(dt, pose.position, hf, ms, this.cameraBlocker);
+    this.cameraEntity.setPosition(cp.position[0], cp.position[1], cp.position[2]);
+    this.cameraEntity.lookAt(cp.target[0], cp.target[1], cp.target[2]);
+
+    // Environment transitions (4 s; instant under reduced motion).
+    if (this.rigT < 1) {
+      this.rigT = ms === 0 ? 1 : Math.min(1, this.rigT + dt / 4);
+      const e = this.rigT * this.rigT * (3 - 2 * this.rigT);
+      this.rig = lerpRig(this.rigFrom, this.rigTarget, e);
+      this.applyRig(this.rig);
+    }
+    if (this.snow !== this.snowTarget) {
+      const rate = ms === 0 ? 1 : dt / 6;
+      this.snow = this.snow < this.snowTarget ? Math.min(this.snowTarget, this.snow + rate) : Math.max(this.snowTarget, this.snow - rate);
+    }
+    this.terrainView?.setSnow(this.snow);
+
+    // Avatars.
+    const identity = this.opts.players.identity();
+    const states: AvatarState[] = [
+      { id: identity.id, name: `${identity.name}`, look: identity.look, position: pose.position, yawDeg: pose.yawDeg, speed: Math.hypot(pose.velocity[0], pose.velocity[2]), grounded: pose.grounded || pose.flying, sprinting: pose.sprinting, typing: this.localTyping, disconnected: false, local: true },
+    ];
+    const remotes = this.opts.players.remotes(performance.now());
+    const pointers: PointerMarker[] = [];
+    for (const r of remotes) {
+      states.push({ id: r.id, name: r.name, look: r.look, position: r.position, yawDeg: r.yawDeg, speed: r.speed, grounded: r.grounded, sprinting: r.speed > 6, typing: r.typing, disconnected: r.disconnected ?? false, local: false });
+      if (r.pointing) {
+        const y = (r.yawDeg * Math.PI) / 180;
+        pointers.push({ id: r.id, from: [r.position[0] + Math.sin(y) * 0.45 + Math.cos(y) * 0.45, r.position[1] + 0.75, r.position[2] + Math.cos(y) * 0.45 - Math.sin(y) * 0.45], to: r.pointing, colour: playerColour(this.palette, r.look.colourSlot).colour });
+      }
+    }
+    this.avatars?.sync(states);
+    const labels = this.avatars?.update(dt, this.time, ms, camComp, hf, this.canvasSize) ?? [];
+    this.lastLabels = labels.map((l) => ({ id: l.id, mode: l.mode }));
+    this.overlays?.setPointers(pointers);
+
+    // Hover picking (once per frame at most).
+    if (this.pendingHover && !this.gizmo?.dragging) {
+      const p = this.pendingHover;
+      this.pendingHover = null;
+      const gh = this.gizmo?.attached ? this.gizmo.hitTest(p.x, p.y, camComp) : null;
+      this.gizmo?.setHover(gh);
+      if (!gh) this.hoverAt(p.x, p.y);
+      else this.setHover(null);
+    }
+
+    // World systems.
+    const camPos = this.cameraEntity.getPosition();
+    this.sky?.update(camPos, dt, ms);
+    this.sea?.update(this.time, ms);
+    this.lake?.update(this.time, ms);
+    this.glints?.update(camPos, this.rig, this.env.waterLevel, this.time, ms, (x, z) => !hf || !isInsideTerrain(hf, x, z) || heightAt(hf, x, z) < this.env.waterLevel - 0.3);
+    const right = this.cameraEntity.right;
+    const wind = this.env.wind;
+    const wr = (wind.directionDeg * Math.PI) / 180;
+    this.weather?.update(camPos, right, dt, this.time, ms, [Math.sin(wr) * wind.speed, Math.cos(wr) * wind.speed]);
+    this.overlays?.update(this.time, ms);
+    this.gizmo?.update(camComp, this.canvasSize.h);
+    if (this.outline && this.outlined.size > 0) {
+      const immediate = this.app.scene.layers.getLayerByName("Immediate");
+      if (immediate) this.outline.frameUpdate(this.cameraEntity, immediate, false);
+    }
+
+    // Stats.
+    const frameMs = performance.now() - t0;
+    this.frameTimes.push(dt * 1000);
+    if (this.frameTimes.length > 60) this.frameTimes.shift();
+    if (this.time - this.lastStatsEmit > 0.5) {
+      this.lastStatsEmit = this.time;
+      const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
+      const stats = (this.app as unknown as { stats?: { drawCalls?: { total?: number } } }).stats;
+      this.stats = { fps: Math.round(1000 / Math.max(1, avg)), frameMs: Math.round(avg * 10) / 10, drawCalls: stats?.drawCalls?.total ?? 0 };
+      this.events.emit("frame", this.stats);
+    }
+    void frameMs;
+  }
+
+  // ------------------------------------------------------------------------------------- picking
+
+  private rayAt(x: number, y: number): { origin: Vec3; dir: Vec3 } | null {
+    const cam = this.cameraEntity?.camera;
+    if (!cam) return null;
+    const a = cam.screenToWorld(x, y, cam.nearClip, new pc.Vec3());
+    const b = cam.screenToWorld(x, y, 1000, new pc.Vec3());
+    const d = b.clone().sub(a).normalize();
+    return { origin: [a.x, a.y, a.z], dir: [d.x, d.y, d.z] };
+  }
+
+  private pickAt(x: number, y: number, opts: { entities?: boolean; instances?: boolean; exclude?: string } = {}): { kind: "entity" | "instance" | "terrain" | "water"; point: Vec3; normal: Vec3; id: string | null; name?: string } | null {
+    const ray = this.rayAt(x, y);
+    if (!ray) return null;
+    this.lastRay = { origin: ray.origin, direction: ray.dir };
+    const hf = this.terrain?.heightfield ?? null;
+    let best: { kind: "entity" | "instance" | "terrain" | "water"; point: Vec3; normal: Vec3; id: string | null; distance: number; name?: string } | null = null;
+    if (hf) {
+      const h = raycastTerrain(hf, ray.origin, ray.dir, 900);
+      if (h) best = { kind: "terrain", point: h.point, normal: h.normal, id: null, distance: h.distance };
+    }
+    // Water plane (sea) when the ray reaches it before the terrain.
+    if (ray.dir[1] < -1e-4) {
+      const t = (this.env.waterLevel - ray.origin[1]) / ray.dir[1];
+      if (t > 0 && (!best || t < best.distance)) {
+        const p: Vec3 = [ray.origin[0] + ray.dir[0] * t, this.env.waterLevel, ray.origin[2] + ray.dir[2] * t];
+        best = { kind: "water", point: p, normal: [0, 1, 0], id: null, distance: t };
+      }
+    }
+    if (opts.entities !== false && this.entities) {
+      const e = this.entities.pick(ray.origin, ray.dir, best?.distance ?? 900, opts.exclude ? (en) => en.id !== opts.exclude && en.parent !== opts.exclude : undefined);
+      if (e && (!best || e.distance <= best.distance)) best = { kind: "entity", point: e.point, normal: e.normal, id: e.id, distance: e.distance };
+    }
+    if (opts.instances !== false && this.instances) {
+      const i = this.instances.pick(ray.origin, ray.dir, best?.distance ?? 900);
+      if (i && (!best || i.distance <= best.distance)) best = { kind: "instance", point: i.point, normal: i.normal, id: `${i.batchId}#${i.index}`, distance: i.distance, name: i.name };
+    }
+    if (best) {
+      this.lastHit = { point: best.point, normal: best.normal, kind: best.kind === "instance" ? "terrain" : best.kind, entityId: best.kind === "entity" ? best.id : null };
+    }
+    return best;
+  }
+
+  private hoverAt(x: number, y: number): void {
+    const hit = this.mode === "build" ? this.pickAt(x, y) : null;
+    if (!hit) {
+      this.setHover(null);
+      return;
+    }
+    if (hit.kind === "entity" && hit.id) {
+      const e = this.entities?.get(hit.id);
+      this.setHover(hit.id);
+      this.events.emit("hover", { kind: "entity", id: hit.id, label: e?.name ?? null, author: e ? authorText(e, this.opts.userName) : null, x, y });
+    } else if (hit.kind === "instance") {
+      this.setHover(null);
+      this.events.emit("hover", { kind: "instance", id: hit.id, label: hit.name ?? null, author: null, x, y });
+    } else {
+      this.setHover(null);
+      this.events.emit("hover", { kind: hit.kind, id: null, label: null, author: null, x, y });
+    }
+  }
+
+  private setHover(id: string | null): void {
+    if (id === this.hoverId) return;
+    this.hoverId = id;
+    if (id === null) this.events.emit("hover", { kind: null, id: null, label: null, author: null, x: 0, y: 0 });
+    this.syncOutlines();
+  }
+
+  // ------------------------------------------------------------------------------------- outlines
+
+  private desiredOutlines(): Map<string, string> {
+    const m = new Map<string, string>();
+    for (const r of this.remoteSelections) for (const id of r.ids) m.set(id, r.colour);
+    const mine = playerColour(this.palette, this.opts.players.identity().look.colourSlot).colour;
+    for (const id of this.selection) m.set(id, mine);
+    if (this.hoverId && !m.has(this.hoverId)) m.set(this.hoverId, "#FFF6E9");
+    return m;
+  }
+
+  private syncOutlines(): void {
+    if (!this.outline || !this.entities) return;
+    const want = this.desiredOutlines();
+    for (const [id, col] of this.outlined) {
+      if (want.get(id) !== col) {
+        const node = this.entities.node(id);
+        if (node) this.outline.removeEntity(node);
+        this.outlined.delete(id);
+      }
+    }
+    for (const [id, col] of want) {
+      if (this.outlined.get(id) === col) continue;
+      const node = this.entities.node(id);
+      if (!node) continue;
+      const c = hexToRgb(col);
+      this.outline.addEntity(node, new pc.Color(c[0], c[1], c[2]));
+      this.outlined.set(id, col);
+    }
+  }
+
+  private refreshOutline(id: string): void {
+    if (!this.outline || !this.entities) return;
+    const col = this.outlined.get(id);
+    if (!col) return;
+    const node = this.entities.node(id);
+    if (!node) return;
+    this.outline.removeEntity(node);
+    const c = hexToRgb(col);
+    this.outline.addEntity(node, new pc.Color(c[0], c[1], c[2]));
+  }
+
+  // ------------------------------------------------------------------------------------- targets
+
+  private namingContext(): NamingContext {
+    const things: NamedThing[] = [];
+    for (const e of this.entities?.all() ?? []) {
+      const p = this.entities?.worldPosition(e.id);
+      if (p) things.push({ id: e.id, name: e.name, kind: e.type, position: p });
+    }
+    const lm = this.terrain?.landmarks;
+    if (lm) {
+      if (lm.lakeCentre) things.push({ id: "lm:lake", name: "Lake", kind: "lake", position: lm.lakeCentre, landmark: true, radius: lm.lakeRadius ?? 10 });
+      things.push({ id: "lm:hill", name: "Hill", kind: "hill", position: lm.hilltop, landmark: true, radius: 14 });
+      things.push({ id: "lm:village", name: "Village", kind: "village", position: lm.villageSite, landmark: true, radius: 12 });
+      lm.forestSites.forEach((f, i) => things.push({ id: `lm:forest${i}`, name: "Forest", kind: "forest", position: f, landmark: true, radius: 10 }));
+      lm.beach.forEach((b, i) => things.push({ id: `lm:beach${i}`, name: "Beach", kind: "beach", position: b, landmark: true, radius: 8 }));
+    }
+    const pose = this.opts.players.local(1);
+    const camPos = this.cameraEntity?.getPosition();
+    return { things, viewer: { position: camPos ? [camPos.x, camPos.y, camPos.z] : pose.position, yawDeg: this.cam.yaw }, centre: [0, 0] };
+  }
+
+  private objectTarget(id: string): Target | null {
+    const e = this.entities?.get(id);
+    const p = this.entities?.worldPosition(id);
+    if (!e || !p) return null;
+    return { kind: "object", id: `obj:${id}`, entityId: id, label: objectLabel({ id, name: e.name, type: e.type, position: p }, this.namingContext()), point: p };
+  }
+
+  private refreshTargetsLabels(): void {
+    let changed = false;
+    this.targetList = this.targetList.map((t) => {
+      if (t.kind !== "object") return t;
+      const n = this.objectTarget(t.entityId);
+      if (n && n.label !== t.label) {
+        changed = true;
+        return n;
+      }
+      return t;
+    });
+    if (changed) this.events.emit("targets", { targets: this.targetList });
+  }
+
+  private emitSelection(): void {
+    this.syncOutlines();
+    this.attachGizmo();
+    this.events.emit("selection", { ids: this.selection });
+    this.events.emit("targets", { targets: this.targetList });
+    this.syncMarkers();
+  }
+
+  private syncMarkers(): void {
+    const colour = playerColour(this.palette, this.opts.players.identity().look.colourSlot).colour;
+    const flags: FlagMarker[] = [];
+    const areas: AreaOverlay[] = [];
+    for (const t of this.targetList) {
+      if (t.kind === "spot") flags.push({ id: t.id, position: t.point, colour });
+      if (t.kind === "area") areas.push({ id: t.id, polygon: t.polygon, colour, style: "paint" });
+    }
+    this.overlays?.setFlags(flags);
+    this.overlays?.setAreas(areas);
+  }
+
+  private selectIds(ids: readonly string[], additive: boolean): void {
+    let next = additive ? [...this.selection] : [];
+    for (const id of ids) {
+      if (additive && next.includes(id)) next = next.filter((x) => x !== id);
+      else if (!next.includes(id)) next.push(id);
+    }
+    this.selection = next;
+    const keep = this.targetList.filter((t) => t.kind === "spot" || t.kind === "area");
+    const objectTargets = next.map((id) => this.objectTarget(id)).filter((t): t is Target => t !== null);
+    this.targetList = [...objectTargets, ...keep];
+    this.emitSelection();
+  }
+
+  // ------------------------------------------------------------------------------------- pointer actions
+
+  private onClick(p: PointerInfo): void {
+    if (this.mode !== "build") return;
+    const hit = this.pickAt(p.x, p.y);
+    if (this.tool === "select") {
+      if (hit?.kind === "entity" && hit.id) {
+        // Double-click style: Alt selects the root assembly.
+        let id = hit.id;
+        if (p.alt) {
+          let e = this.entities?.get(id);
+          while (e?.parent && this.entities?.get(e.parent)) {
+            id = e.parent;
+            e = this.entities?.get(id);
+          }
+        }
+        this.selectIds([id], p.shift);
+      } else if (hit?.kind === "instance" && hit.id) {
+        const label = spotLabel(hit.point, this.namingContext());
+        const name = hit.name ?? "Thing";
+        const t: Target = { kind: "spot", id: `spot:${hit.id}`, point: hit.point, normal: [0, 1, 0], facingDeg: null, label: `${name} ${label.startsWith("Spot ") ? label.slice(5) : `near ${label.toLowerCase()}`}`.slice(0, 28) };
+        this.targetList = p.shift ? [...this.targetList.filter((x) => x.id !== t.id), t] : [t];
+        if (!p.shift) this.selection = [];
+        this.emitSelection();
+      } else if (!p.shift) {
+        this.selection = [];
+        this.targetList = this.targetList.filter((t) => t.kind !== "object" && t.kind !== "group");
+        this.emitSelection();
+      }
+    } else if (this.tool === "mark") {
+      if (hit) this.addSpot(hit.point, hit.normal, null);
+    }
+  }
+
+  private addSpot(point: Vec3, normal: Vec3, facingDeg: number | null): void {
+    const label = spotLabel(point, this.namingContext());
+    const t: Target = { kind: "spot", id: `spot:${createId("entity").slice(4, 14)}`, point, normal, facingDeg, label };
+    this.targetList = [...this.targetList, t];
+    this.emitSelection();
+    this.events.emit("announce", { text: `Marked: ${label}` });
+  }
+
+  private onDragStart(p: PointerInfo): void {
+    this.touchLookLast = p.pointerType === "touch" ? { x: p.x, y: p.y } : null;
+    if (this.mode !== "build") return;
+    const camComp = this.cameraEntity?.camera;
+    if (!camComp) return;
+    if (this.tool === "select" && this.gizmo?.attached && this.gizmoTarget) {
+      let handle = this.gizmo.hitTest(p.x, p.y, camComp);
+      if (!handle) {
+        const hit = this.pickAt(p.x, p.y, { instances: false });
+        if (hit?.kind === "entity" && hit.id === this.gizmoTarget.id && this.gizmo.mode === "move") handle = "ground";
+      }
+      if (handle) {
+        const ray = this.rayAt(p.x, p.y);
+        if (ray) this.gizmo.begin(handle, ray, [p.x, p.y], camComp);
+        this.events.emit("gizmo", { mode: this.gizmo.mode, readout: "", x: p.x, y: p.y, atLimit: false, active: true });
+        return;
+      }
+    }
+    if (this.tool === "paint") {
+      this.paintStamps = [];
+      this.paintAt(p);
+    } else if (this.tool === "group") {
+      this.boxStart = p;
+      this.events.emit("boxSelect", { rect: { x0: p.x, y0: p.y, x1: p.x, y1: p.y } });
+    } else if (this.tool === "mark") {
+      const hit = this.pickAt(p.x, p.y);
+      this.markStart = hit ? { point: hit.point, normal: hit.normal } : null;
+    }
+  }
+
+  private paintAt(p: PointerInfo): void {
+    const hit = this.pickAt(p.x, p.y, { entities: false, instances: false });
+    if (!hit) return;
+    const last = this.paintStamps[this.paintStamps.length - 1];
+    if (last && Math.hypot(last.x - hit.point[0], last.z - hit.point[2]) < this.brushRadius * 0.35) return;
+    this.paintStamps.push({ x: hit.point[0], z: hit.point[2], r: this.brushRadius });
+    const hull = hullOfStamps(this.paintStamps);
+    this.overlays?.setAreas([...this.targetList.filter((t): t is Extract<Target, { kind: "area" }> => t.kind === "area").map((t) => ({ id: t.id, polygon: t.polygon, colour: playerColour(this.palette, this.opts.players.identity().look.colourSlot).colour, style: "paint" as const })), { id: "painting", polygon: hull, colour: playerColour(this.palette, this.opts.players.identity().look.colourSlot).colour, style: "paint", dashed: true }]);
+  }
+
+  private onDragMove(p: PointerInfo): void {
+    const camComp = this.cameraEntity?.camera;
+    if (!camComp) return;
+    if (this.gizmo?.dragging && this.gizmoTarget) {
+      const ray = this.rayAt(p.x, p.y);
+      if (!ray) return;
+      let surface: Vec3 | null = null;
+      if (this.gizmo.dragHandle === "ground") {
+        const hit = this.pickAt(p.x, p.y, { exclude: this.gizmoTarget.id, instances: false });
+        surface = hit ? hit.point : null;
+      }
+      const r = this.gizmo.move(ray, [p.x, p.y], this.snapSettings, p.ctrl, surface, this.gizmoTarget.bottomOffset);
+      if (r) {
+        this.entities?.setTemporaryTransform(this.gizmoTarget.id, this.worldToLocal(this.gizmoTarget.id, r.world));
+        this.events.emit("gizmo", { mode: this.gizmo.mode, readout: r.readout, x: p.x, y: p.y, atLimit: r.atLimit, active: true });
+      }
+      return;
+    }
+    if (this.tool === "paint") this.paintAt(p);
+    else if (this.tool === "group" && this.boxStart) this.events.emit("boxSelect", { rect: { x0: this.boxStart.x, y0: this.boxStart.y, x1: p.x, y1: p.y } });
+    else if (p.pointerType === "touch" && (this.tool === "select" || this.mode === "play")) {
+      // Spec 6.10: a one-finger drag that is not a tool gesture looks around.
+      if (this.touchLookLast) this.cam.look((p.x - this.touchLookLast.x) * 0.3, (p.y - this.touchLookLast.y) * 0.22);
+      this.touchLookLast = { x: p.x, y: p.y };
+    }
+  }
+  private touchLookLast: { x: number; y: number } | null = null;
+
+  private onDragEnd(p: PointerInfo, cancelled: boolean): void {
+    this.touchLookLast = null;
+    if (this.gizmo?.dragging && this.gizmoTarget) {
+      const r = this.gizmo.end(cancelled);
+      const id = this.gizmoTarget.id;
+      this.events.emit("gizmo", { mode: this.gizmo.mode, readout: null, x: p.x, y: p.y, atLimit: false, active: false });
+      if (!r) {
+        this.entities?.setTemporaryTransform(id, null);
+        this.attachGizmo();
+        return;
+      }
+      void this.commitMove(id, this.worldToLocal(id, r.end));
+      return;
+    }
+    if (this.tool === "paint") {
+      if (!cancelled && this.paintStamps.length > 0) {
+        const poly = hullOfStamps(this.paintStamps);
+        if (poly.length >= 3) {
+          const ctx = this.namingContext();
+          const c = poly.reduce((a, q) => [a[0] + q[0] / poly.length, a[1] + q[1] / poly.length], [0, 0]);
+          const hf = this.terrain?.heightfield;
+          const y = hf && isInsideTerrain(hf, c[0], c[1]) ? heightAt(hf, c[0], c[1]) : 0;
+          const t: Target = { kind: "area", id: `area:${createId("entity").slice(4, 14)}`, polygon: poly, areaM2: Math.round(polygonArea(poly)), label: areaLabel(poly, ctx, y) };
+          this.targetList = [...this.targetList, t];
+        }
+      }
+      this.paintStamps = [];
+      this.emitSelection();
+    } else if (this.tool === "group" && this.boxStart) {
+      const b = this.boxStart;
+      this.boxStart = null;
+      this.events.emit("boxSelect", { rect: null });
+      if (cancelled) return;
+      const x0 = Math.min(b.x, p.x), x1 = Math.max(b.x, p.x), y0 = Math.min(b.y, p.y), y1 = Math.max(b.y, p.y);
+      const ids: string[] = [];
+      for (const e of this.entities?.all() ?? []) {
+        if (e.parent && this.entities?.get(e.parent)) continue; // top-level assemblies only
+        const wp = this.entities?.worldPosition(e.id);
+        if (!wp) continue;
+        const sp = this.project(wp);
+        if (sp && sp.x >= x0 && sp.x <= x1 && sp.y >= y0 && sp.y <= y1) ids.push(e.id);
+      }
+      if (ids.length === 0) return;
+      this.selection = ids;
+      const ents = ids.map((id) => this.entities!.get(id)!).filter(Boolean);
+      const group: Target = { kind: "group", id: `group:${createId("entity").slice(4, 14)}`, entityIds: ids, label: groupLabel(ents.map((e) => ({ name: e.name, type: e.type }))) };
+      this.targetList = [...this.targetList.filter((t) => t.kind === "spot" || t.kind === "area"), group];
+      this.emitSelection();
+    } else if (this.tool === "mark" && this.markStart) {
+      const start = this.markStart;
+      this.markStart = null;
+      if (cancelled) return;
+      const hit = this.pickAt(p.x, p.y, { entities: false, instances: false });
+      const facing = hit ? (Math.atan2(hit.point[0] - start.point[0], hit.point[2] - start.point[2]) * 180) / Math.PI : null;
+      this.addSpot(start.point, start.normal, facing);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------- gizmo + edits
+
+  private worldTransformOf(id: string): Transform | null {
+    const node = this.entities?.node(id);
+    if (!node) return null;
+    const p = node.getPosition();
+    const q = node.getRotation();
+    const s = node.getWorldTransform().getScale();
+    return { position: [p.x, p.y, p.z], rotation: [q.x, q.y, q.z, q.w], scale: [s.x, s.y, s.z] };
+  }
+
+  private worldToLocal(id: string, w: Transform): Transform {
+    const e = this.entities?.get(id);
+    const parentNode = e?.parent ? this.entities?.node(e.parent) : undefined;
+    if (!parentNode) return w;
+    const inv = parentNode.getWorldTransform().clone().invert();
+    const lp = inv.transformPoint(new pc.Vec3(w.position[0], w.position[1], w.position[2]), new pc.Vec3());
+    const pq = parentNode.getRotation().clone().invert();
+    const lq = pq.mul(new pc.Quat(w.rotation[0], w.rotation[1], w.rotation[2], w.rotation[3]));
+    const ps = parentNode.getWorldTransform().getScale();
+    return { position: [lp.x, lp.y, lp.z], rotation: [lq.x, lq.y, lq.z, lq.w], scale: [w.scale[0] / (ps.x || 1), w.scale[1] / (ps.y || 1), w.scale[2] / (ps.z || 1)] };
+  }
+
+  private attachGizmo(): void {
+    if (!this.gizmo) return;
+    const canEdit = this.opts.edits !== null && this.mode === "build" && this.tool === "select";
+    if (canEdit && this.selection.length === 1) {
+      const id = this.selection[0]!;
+      const e = this.entities?.get(id);
+      const w = this.worldTransformOf(id);
+      if (e && w) {
+        this.gizmoTarget = { id, startLocal: e.transform, parent: e.parent, bottomOffset: -e.bounds.min[1] * w.scale[1] };
+        this.gizmo.attach(w);
+        return;
+      }
+    }
+    this.gizmoTarget = null;
+    this.gizmo.attach(null);
+  }
+
+  private proposal(changes: ClientProposal["changes"], label: string): ClientProposal | null {
+    const edits = this.opts.edits;
+    if (!edits) return null;
+    const ctx = edits.context();
+    return { schemaVersion: 1, operationId: createId("operation"), worldId: ctx.worldId, branchId: ctx.branchId, baseRevision: ctx.baseRevision, label: label.slice(0, 140), reads: [], changes } as ClientProposal;
+  }
+
+  private async submit(p: ClientProposal | null, label: string): Promise<EditResult> {
+    const edits = this.opts.edits;
+    if (!p || !edits) return NO_EDITS;
+    let result: EditResult;
+    try {
+      result = await edits.propose(p);
+    } catch (err) {
+      result = { ok: false, kind: "unavailable", message: String((err as Error)?.message ?? err) };
+    }
+    if (!this.disposed) this.events.emit("edit", { result, label });
+    return result;
+  }
+
+  private async commitMove(id: string, local: Transform): Promise<EditResult> {
+    const e = this.entities?.get(id);
+    if (!e) return NOTHING;
+    const label = `Move ${e.name}`;
+    const r = await this.submit(this.proposal([{ op: "move", id: id as Entity["id"], transform: roundTransform(local), before: { parent: e.parent, transform: e.transform } }], label), label);
+    if (!r.ok) this.entities?.setTemporaryTransform(id, null);
+    else this.events.emit("announce", { text: `${e.name} moved.` });
+    this.attachGizmo();
+    return r;
+  }
+
+  private async nudge(cmd: Command): Promise<void> {
+    if (this.selection.length !== 1) return;
+    const id = this.selection[0]!;
+    const e = this.entities?.get(id);
+    if (!e) return;
+    const step = this.snapSettings.grid ?? 0.5;
+    const t = structuredClone(e.transform) as Transform;
+    let text = "";
+    switch (cmd) {
+      case "nudge.north":
+        t.position[2] += step;
+        text = `${step} m north`;
+        break;
+      case "nudge.south":
+        t.position[2] -= step;
+        text = `${step} m south`;
+        break;
+      case "nudge.east":
+        t.position[0] += step;
+        text = `${step} m east`;
+        break;
+      case "nudge.west":
+        t.position[0] -= step;
+        text = `${step} m west`;
+        break;
+      case "nudge.up":
+        t.position[1] += step;
+        text = `${step} m up`;
+        break;
+      case "nudge.down":
+        t.position[1] -= step;
+        text = `${step} m down`;
+        break;
+      case "nudge.rotLeft":
+      case "nudge.rotRight": {
+        const deg = (this.snapSettings.angle ?? 15) * (cmd === "nudge.rotLeft" ? 1 : -1);
+        const h = (deg * Math.PI) / 360;
+        const q = new pc.Quat(0, Math.sin(h), 0, Math.cos(h)).mul(new pc.Quat(t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]));
+        t.rotation = [q.x, q.y, q.z, q.w];
+        text = `turned ${Math.abs(deg)} degrees`;
+        break;
+      }
+      case "nudge.bigger":
+      case "nudge.smaller": {
+        const f = cmd === "nudge.bigger" ? 1.1 : 1 / 1.1;
+        t.scale = [t.scale[0] * f, t.scale[1] * f, t.scale[2] * f];
+        text = cmd === "nudge.bigger" ? "10% bigger" : "10% smaller";
+        break;
+      }
+      default:
+        return;
+    }
+    const r = await this.commitMove(id, t);
+    if (r.ok) this.events.emit("announce", { text: `${e.name} ${cmd.startsWith("nudge.rot") || cmd.includes("bigger") || cmd.includes("smaller") ? text : `moved ${text}`}` });
+  }
+
+  private async duplicate(): Promise<EditResult> {
+    if (this.selection.length === 0) return NOTHING;
+    const step = Math.max(1, this.snapSettings.grid ?? 1);
+    const right = this.cameraEntity?.right ?? new pc.Vec3(1, 0, 0);
+    const changes: ClientProposal["changes"] = [];
+    const newIds: string[] = [];
+    const names: string[] = [];
+    for (const id of this.selection) {
+      const e = this.entities?.get(id);
+      if (!e) continue;
+      const content = entityContentOf(e);
+      const nid = createId("entity");
+      newIds.push(nid);
+      names.push(e.name);
+      const w = e.bounds.max[0] - e.bounds.min[0];
+      const off = Math.max(step, Math.ceil((w * e.transform.scale[0] + 0.5) / step) * step);
+      changes.push({
+        op: "add",
+        entity: {
+          ...content,
+          id: nid as Entity["id"],
+          anchors: content.anchors,
+          transform: { ...content.transform, position: [round3(content.transform.position[0] + right.x * off), content.transform.position[1], round3(content.transform.position[2] + right.z * off)] },
+        },
+      } as ClientProposal["changes"][number]);
+    }
+    const label = `Duplicate ${names.length === 1 ? names[0] : `${names.length} things`}`;
+    const r = await this.submit(this.proposal(changes, label), label);
+    if (r.ok) {
+      this.selectIds(newIds, false);
+      this.gizmo?.setMode("move");
+    }
+    return r;
+  }
+
+  private async deleteSel(): Promise<EditResult> {
+    if (this.selection.length === 0) return NOTHING;
+    const ids = this.selection.filter((id) => this.entities?.get(id));
+    // Children of selected parents go with the cascade.
+    const top = ids.filter((id) => {
+      let p = this.entities?.get(id)?.parent ?? null;
+      while (p) {
+        if (ids.includes(p)) return false;
+        p = this.entities?.get(p)?.parent ?? null;
+      }
+      return true;
+    });
+    const names = top.map((id) => this.entities?.get(id)?.name ?? "thing");
+    const label = `Delete ${names.length === 1 ? names[0] : `${names.length} things`}`;
+    const r = await this.submit(this.proposal(top.map((id) => ({ op: "delete" as const, id: id as Entity["id"], cascade: true })), label), label);
+    if (r.ok) {
+      this.selection = [];
+      this.targetList = this.targetList.filter((t) => t.kind !== "object" && t.kind !== "group");
+      this.emitSelection();
+      this.events.emit("announce", { text: `Deleted ${names.length === 1 ? names[0] : `${names.length} things`}.` });
+    }
+    return r;
+  }
+
+  private async recolour(hex: string): Promise<EditResult> {
+    if (this.selection.length === 0) return NOTHING;
+    const changes = this.selection.flatMap((id) => {
+      const e = this.entities?.get(id);
+      return e ? [{ op: "set" as const, id: id as Entity["id"], field: "material.baseColour", before: e.material.baseColour, value: hex.toUpperCase() }] : [];
+    });
+    const label = `Recolour ${this.selection.length === 1 ? (this.entities?.get(this.selection[0]!)?.name ?? "thing") : `${this.selection.length} things`}`;
+    return this.submit(this.proposal(changes as ClientProposal["changes"], label), label);
+  }
+
+  private async undoRedo(kind: "undo" | "redo"): Promise<EditResult> {
+    const edits = this.opts.edits;
+    if (!edits) return NO_EDITS;
+    this.gizmo?.end(true);
+    const r = kind === "undo" ? await edits.undo() : await edits.redo();
+    if (!this.disposed) this.events.emit("edit", { result: r, label: kind === "undo" ? "Undo" : "Redo" });
+    if (r.ok) this.events.emit("announce", { text: r.label });
+    this.attachGizmo();
+    return r;
+  }
+
+  // ------------------------------------------------------------------------------------- commands
+
+  private onCommand(cmd: Command, _e: KeyboardEvent | null): void {
+    let handled = true;
+    switch (cmd) {
+      case "tool.select":
+        this.setTool("select");
+        break;
+      case "tool.mark":
+        this.setTool("mark");
+        break;
+      case "tool.paint":
+        this.setTool("paint");
+        break;
+      case "tool.group":
+        this.setTool("group");
+        break;
+      case "gizmo.move":
+        this.gizmo?.setMode("move");
+        this.emitGizmoMode();
+        break;
+      case "gizmo.rotate":
+        this.gizmo?.setMode("rotate");
+        this.emitGizmoMode();
+        break;
+      case "gizmo.scale":
+        this.gizmo?.setMode("scale");
+        this.emitGizmoMode();
+        break;
+      case "snap.toggle":
+        this.snapSettings = this.snapSettings.grid ? { ...this.snapSettings, grid: null, angle: null } : { ...this.snapSettings, grid: 0.5, angle: 15 };
+        this.events.emit("announce", { text: this.snapSettings.grid ? "Snapping on" : "Snapping off" });
+        break;
+      case "delete":
+        void this.deleteSel();
+        break;
+      case "duplicate":
+        void this.duplicate();
+        break;
+      case "undo":
+        void this.undoRedo("undo");
+        break;
+      case "redo":
+        void this.undoRedo("redo");
+        break;
+      case "escape":
+        this.escape();
+        break;
+      case "fly.toggle":
+        this.toggleFlight();
+        break;
+      case "mark.here":
+        this.markHere();
+        break;
+      case "camera.reset":
+        this.cam.reset(this.opts.players.local(1).yawDeg, this.motionScale === 0);
+        break;
+      case "brush.smaller":
+        this.brushRadius = Math.max(1, this.brushRadius - 1);
+        this.events.emit("announce", { text: `Brush ${this.brushRadius} m` });
+        break;
+      case "brush.bigger":
+        this.brushRadius = Math.min(12, this.brushRadius + 1);
+        this.events.emit("announce", { text: `Brush ${this.brushRadius} m` });
+        break;
+      default:
+        if (cmd.startsWith("nudge.")) void this.nudge(cmd);
+        else handled = false;
+    }
+    this.events.emit("command", { cmd, handled });
+  }
+
+  private emitGizmoMode(): void {
+    if (this.gizmo) this.events.emit("gizmo", { mode: this.gizmo.mode, readout: null, x: 0, y: 0, atLimit: false, active: false });
+  }
+
+  /** Escape ladder in walk/Build (spec 4.1 rule 7). */
+  private escape(): void {
+    if (this.input?.cancelDrag()) return;
+    if (this.gizmo?.dragging && this.gizmoTarget) {
+      this.gizmo.end(true);
+      this.entities?.setTemporaryTransform(this.gizmoTarget.id, null);
+      this.attachGizmo();
+      return;
+    }
+    if (this.selection.length > 0 || this.targetList.length > 0) {
+      this.selection = [];
+      this.targetList = [];
+      this.emitSelection();
+    }
+  }
+
+  private setTool(tool: Tool): void {
+    this.tool = tool;
+    this.attachGizmo();
+    this.events.emit("tool", { tool });
+  }
+
+  toggleFlight(): void {
+    const next = this.opts.players.requestFlight(!this.flying);
+    this.flying = next;
+    if (this.input) this.input.flying = next;
+    this.events.emit("flight", { flying: next });
+    this.events.emit("announce", { text: next ? "Flying" : "Walking" });
+  }
+
+  markHere(): void {
+    if (this.mode !== "build") return;
+    const pose = this.opts.players.local(1);
+    const hf = this.terrain?.heightfield;
+    const y = hf && isInsideTerrain(hf, pose.position[0], pose.position[2]) ? heightAt(hf, pose.position[0], pose.position[2]) : pose.position[1];
+    this.addSpot([pose.position[0], y, pose.position[2]], [0, 1, 0], pose.yawDeg);
+  }
+
+  project(p: Vec3): { x: number; y: number } | null {
+    const cam = this.cameraEntity?.camera;
+    if (!cam) return null;
+    const s = cam.worldToScreen(new pc.Vec3(p[0], p[1], p[2]), new pc.Vec3());
+    if (s.z <= 0) return null;
+    return { x: s.x, y: s.y };
+  }
+
+  // ------------------------------------------------------------------------------------- API
+
+  private buildApi(): WorldView {
+    const self = this;
+    return {
+      events: this.events,
+      setMode(mode) {
+        self.mode = mode;
+        self.input?.setMode(mode);
+        if (mode === "play") {
+          self.selection = [];
+          self.targetList = [];
+          self.emitSelection();
+        }
+        self.attachGizmo();
+      },
+      setTool: (t) => this.setTool(t),
+      setInputEnabled(on) {
+        self.inputEnabled = on;
+        self.input?.setEnabled(on);
+      },
+      clearKeys: () => this.input?.clearKeys(),
+      setReducedMotion(on) {
+        self.motionScale = on ? 0 : 1;
+        self.applyEnvironment(self.env, true);
+      },
+      setQuality(q) {
+        self.quality = q;
+        if (self.sun?.light) self.sun.light.castShadows = q !== "smooth";
+        if (self.device) self.device.maxPixelRatio = Math.min(window.devicePixelRatio, q === "pretty" ? 2 : q === "smooth" ? 1 : 1.5);
+        self.resize();
+      },
+      setBiggerLabels: (on) => this.avatars?.setBiggerLabels(on),
+      setLocalTyping(on) {
+        self.localTyping = on;
+      },
+      setSensitivity(s, invertY) {
+        if (self.input) {
+          self.input.sensitivity = s;
+          self.input.invertY = invertY;
+        }
+      },
+      touch: {
+        move: (x, y, run) => this.input?.setTouchMove(x, y, run),
+        button: (which, down) => this.input?.touchButton(which, down),
+        look: (dx, dy) => this.cam.look(dx * 0.3, dy * 0.22),
+        zoom: (f) => this.cam.zoom(f),
+      },
+      camera: {
+        reset: () => this.cam.reset(this.opts.players.local(1).yawDeg, this.motionScale === 0),
+        zoom: (f) => this.cam.zoom(f),
+        frame(point) {
+          const pose = self.opts.players.local(1);
+          const dx = point[0] - pose.position[0], dz = point[2] - pose.position[2];
+          self.cam.reset((Math.atan2(dx, dz) * 180) / Math.PI, self.motionScale === 0);
+        },
+      },
+      targets: () => this.targetList,
+      removeTarget(id) {
+        const t = self.targetList.find((x) => x.id === id);
+        self.targetList = self.targetList.filter((x) => x.id !== id);
+        if (t?.kind === "object") self.selection = self.selection.filter((s) => s !== t.entityId);
+        if (t?.kind === "group") self.selection = self.selection.filter((s) => !t.entityIds.includes(s));
+        self.emitSelection();
+      },
+      clearTargets() {
+        self.selection = [];
+        self.targetList = [];
+        self.emitSelection();
+      },
+      select: (ids, additive = false) => this.selectIds(ids, additive),
+      setRemoteSelections(list) {
+        self.remoteSelections = [...list];
+        self.syncOutlines();
+      },
+      setGizmoMode(mode) {
+        self.gizmo?.setMode(mode);
+        self.emitGizmoMode();
+      },
+      setSnap(s) {
+        self.snapSettings = { ...self.snapSettings, ...s };
+      },
+      snap: () => ({ ...this.snapSettings }),
+      duplicateSelection: () => this.duplicate(),
+      deleteSelection: () => this.deleteSel(),
+      recolourSelection: (hex) => this.recolour(hex),
+      undo: () => this.undoRedo("undo"),
+      redo: () => this.undoRedo("redo"),
+      markHere: () => this.markHere(),
+      toggleFlight: () => this.toggleFlight(),
+      setPreview: (entities) => this.entities?.setPreview(entities),
+      captureSelectionContext() {
+        const camE = self.cameraEntity;
+        const pos = camE?.getPosition();
+        const rot = camE?.getRotation();
+        const pose = self.opts.players.local(1);
+        const f = cameraForward(self.cam.yaw, self.cam.pitch);
+        return buildSelectionContext({
+          revision: self.opts.edits?.context().baseRevision ?? self.revision,
+          now: Date.now(),
+          camera: { position: pos ? [pos.x, pos.y, pos.z] : [0, 0, 0], rotation: rot ? [rot.x, rot.y, rot.z, rot.w] : [0, 0, 0, 1], fovDeg: camE?.camera?.fov ?? 55 },
+          ray: self.lastRay ?? (pos ? { origin: [pos.x, pos.y, pos.z], direction: f } : null),
+          hit: self.lastHit,
+          targets: self.targetList,
+          versionOf: (id) => self.entities?.get(id)?.version,
+          groupOf: (ids) => {
+            const groups = new Set(ids.map((id) => self.entities?.get(id)?.group ?? null));
+            const g = groups.size === 1 ? [...groups][0] : null;
+            return g ?? null;
+          },
+          player: { position: pose.position, facingYawDeg: pose.yawDeg },
+        });
+      },
+      debugState: () => this.debugState(),
+      project: (p) => this.project(p),
+      dispose: () => this.dispose(),
+    };
+  }
+
+  /** Camera arm collision against large solid things (structures), so walls never fill the view. */
+  private readonly cameraBlocker = (origin: Vec3, dir: Vec3, maxDist: number): number | null => {
+    const hit = this.entities?.pick(origin, dir, maxDist, (e) => e.type === "structure" && e.collision.mode === "solid");
+    return hit ? hit.distance : null;
+  };
+
+  private debugState(): WorldDebugState {
+    const pose = this.opts.players.local(1);
+    const camPos = this.cameraEntity?.getPosition();
+    return {
+      ready: this.ready,
+      disposed: this.disposed,
+      entities: this.entities?.size ?? 0,
+      instances: this.instances?.count ?? 0,
+      instanceTiles: this.instances?.drawTiles ?? 0,
+      avatars: this.avatars?.count ?? 0,
+      chunks: this.terrainView?.chunkTotal ?? 0,
+      visibleChunks: this.cameraEntity?.camera && this.terrainView ? this.terrainView.visibleChunks(this.cameraEntity.camera) : 0,
+      flags: this.overlays?.flagCount ?? 0,
+      areas: this.overlays?.areaCount ?? 0,
+      selection: [...this.selection],
+      targets: [...this.targetList],
+      pose: { position: pose.position, yawDeg: pose.yawDeg, flying: pose.flying },
+      camera: camPos ? { position: [camPos.x, camPos.y, camPos.z], yawDeg: this.cam.yaw, pitchDeg: this.cam.pitch, distance: this.cam.distance } : null,
+      weather: { kind: this.env.weather.kind, intensity: this.env.weather.intensity, snow: this.snow, frozen: this.lake?.frozenState ?? false },
+      timeOfDay: this.env.timeOfDay,
+      mode: this.mode,
+      tool: this.tool,
+      inputEnabled: this.inputEnabled,
+      pressedKeys: this.input?.pressed.size ?? 0,
+      gizmo: { attached: this.gizmo?.attached ?? false, mode: this.gizmo?.mode ?? "move", screen: this.gizmo && this.cameraEntity?.camera ? this.gizmo.screenPoints(this.cameraEntity.camera) : null },
+      stats: this.stats,
+      labels: this.lastLabels,
+      materials: this.res.materialCount,
+      gpuResources: this.res.ownedCount,
+    };
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.unsubWorld?.();
+    this.unsubPlayers?.();
+    this.input?.dispose();
+    this.d.dispose();
+    try {
+      this.outline?.destroy();
+    } catch (err) {
+      console.warn("outline destroy failed", err);
+    }
+    this.avatars?.dispose();
+    this.entities?.dispose();
+    this.instances?.dispose();
+    this.overlays?.dispose();
+    this.terrainView?.clear();
+    const app = this.app;
+    const device = this.device;
+    this.res.dispose();
+    if (app) {
+      try {
+        app.destroy();
+      } catch (err) {
+        console.warn("app destroy failed", err);
+      }
+    }
+    if (device) {
+      const gl = (device as unknown as { gl?: WebGL2RenderingContext }).gl;
+      try {
+        if (!app) device.destroy();
+      } catch {
+        /* ignore */
+      }
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
+      bumpCounter("contexts", -1);
+    }
+    this.app = null;
+    this.device = null;
+    this.events.clear();
+    bumpCounter("views", -1);
+    bumpCounter("disposed", 1);
+    if (typeof window !== "undefined" && window.__bpDebug?.view === this.api) window.__bpDebug.view = undefined;
+  }
+}
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+function roundTransform(t: Transform): Transform {
+  const l = Math.hypot(...t.rotation) || 1;
+  return {
+    position: [round3(t.position[0]), round3(t.position[1]), round3(t.position[2])],
+    rotation: [t.rotation[0] / l, t.rotation[1] / l, t.rotation[2] / l, t.rotation[3] / l],
+    scale: [Math.max(0.01, round3(t.scale[0])), Math.max(0.01, round3(t.scale[1])), Math.max(0.01, round3(t.scale[2]))],
+  };
+}
+
+function authorText(e: Entity, nameOf?: (userId: string) => string): string {
+  const who = nameOf?.(e.author.userId) ?? "someone";
+  return e.author.via === "agent" ? `${who}'s agent` : who;
+}
