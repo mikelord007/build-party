@@ -1,0 +1,703 @@
+/**
+ * Agent / co-creation UI for shared worlds (spec 3.5, 3.6, 4.4-4.8, 10.7): the My agent transcript
+ * with inline job cards, prompt-bar notices (disabled reasons, refusals, usage), the Progress tab,
+ * feed rows, and the world layer (work areas, agent markers, preview card, clarification card).
+ * Everything shown comes from the server; nothing is simulated.
+ */
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { JobStateTag, type JobView } from "../components/jobs";
+import { announce } from "../lib/announcer";
+import { useStore } from "../lib/store";
+import { Badge, Button, Swatch, cx } from "../ui/primitives";
+import { Icon } from "../ui/icons";
+import type { WorldCtx } from "../world/hud";
+import { type AgentController, type WorkArea, agentFor } from "./controller";
+import { boxCentre } from "./freeze";
+import { type JobModel, RUNNING, currentLabel, failureLine, progressGroup, providerBadge, shortState, uiState } from "./model";
+import type { Box, ThreadMessage } from "./types";
+import "./agent.css";
+
+export function useAgent(ctx: WorldCtx): AgentController | null {
+  const net = ctx.session.net;
+  return useMemo(() => (net ? agentFor(net, ctx.view, ctx.config, ctx.person.id) : null), [net, ctx.view, ctx.config, ctx.person.id]);
+}
+
+export function useAgentState(agent: AgentController) {
+  return useStore(agent.store);
+}
+
+const NO_ROLE = { get: () => "owner", set: () => undefined, subscribe: () => () => undefined } as never;
+
+/** Prompt-bar state for the My agent tab: why it is disabled, adjust mode, and recallable history. */
+export function useAgentPrompt(agent: AgentController | null): { disabled: string | null; adjusting: string | null; history: readonly string[] } {
+  const s = useStore(agent?.store ?? DUMMY) as Partial<ReturnType<AgentController["store"]["get"]>>;
+  useStore(agent?.net.role ?? NO_ROLE);
+  if (!agent) return { disabled: null, adjusting: null, history: [] };
+  return { disabled: agent.disabledReason(), adjusting: s.adjusting?.label ?? null, history: s.history ?? [] };
+}
+
+function slotStyle(slot: number): CSSProperties {
+  return { "--pc": `var(--player-${slot})`, "--pc-soft": `var(--player-${slot}-soft)`, "--pc-on": `var(--player-${slot}-on)` } as CSSProperties;
+}
+
+/** JobView adapter for the shared job components. */
+function viewOf(agent: AgentController, m: JobModel): JobView {
+  const who = agent.net.personOf(m.creatorId);
+  const pb = providerBadge(m.provider);
+  return {
+    jobId: m.jobId,
+    title: m.label,
+    doing: currentLabel(m),
+    state: uiState(m),
+    progress: m.progress,
+    steps: m.steps.map((s) => ({ key: s.key, label: s.label, status: s.status })),
+    ownerName: who.name,
+    ownerSlot: who.slot,
+    mine: m.mine,
+    provenance: pb.kind,
+    ...(m.stopping ? { stopping: true } : {}),
+  };
+}
+
+export function ProviderBadge({ m }: { m: Pick<JobModel, "provider"> }) {
+  const pb = providerBadge(m.provider);
+  return (
+    <span className="agent-provider" title={pb.title} data-testid="agent-provider" data-kind={pb.kind}>
+      <Badge kind={pb.kind}>{pb.kind === "fixture" ? "Fixture" : pb.kind === "local" ? "Local" : "Cloud"}</Badge>
+      {pb.kind !== "fixture" && <span className="agent-provider__model">{pb.text}</span>}
+    </span>
+  );
+}
+
+// ============================================================================================ job card
+
+export function AgentJobCard({ agent, m, inline = false }: { agent: AgentController; m: JobModel; inline?: boolean }) {
+  const st = uiState(m);
+  const v = viewOf(agent, m);
+  const fail = failureLine(m);
+  const running = RUNNING.includes(m.status);
+  const label = currentLabel(m);
+  const btn = (text: string, run: () => void, variant: "primary" | "quiet" = "quiet", testId?: string) => (
+    <Button key={text} size="sm" variant={variant} onClick={run} data-testid={testId}>
+      {text}
+    </Button>
+  );
+  const actions: ReactNode[] = [];
+  if (m.mine) {
+    if (st === "needs-input") actions.push(btn("Answer", () => agent.setOpenCard(m.jobId), "primary", "job-answer"), btn("Cancel", () => void agent.cancel(m.jobId), "quiet", "job-cancel"));
+    else if (st === "preview") actions.push(btn("Apply", () => void agent.decide(m.jobId, "apply"), "primary", "job-apply"), btn("Adjust", () => agent.beginAdjust(m.jobId), "quiet", "job-adjust"), btn("Cancel", () => void agent.decide(m.jobId, "cancel"), "quiet", "job-preview-cancel"));
+    else if (running && !m.stopping) actions.push(btn("Cancel", () => void agent.cancel(m.jobId), "quiet", "job-cancel"));
+    else if (m.retriedAs) {
+      /* ran again as a new request: that card carries on */
+    } else if (m.status === "failed" || m.status === "conflict") actions.push(btn("Retry", () => void agent.retry(m.jobId), "primary", "job-retry"));
+    else if (m.status === "cancelled") actions.push(btn("Run again", () => void agent.retry(m.jobId), "quiet", "job-run-again"));
+    if (m.status === "applied" || st === "partial") actions.push(btn("Show me", () => agent.focus(m.jobId), "quiet", "job-show-me"));
+  }
+  return (
+    <section className={cx("job-card agent-job", inline ? "agent-job--inline" : "glass-strong")} role="group" aria-label={`${m.mine ? "Your agent" : `${v.ownerName}'s agent`}: ${m.label}, ${label}`} data-testid="agent-job-card" data-job-id={m.jobId} data-status={m.status} data-ui-state={st} style={slotStyle(v.ownerSlot)}>
+      <header className="job-card__head">
+        <Swatch slot={v.ownerSlot} size={18} />
+        <h3 className="agent-job__title">{m.label}</h3>
+        <span className="spacer" />
+        <JobStateTag job={v} />
+      </header>
+      <div className="agent-job__meta">
+        <ProviderBadge m={m} />
+        {m.own?.planner && m.own.planner.latencyMs > 0 && <span className="muted">planned in {(m.own.planner.latencyMs / 1000).toFixed(1)} s</span>}
+      </div>
+      {running && (
+        <div className="agent-job__now" aria-live="off" data-testid="agent-job-label">
+          {label}
+        </div>
+      )}
+      {running && st !== "needs-input" && <div className="agent-bar" role="progressbar" aria-label={`${m.label} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(m.progress * 100)}><span style={{ width: `${Math.round(m.progress * 100)}%` }} /></div>}
+      {m.steps.length > 0 && (
+        <ol className="steps agent-steps" aria-label="Steps">
+          {m.steps.map((s) => {
+            const live = s.status === "active" ? (m.waiting?.stepId === s.key ? m.waiting.label : m.work?.stepId === s.key && m.work.label ? m.work.label : null) : null;
+            const failed = m.failedSteps.find((f) => f.stepId === s.key);
+            return (
+              <li key={s.key} className={cx("step", `step--${s.status}`)} data-testid="agent-step" data-step={s.key}>
+                <span className="step__dot" aria-hidden="true" />
+                <span className="agent-step__label">
+                  {s.label}
+                  {live && live !== s.label && <span className="agent-step__live"> · {live}</span>}
+                  {s.status === "failed" && failed && <span className="agent-step__fail">Didn't build. {failed.message}</span>}
+                  {s.status === "skipped" && <span className="agent-step__fail">Skipped</span>}
+                </span>
+                <span className="sr-only"> ({s.status})</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {m.repairs.length > 0 && (
+        <ul className="agent-repairs" aria-label="Fixes">
+          {m.repairs.slice(-2).map((r, i) => (
+            <li key={`${r.stepId}-${i}`} data-testid="agent-repair">
+              <Icon.Spark size={12} /> {r.action === "abort" ? "Couldn't fix it" : r.action === "skip" ? "Skipped a check" : "Fixed it"}: {r.reason}
+            </li>
+          ))}
+        </ul>
+      )}
+      {m.status === "applied" && m.done?.notes.length ? <p className="muted agent-job__notes">{m.done.notes.join(" ")}</p> : null}
+      {m.retriedAs && <p className="muted agent-small">Ran again as a new request.</p>}
+      {fail && (
+        <p className="job-row__error" role="status" data-testid="agent-job-error">
+          {fail}
+        </p>
+      )}
+      {actions.length > 0 && <footer className="job-card__actions">{actions}</footer>}
+    </section>
+  );
+}
+
+// ========================================================================================== transcript
+
+const FIXTURE_SUFFIX = " [fixture planner: deterministic rules, not an AI model]";
+
+function ThreadLine({ m, slot }: { m: ThreadMessage; slot: number }) {
+  const fixture = m.body.endsWith(FIXTURE_SUFFIX);
+  const body = fixture ? m.body.slice(0, -FIXTURE_SUFFIX.length) : m.body;
+  if (m.author === "system")
+    return (
+      <div className="msg msg--system" data-testid="agent-msg" data-author="system">
+        {body}
+      </div>
+    );
+  if (m.author === "user")
+    return (
+      <div className="msg msg--me" style={slotStyle(slot)} data-testid="agent-msg" data-author="user">
+        <span className="msg__text">{body}</span>
+      </div>
+    );
+  return (
+    <div className="msg msg--agent" data-testid="agent-msg" data-author="agent">
+      <span className="msg__who">
+        <Icon.Spark size={14} /> Your agent {fixture && <Badge kind="fixture">Fixture</Badge>}
+      </span>
+      <span className="msg__text">{body}</span>
+    </div>
+  );
+}
+
+export function AgentTranscript({ agent, slot }: { agent: AgentController; slot: number }) {
+  const s = useAgentState(agent);
+  const ref = useRef<HTMLDivElement>(null);
+  const lastOfJob = useMemo(() => {
+    const last = new Map<string, number>();
+    s.thread.forEach((m, i) => m.jobId && last.set(m.jobId, i));
+    return last;
+  }, [s.thread]);
+  const pending = s.pending.filter((p) => p.state === "refused" || !s.thread.some((m) => m.jobId === p.jobId));
+  useEffect(() => {
+    ref.current?.scrollTo({ top: 1e6 });
+  }, [s.thread.length, pending.length, Object.keys(s.jobs).length]);
+  const empty = s.thread.length === 0 && pending.length === 0;
+  return (
+    <div ref={ref} className="transcript agent-transcript" aria-label="My agent transcript" data-testid="transcript" style={slotStyle(slot)}>
+      <div className="agent-transcript__head">
+        <span className="muted">Only you and your agent see this.</span>
+        <label className="agent-switch">
+          <input type="checkbox" checked={s.previewFirst} onChange={(e) => agent.setPreviewFirst(e.target.checked)} data-testid="preview-first" />
+          Show me a preview before adding
+        </label>
+      </div>
+      {empty && <p className="muted agent-transcript__empty">Point at something, then tell your agent what to build. Follow-ups like "make it twice as large" or "undo what I just did" work too.</p>}
+      {s.thread.map((m, i) => {
+        const job = m.jobId && lastOfJob.get(m.jobId) === i ? s.jobs[m.jobId] : undefined;
+        return (
+          <div key={m.id} className="agent-turn">
+            <ThreadLine m={m} slot={slot} />
+            {job && job.mine && <AgentJobCard agent={agent} m={job} inline />}
+          </div>
+        );
+      })}
+      {pending.map((p) => (
+        <div key={p.id} className="agent-turn">
+          <div className={cx("msg msg--me", p.state === "refused" && "msg--refused")} data-testid="agent-msg" data-author="user" data-state={p.state}>
+            {p.chips.length > 0 && (
+              <span className="msg__chips">
+                {p.chips.map((c) => (
+                  <span key={c} className="chip chip--static">
+                    {c}
+                  </span>
+                ))}
+              </span>
+            )}
+            <span className="msg__text">{p.text}</span>
+            {p.state === "sending" && <span className="msg__state muted">Sending…</span>}
+            {p.state === "refused" && <span className="msg__state">Not sent. {p.reason}</span>}
+          </div>
+          {p.state === "sending" && s.jobs[p.jobId] && <AgentJobCard agent={agent} m={s.jobs[p.jobId]!} inline />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============================================================================================ notices
+
+export function AgentNotices({ agent }: { agent: AgentController }) {
+  const s = useAgentState(agent);
+  const role = useStore(agent.net.role);
+  void role;
+  const disabled = agent.disabledReason();
+  const u = s.usage;
+  const quota = u ? Number(u.quotas["generationsPerUserPerDay"] ?? 0) : 0;
+  const cap = u ? Number(u.quotas["dailySpendCapPerUserUsd"] ?? 0) : 0;
+  return (
+    <>
+      {s.adjusting && (
+        <div className="agent-notice agent-notice--adjust" data-testid="agent-adjusting">
+          <Icon.Pencil size={14} /> Adjusting the {s.adjusting.label.toLowerCase()} preview. Say what should change.
+          <button type="button" className="linkish" onClick={() => agent.cancelAdjust()}>
+            Keep the preview as it is
+          </button>
+        </div>
+      )}
+      {disabled && (
+        <p className="agent-notice agent-notice--disabled" role="note" data-testid="agent-disabled">
+          {disabled}
+        </p>
+      )}
+      {s.notice && (
+        <div className="agent-notice agent-notice--refused" role="alert" data-testid="agent-refusal">
+          <span>{s.notice.text}</span>
+          {s.notice.retry && (
+            <Button size="sm" onClick={s.notice.retry}>
+              Try again
+            </Button>
+          )}
+          <button type="button" className="chip__x" aria-label="Dismiss" onClick={() => agent.dismissNotice()}>
+            <Icon.X size={12} />
+          </button>
+        </div>
+      )}
+      {u && quota > 0 && (
+        <div className="agent-usage" data-testid="agent-usage" title={`Today: ${u.today.jobsBilled} billed requests, ${u.today.inputTokens + u.today.outputTokens} tokens, about $${u.today.estimatedCostUsd.toFixed(2)} of $${cap.toFixed(2)}`}>
+          <span className="agent-usage__bar" aria-hidden="true">
+            <span style={{ width: `${Math.min(100, (u.today.jobsBilled / quota) * 100)}%` }} />
+          </span>
+          <span>
+            {u.today.jobsBilled} of {quota} requests today
+            {cap > 0 ? ` · $${u.today.estimatedCostUsd.toFixed(2)} of $${cap.toFixed(2)}` : ""}
+          </span>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ========================================================================================= progress
+
+const GROUPS = ["Running", "Waiting for review", "Done", "Didn't finish"] as const;
+
+export function AgentProgress({ agent, onBehind }: { agent: AgentController; onBehind: () => void }) {
+  const s = useAgentState(agent);
+  const jobs = Object.values(s.jobs).sort((a, b) => b.createdAt - a.createdAt);
+  return (
+    <div className="conv-progress glass-strong agent-progress" role="tabpanel" aria-label="Progress" data-testid="progress-panel">
+      {jobs.length === 0 && <p>No agent jobs in this world yet.</p>}
+      {GROUPS.map((g) => {
+        const list = jobs.filter((j) => progressGroup(j) === g);
+        if (!list.length) return null;
+        return (
+          <section key={g} className="agent-progress__group">
+            <h3 className="agent-progress__head">{g}</h3>
+            <ul className="plain agent-progress__list">
+              {list.slice(0, 12).map((j) => {
+                const who = agent.net.personOf(j.creatorId);
+                return (
+                  <li key={j.jobId} className="agent-progress__row" data-testid="progress-row" data-job-id={j.jobId} data-creator={j.creatorId}>
+                    <Swatch slot={who.slot} size={18} />
+                    <span className="agent-progress__who">{j.mine ? "Your agent" : `${who.name}'s agent`}</span>
+                    <span className="agent-progress__what">{j.mine ? currentLabel(j) === j.label || !RUNNING.includes(j.status) ? j.label : `${j.label} · ${currentLabel(j)}` : j.label}</span>
+                    <JobStateTag job={viewOf(agent, j)} />
+                    {RUNNING.includes(j.status) && <span className="muted mono">{shortState(j)}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        );
+      })}
+      <button type="button" className="linkish" onClick={onBehind}>
+        See how it's made in Behind the world
+      </button>
+    </div>
+  );
+}
+
+// ============================================================================================== feed
+
+export interface AgentFeedRow {
+  id: string;
+  slot: number;
+  actor: string;
+  what: string;
+  state: string;
+  progress: number | null;
+  action: { label: string; run: () => void } | null;
+  pinned: boolean;
+}
+
+/** Feed rows for agent jobs (spec 3.5): mine with actions, others from shared summaries. */
+export function useAgentFeed(agent: AgentController | null, openTab: (tab: "agent" | "progress") => void): AgentFeedRow[] {
+  const s = useStore(agent?.store ?? DUMMY);
+  if (!agent) return [];
+  const now = Date.now();
+  const rows: AgentFeedRow[] = [];
+  for (const j of Object.values(s.jobs).sort((a, b) => b.updatedAt - a.updatedAt)) {
+    const who = agent.net.personOf(j.creatorId);
+    const actor = j.mine ? "Your agent" : `${who.name}'s agent`;
+    const st = uiState(j);
+    if (RUNNING.includes(j.status) && st !== "needs-input") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? currentLabel(j) : j.label, state: shortState(j), progress: j.progress, action: null, pinned: true });
+    else if (st === "needs-input") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? "Has a question for you" : `${who.name}'s agent has a question for ${who.name}`, state: "", progress: null, action: j.mine ? { label: "Answer", run: () => agent.setOpenCard(j.jobId) } : null, pinned: j.mine });
+    else if (st === "preview") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? `Preview ready: ${j.label.toLowerCase()}` : `Preview of ${j.label.toLowerCase()}, waiting for ${who.name}`, state: "", progress: null, action: j.mine ? { label: "Review", run: () => agent.setOpenCard(j.jobId) } : null, pinned: j.mine });
+    else if (j.status === "failed" && j.mine && !j.retriedAs && now - j.updatedAt < 120_000) rows.push({ id: j.jobId, slot: who.slot, actor, what: `Couldn't finish: ${j.label.toLowerCase()}`, state: "", progress: null, action: { label: "Retry", run: () => void agent.retry(j.jobId) }, pinned: true });
+    else if (j.status === "applied" && now - j.updatedAt < 6000) rows.push({ id: j.jobId, slot: who.slot, actor, what: `Done: ${j.label.toLowerCase()}`, state: "just now", progress: null, action: j.mine ? { label: "Show me", run: () => agent.focus(j.jobId) } : null, pinned: false });
+  }
+  void openTab;
+  return rows;
+}
+
+const DUMMY_STATE = { jobs: {} };
+const DUMMY = { get: () => DUMMY_STATE as never, set: () => undefined, subscribe: () => () => undefined } as never;
+
+export function AgentFeedRows({ rows }: { rows: readonly AgentFeedRow[] }) {
+  return (
+    <>
+      {rows.map((r) => (
+        <div key={r.id} className="feed-row glass-strong agent-feed-row" data-testid="agent-feed-row" data-job-id={r.id} style={slotStyle(r.slot)}>
+          <Swatch slot={r.slot} />
+          <div className="feed-row__text">
+            <strong>{r.actor}</strong>
+            <span>{r.what}</span>
+            {r.progress !== null && (
+              <span className="agent-bar agent-bar--thin" aria-hidden="true">
+                <span style={{ width: `${Math.round(r.progress * 100)}%` }} />
+              </span>
+            )}
+          </div>
+          {r.action ? (
+            <Button size="sm" onClick={r.action.run}>
+              {r.action.label}
+            </Button>
+          ) : (
+            <span className="feed-row__state">{r.state}</span>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+// ======================================================================================= world layer
+
+function project(ctx: WorldCtx, p: readonly number[]): { x: number; y: number } | null {
+  const q = ctx.view.project([p[0]!, p[1]!, p[2]!]);
+  if (!q || !Number.isFinite(q.x) || !Number.isFinite(q.y)) return null;
+  return q;
+}
+
+function groundCorners(b: Box): number[][] {
+  const y = b.min[1]! + 0.2;
+  return [
+    [b.min[0]!, y, b.min[2]!],
+    [b.max[0]!, y, b.min[2]!],
+    [b.max[0]!, y, b.max[2]!],
+    [b.min[0]!, y, b.max[2]!],
+  ];
+}
+
+/**
+ * Work areas (translucent wash + dotted marching outline + agent marker and "{name}'s agent: {job}"
+ * label) drawn in screen space, re-projected every rendered frame without React re-renders.
+ */
+function WorkAreas({ ctx, agent }: { ctx: WorldCtx; agent: AgentController }) {
+  const svg = useRef<SVGSVGElement>(null);
+  const labels = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let areas: WorkArea[] = [];
+    let last = 0;
+    const draw = () => {
+      const s = svg.current, l = labels.current;
+      if (!s || !l) return;
+      const now = performance.now();
+      if (now - last > 400) {
+        areas = agent.workAreas();
+        last = now;
+      }
+      let html = "";
+      let labelHtml = "";
+      for (const a of areas) {
+        const pts = groundCorners(a.box).map((c) => project(ctx, c));
+        if (pts.some((p) => !p)) continue;
+        const poly = pts.map((p) => `${p!.x.toFixed(1)},${p!.y.toFixed(1)}`).join(" ");
+        const top = project(ctx, [(a.box.min[0]! + a.box.max[0]!) / 2, a.box.max[1]!, (a.box.min[2]! + a.box.max[2]!) / 2]);
+        const col = esc(a.colour);
+        html += `<polygon class="work-area${a.running ? " is-running" : ""}${a.mine ? " is-mine" : ""}" points="${poly}" style="fill:${col};stroke:${col}" data-work-area="${esc(a.id)}"/>`;
+        if (top) {
+          html += `<g class="agent-marker" transform="translate(${top.x.toFixed(1)},${(top.y - 6).toFixed(1)})"><path d="M0,-9 L7,0 L0,9 L-7,0 Z" style="fill:${col}"/></g>`;
+          labelHtml += `<div class="work-label" style="left:${top.x.toFixed(0)}px;top:${(top.y - 22).toFixed(0)}px;background:${col};color:var(--player-${a.slot}-on)" data-testid="work-label" data-user="${esc(a.userId)}">${esc(a.name)}: ${esc(a.label)}</div>`;
+        }
+      }
+      if (s.innerHTML !== html) s.innerHTML = html;
+      if (l.innerHTML !== labelHtml) l.innerHTML = labelHtml;
+    };
+    const off = ctx.view.events.on("frame", draw);
+    // Frames can pause while nothing moves: refresh labels on a timer too.
+    const t = setInterval(() => {
+      last = 0;
+      draw();
+    }, 500);
+    draw();
+    return () => {
+      off();
+      clearInterval(t);
+    };
+  }, [ctx, agent]);
+  return (
+    <>
+      <svg ref={svg} className="work-areas" aria-hidden="true" data-testid="work-areas" />
+      <div ref={labels} className="work-labels" aria-hidden="true" />
+    </>
+  );
+}
+
+function esc(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+/** Follow a world point on screen (for cards anchored to the scene), clamped to the viewport. */
+function useAnchor(ctx: WorldCtx, point: readonly number[] | null): { x: number; y: number } | null {
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const key = point ? point.map((n) => n.toFixed(2)).join(",") : "";
+  useEffect(() => {
+    if (!point) {
+      setPos(null);
+      return;
+    }
+    let lx = -1e9, ly = -1e9;
+    const upd = () => {
+      const q = project(ctx, point);
+      if (!q) return;
+      if (Math.abs(q.x - lx) > 3 || Math.abs(q.y - ly) > 3) {
+        lx = q.x;
+        ly = q.y;
+        setPos({ x: q.x, y: q.y });
+      }
+    };
+    upd();
+    return ctx.view.events.on("frame", upd);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctx, key]);
+  return pos;
+}
+
+function clampCard(p: { x: number; y: number } | null, w: number, h: number): CSSProperties {
+  if (!p) return { right: 96, top: 120 };
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const x = Math.min(Math.max(16, p.x + 24), vw - w - 16);
+  const y = Math.min(Math.max(72, p.y - h / 2), vh - h - 180);
+  return { left: x, top: y };
+}
+
+function PreviewCard({ ctx, agent, m }: { ctx: WorldCtx; agent: AgentController; m: JobModel }) {
+  const area = agent.jobArea(m);
+  const anchor = useAnchor(ctx, area ? [area.max[0]!, (area.min[1]! + area.max[1]!) / 2, boxCentre(area)[2]] : null);
+  const affected = m.preview?.affected ?? [];
+  const ref = useRef<HTMLElement>(null);
+  const waitingMin = Math.floor((Date.now() - (m.own?.timings.statusAt ?? m.updatedAt)) / 60000);
+  return (
+    <section
+      ref={ref}
+      className="ghost-card glass-strong agent-anchored"
+      style={clampCard(anchor, 300, 240)}
+      role="group"
+      aria-label={`Preview ready: ${m.label}`}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && e.target === e.currentTarget) void agent.decide(m.jobId, "apply");
+      }}
+      data-testid="ghost-card"
+      data-job-id={m.jobId}
+    >
+      <span className="agent-card-head">
+        <span className="tag tag--preview">Preview</span>
+        <h3 className="ghost-card__title">{m.label}</h3>
+      </span>
+      {m.reply && <p className="ghost-card__desc">{m.reply}</p>}
+      <p className="ghost-card__cost">
+        {affected.length} {affected.length === 1 ? "piece" : "pieces"}
+        {m.preview?.reasons.length ? ` · Needs your OK: ${m.preview.reasons.join(", ")}` : ""}
+      </p>
+      {affected.length > 0 && (
+        <ul className="agent-affected" aria-label="Affected objects" data-testid="affected-list">
+          {affected.slice(0, 6).map((a) => (
+            <li key={a.id}>{a.name}</li>
+          ))}
+          {affected.length > 6 && <li className="muted">and {affected.length - 6} more</li>}
+        </ul>
+      )}
+      <p className="muted agent-small">Not solid yet: anyone can walk through it.</p>
+      {waitingMin >= 10 && <p className="ghost-card__stale">Still want this?</p>}
+      <div className="ghost-card__actions">
+        <Button variant="primary" size="sm" onClick={() => void agent.decide(m.jobId, "apply")} data-testid="preview-apply">
+          Apply
+        </Button>
+        <Button size="sm" onClick={() => agent.beginAdjust(m.jobId)} data-testid="preview-adjust">
+          Adjust
+        </Button>
+        <Button size="sm" onClick={() => void agent.decide(m.jobId, "cancel")} data-testid="preview-cancel">
+          Cancel
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function CandidateTags({ ctx, agent, jobId }: { ctx: WorldCtx; agent: AgentController; jobId: string }) {
+  const cands = agent.candidates(jobId);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const draw = () => {
+      const el = ref.current;
+      if (!el) return;
+      // A tag behind the question card would sit on top of its buttons: hide it there instead.
+      const card = document.querySelector(".agent-clarify")?.getBoundingClientRect();
+      const covered = (x: number, y: number) => !!card && x > card.left - 16 && x < card.right + 16 && y > card.top - 16 && y < card.bottom + 16;
+      el.querySelectorAll<HTMLElement>("[data-cand]").forEach((b) => {
+        const id = b.dataset["cand"]!;
+        const e = ctx.session.world.worldState.entities[id];
+        if (!e) return;
+        const b2 = agent.entityBox(id);
+        const p = b2 ? [(b2.min[0]! + b2.max[0]!) / 2, b2.max[1]! + 0.5, (b2.min[2]! + b2.max[2]!) / 2] : e.transform.position;
+        const q = project(ctx, p);
+        if (!q || covered(q.x, q.y - 20)) {
+          b.style.display = "none";
+          return;
+        }
+        b.style.display = "";
+        // Move only on a real change (sub-pixel camera jitter would make the buttons hard to hit).
+        const x = Math.round(q.x - 14), y = Math.round(q.y - 34);
+        if (Math.abs(x - (parseFloat(b.style.left) || -999)) >= 2 || Math.abs(y - (parseFloat(b.style.top) || -999)) >= 2) {
+          b.style.left = `${x}px`;
+          b.style.top = `${y}px`;
+        }
+      });
+    };
+    draw();
+    return ctx.view.events.on("frame", draw);
+  }, [ctx, agent, jobId, cands.map((c) => c.id).join(",")]);
+  return (
+    <div ref={ref} className="cand-tags">
+      {cands.map((c, i) => (
+        <button key={c.id} type="button" className="cand-tag" data-cand={c.id} data-testid="candidate-tag" aria-label={`Answer: ${c.name}`} onClick={() => void agent.answer(jobId, `The ${c.name}`, c.id)}>
+          {i + 1}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ClarifyCard({ agent, m }: { agent: AgentController; m: JobModel }) {
+  const s = useAgentState(agent);
+  const cands = agent.candidates(m.jobId);
+  const [i, setI] = useState(0);
+  const [text, setText] = useState("");
+  const yes = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // Focus moves to "Yes, that one" only when the prompt field had focus (spec 11.3).
+    if (document.activeElement?.getAttribute("data-testid") === "prompt-field") yes.current?.focus();
+  }, [m.jobId]);
+  const guess = cands[i % Math.max(1, cands.length)];
+  const pointing = s.pointingFor === m.jobId;
+  return (
+    <section
+      className="agent-clarify glass-strong"
+      role="alertdialog"
+      aria-label={m.question ?? "Your agent has a question"}
+      data-testid="clarify-card"
+      data-job-id={m.jobId}
+      onKeyDown={(e) => {
+        const n = Number(e.key);
+        if (n >= 1 && n <= cands.length && (e.target as HTMLElement).tagName !== "INPUT") void agent.answer(m.jobId, `The ${cands[n - 1]!.name}`, cands[n - 1]!.id);
+      }}
+    >
+      <p className="agent-clarify__q">
+        <Icon.Help size={16} /> {m.question}
+      </p>
+      {guess && (
+        <p className="muted agent-small">
+          Best guess: <strong>{guess.name}</strong> ({(i % Math.max(1, cands.length)) + 1} in the world). Picked on this screen from what's near your target, not by the agent.
+        </p>
+      )}
+      <div className="ghost-card__actions agent-clarify__actions">
+        {guess && (
+          <Button ref={yes} variant="primary" size="sm" onClick={() => void agent.answer(m.jobId, `The ${guess.name}`, guess.id)} data-testid="clarify-yes">
+            Yes, that one
+          </Button>
+        )}
+        {cands.length > 1 && (
+          <Button size="sm" onClick={() => setI((x) => x + 1)} data-testid="clarify-other">
+            The other one
+          </Button>
+        )}
+        <Button size="sm" aria-pressed={pointing} onClick={() => agent.startPointing(m.jobId)} data-testid="clarify-point">
+          {pointing ? "Click it in the world…" : "Let me point"}
+        </Button>
+      </div>
+      <form
+        className="agent-clarify__form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim()) void agent.answer(m.jobId, text.trim());
+          setText("");
+        }}
+      >
+        <input className="text-field" aria-label="Type your answer" placeholder="Or type your answer" value={text} onChange={(e) => setText(e.target.value)} data-testid="clarify-input" />
+        <Button size="sm" type="submit" disabled={!text.trim()}>
+          Answer
+        </Button>
+      </form>
+    </section>
+  );
+}
+
+/** Everything the agent puts over the world: work areas, preview cards, the clarification card. */
+export function AgentWorldLayer({ ctx, agent }: { ctx: WorldCtx; agent: AgentController }) {
+  const s = useAgentState(agent);
+  const mine = Object.values(s.jobs).filter((j) => j.mine);
+  const previews = mine.filter((j) => j.status === "preview" && j.preview);
+  const question = mine.filter((j) => uiState(j) === "needs-input").sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  // The preview card shows for the open card or the newest preview (others show in the feed).
+  const shownPreview = previews.find((p) => p.jobId === s.openCard) ?? previews.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  return (
+    <div className="agent-layer">
+      <WorkAreas ctx={ctx} agent={agent} />
+      {question && <CandidateTags ctx={ctx} agent={agent} jobId={question.jobId} />}
+      {shownPreview && <PreviewCard ctx={ctx} agent={agent} m={shownPreview} />}
+      {question && <ClarifyCard agent={agent} m={question} />}
+    </div>
+  );
+}
+
+/** Announce a polite one-liner when a job finishes (feed rows carry the rest). */
+export function useJobAnnouncements(agent: AgentController | null): void {
+  const seen = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!agent) return;
+    return agent.store.subscribe(() => {
+      for (const j of Object.values(agent.store.get().jobs)) {
+        if (j.mine) continue;
+        const prev = seen.current.get(j.jobId);
+        if (prev === j.status) continue;
+        seen.current.set(j.jobId, j.status);
+        if (prev === undefined && RUNNING.includes(j.status)) announce(`${agent.net.personOf(j.creatorId).name}'s agent: ${j.label}.`);
+      }
+    });
+  }, [agent]);
+}

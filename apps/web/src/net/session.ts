@@ -106,7 +106,7 @@ export class NetSession implements WorldSession {
   readonly chat: Store<ChatLine[]> = createStore<ChatLine[]>([]);
   private readonly activityListeners = new Set<(a: Activity) => void>();
   private readonly roleListeners = new Set<(r: Role) => void>();
-  private readonly presence = new Map<string, { selection: string[]; at: number }>();
+  private readonly presence = new Map<string, { selection: string[]; at: number; workArea?: { min: Vec3; max: Vec3 } | null }>();
   private view: WorldView | null = null;
   private presenceTimer: ReturnType<typeof setInterval> | null = null;
   private peopleTimer: ReturnType<typeof setInterval> | null = null;
@@ -212,10 +212,10 @@ export class NetSession implements WorldSession {
     }
     switch (type) {
       case "presence.point": {
-        const m = payload as { userId: string; hit: Vec3 | null; selection: string[] };
+        const m = payload as { userId: string; hit: Vec3 | null; selection: string[]; workArea?: { min: Vec3; max: Vec3 } | null };
         this.presenceStats.received++;
         this.players.onPresence(m.userId, m.hit ?? null);
-        this.presence.set(m.userId, { selection: m.selection ?? [], at: Date.now() });
+        this.presence.set(m.userId, { selection: m.selection ?? [], at: Date.now(), workArea: m.workArea ?? null });
         return;
       }
       case "chat.team": {
@@ -234,12 +234,48 @@ export class NetSession implements WorldSession {
       case "server.notice": {
         const m = payload as { code: string; message: string };
         this.status.set((s) => ({ ...s, notice: m.message || m.code }));
+        for (const l of [...this.messageListeners]) l(type, payload); // gameplay client: notice codes (multi-tab)
         return;
       }
       default:
+        // --- agent UI hook (apps/web/src/agent): job.progress and any other room message.
+        for (const l of [...this.messageListeners]) l(type, payload);
         return;
     }
   }
+
+  // --- agent UI hooks (apps/web/src/agent) -----------------------------------------------------
+  private readonly messageListeners = new Set<(type: string, payload: unknown) => void>();
+  private readonly disposeListeners = new Set<() => void>();
+  /** Work area shared in presence (the local user's running agent job), prompt-free. */
+  private workArea: { min: Vec3; max: Vec3 } | null = null;
+  /** Extra outlines drawn with collaborators' selections (clarification candidates). */
+  private extraSelections: RemoteSelection[] = [];
+  /** Room messages this session does not handle itself (e.g. private `job.progress`). */
+  onRoomMessage(fn: (type: string, payload: unknown) => void): () => void {
+    this.messageListeners.add(fn);
+    return () => this.messageListeners.delete(fn);
+  }
+  onDispose(fn: () => void): () => void {
+    this.disposeListeners.add(fn);
+    return () => this.disposeListeners.delete(fn);
+  }
+  setWorkArea(a: { min: Vec3; max: Vec3 } | null): void {
+    this.workArea = a ? { min: a.min.map((n) => Math.round(n * 100) / 100) as Vec3, max: a.max.map((n) => Math.round(n * 100) / 100) as Vec3 } : null;
+  }
+  /** Collaborators' shared work areas (from presence), by user id. */
+  remoteWorkAreas(): { userId: string; area: { min: Vec3; max: Vec3 } }[] {
+    const me = this.players.identity().id;
+    const now = Date.now();
+    const out: { userId: string; area: { min: Vec3; max: Vec3 } }[] = [];
+    for (const [userId, p] of this.presence) if (userId !== me && p.workArea && now - p.at < 30_000) out.push({ userId, area: p.workArea });
+    return out;
+  }
+  setExtraSelections(list: RemoteSelection[]): void {
+    this.extraSelections = list;
+    this.lastRemoteSel = "";
+  }
+  // --- end agent UI hooks ------------------------------------------------------------------------
 
   private onCommitted(op: AppliedOperation): void {
     const who = this.personOf(op.actor.userId);
@@ -298,7 +334,7 @@ export class NetSession implements WorldSession {
     const fin = (a: readonly number[]) => a.every(Number.isFinite);
     const ray = ptr.ray && fin(ptr.ray.origin) && fin(ptr.ray.direction) ? { origin: ptr.ray.origin.map((n) => Math.round(n * 100) / 100), direction: ptr.ray.direction.map((n) => Math.round(n * 1000) / 1000) } : null;
     const hit = ptr.hit && fin(ptr.hit) ? ptr.hit.map((n) => Math.round(n * 100) / 100) : null;
-    const msg = { ray, hit, selection: ptr.selection.slice(0, 64), workArea: null };
+    const msg = { ray, hit, selection: ptr.selection.slice(0, 64), workArea: this.workArea };
     const key = JSON.stringify(msg);
     if (key !== this.lastPresence && this.conn.send("presence.point", msg)) {
       this.lastPresence = key;
@@ -334,6 +370,7 @@ export class NetSession implements WorldSession {
       const row = this.players.rows().find((x) => x.userId === userId);
       out.push({ userId, colour: row?.colour || "#FFFFFF", ids: [...ids] });
     }
+    out.push(...this.extraSelections); // agent UI: clarification candidates
     return out;
   }
 
@@ -403,6 +440,9 @@ export class NetSession implements WorldSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const l of [...this.disposeListeners]) l(); // agent UI hook
+    this.disposeListeners.clear();
+    this.messageListeners.clear();
     if (this.presenceTimer) clearInterval(this.presenceTimer);
     if (this.peopleTimer) clearInterval(this.peopleTimer);
     for (const o of this.roomOffs.splice(0)) o();

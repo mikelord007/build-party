@@ -1,0 +1,312 @@
+/* Agent / co-creation UI (apps/web/src/agent). Uses tokens.css only; no new colours. */
+
+/* ---------- job cards ---------- */
+.agent-job {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass-strong);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-inset-highlight);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+.agent-job--inline {
+  margin: var(--space-1) 0 var(--space-2);
+  background: var(--surface-raised);
+}
+.agent-job[data-ui-state="failed"],
+.agent-job[data-ui-state="conflict"] { border-color: rgb(255 138 128 / 0.5); }
+.agent-job[data-ui-state="needs-input"] { border-color: rgb(255 194 75 / 0.6); }
+.agent-job[data-ui-state="preview"] { border-color: rgb(185 166 240 / 0.6); }
+.agent-job__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+  min-width: 0;
+}
+.agent-job__title > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.agent-job__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.agent-job__now { color: var(--text-primary); }
+.agent-job__notes {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.agent-job .job-card__actions,
+.agent-job .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.agent-job-error { color: var(--status-danger); font-size: var(--text-xs); }
+
+.agent-bar {
+  position: relative;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+.agent-bar--thin { height: 3px; }
+.agent-bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--status-working);
+  transition: width var(--duration-base) var(--ease-out);
+}
+
+.agent-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.agent-steps li { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.agent-step__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.agent-step__live { color: var(--status-working); animation: agent-pulse 1.4s var(--ease-in-out) infinite; }
+.agent-step__fail { color: var(--status-danger); }
+.agent-repairs {
+  margin: 0;
+  padding: var(--space-2);
+  list-style: none;
+  border-radius: var(--radius-sm);
+  background: var(--status-warning-bg);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+}
+
+.agent-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid currentColor;
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.agent-provider[data-kind="fixture"],
+.agent-provider[data-kind="template"] { color: var(--badge-fixture); }
+.agent-provider[data-kind="local"] { color: var(--badge-local); }
+.agent-provider[data-kind="cloud"] { color: var(--badge-cloud); }
+.agent-provider__model { font-weight: 500; text-transform: none; letter-spacing: 0; opacity: 0.85; }
+
+/* ---------- private transcript ---------- */
+.agent-transcript { display: grid; gap: var(--space-2); }
+.transcript.agent-transcript { max-height: min(320px, 45vh); }
+.agent-transcript__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.agent-transcript__empty { color: var(--text-secondary); font-size: var(--text-sm); margin: 0; }
+.agent-turn { display: grid; gap: var(--space-1); }
+.msg--agent .msg__who { color: var(--bp-violet-300); }
+.msg--refused .msg__text { color: var(--status-danger); }
+.msg__state { color: var(--text-muted); font-size: var(--text-xs); margin-left: var(--space-2); }
+.agent-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  user-select: none;
+}
+.agent-switch input { accent-color: var(--bp-violet-500); }
+
+/* ---------- notices above the prompt ---------- */
+.agent-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+}
+.agent-notice--adjust { background: var(--status-working-bg); }
+.agent-notice--disabled { background: var(--status-info-bg); }
+.agent-notice--refused { background: var(--status-danger-bg); }
+.agent-notice .spacer { flex: 1; }
+.agent-usage {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.agent-usage__bar {
+  flex: 0 0 64px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+.agent-usage__bar > span { display: block; height: 100%; background: var(--bp-violet-300); }
+
+/* ---------- Progress tab (shared summaries only) ---------- */
+.agent-progress {
+  display: grid;
+  gap: var(--space-3);
+  /* Keep the tab bar on screen however many jobs are listed. */
+  max-height: min(320px, 40vh);
+  overflow: auto;
+  padding-right: var(--space-1);
+}
+.agent-progress__group { display: grid; gap: var(--space-1); }
+.agent-progress__head {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.agent-progress__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.agent-progress__row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px var(--space-2);
+  align-items: center;
+  font-size: var(--text-sm);
+}
+.agent-progress__row .agent-bar { grid-column: 1 / -1; }
+.agent-progress__who { font-weight: 600; white-space: nowrap; }
+.agent-progress__what { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.feed-agent { display: contents; }
+.agent-feed-row .feed-row__text { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.agent-feed-row .feed-row__text > span:not(.agent-bar) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-feed-row .feed-row__state { color: var(--status-working); }
+
+/* ---------- world layer ---------- */
+.agent-layer { display: contents; }
+/* Work areas sit under every HUD panel (negative z inside the HUD's stacking context). */
+.work-areas { position: fixed; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: -1; }
+.work-areas .work-area {
+  fill-opacity: 0.14;
+  stroke-width: 2;
+  stroke-dasharray: 2 9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.work-areas .work-area.is-running {
+  fill-opacity: 0.22;
+  animation: agent-march 1.2s linear infinite;
+}
+.work-areas .agent-marker path { stroke: var(--bp-dusk-900); stroke-width: 1.5; }
+.work-areas .work-area.is-running + .agent-marker { animation: agent-pulse 1.4s var(--ease-in-out) infinite; }
+.work-labels { position: fixed; inset: 0; pointer-events: none; z-index: -1; }
+.work-label {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-2);
+}
+@keyframes agent-march { to { stroke-dashoffset: -22; } }
+@keyframes agent-pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduced-motion="false"]) .work-areas .work-area.is-running { animation: none; }
+}
+:root[data-reduced-motion="true"] .work-areas .work-area.is-running { animation: none; }
+
+.cand-tags { position: fixed; inset: 0; pointer-events: none; z-index: calc(var(--z-hud-popover) + 10); }
+.cand-tag {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 2px dashed var(--selection-hover);
+  background: var(--surface-glass-strong);
+  color: var(--text-primary);
+  font: 600 var(--text-sm) var(--font-text);
+  cursor: pointer;
+}
+.cand-tag:hover, .cand-tag:focus-visible { background: var(--surface-hover); outline: none; border-style: solid; }
+
+.agent-anchored {
+  position: fixed;
+  z-index: var(--z-world-labels);
+  width: min(320px, calc(100vw - 32px));
+}
+.agent-card-head { display: flex; align-items: center; gap: var(--space-2); }
+.agent-affected {
+  margin: 0;
+  padding-left: var(--space-4);
+  max-height: 96px;
+  overflow: auto;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.agent-small { font-size: var(--text-xs); color: var(--text-secondary); }
+
+.agent-clarify {
+  position: fixed;
+  /* Docked at the right, under the top bar: the middle of the view stays free so the numbered
+     candidates in the world can be seen and clicked. */
+  right: calc(var(--hud-inset, 16px) + 64px);
+  top: calc(var(--hud-inset, 16px) + 64px);
+  z-index: var(--z-hud-popover);
+  width: min(360px, calc(100vw - 32px));
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass-strong);
+  border: 1px solid rgb(255 194 75 / 0.6);
+  box-shadow: var(--shadow-3);
+  color: var(--text-primary);
+}
+.terrain-pop {
+  position: absolute;
+  right: calc(100% + var(--space-2));
+  top: 0;
+  width: 280px;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  z-index: var(--z-hud-popover);
+}
+
+.agent-clarify__q { margin: 0; font-weight: 600; font-size: var(--text-md); }
+.agent-clarify__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.agent-clarify__form { display: flex; gap: var(--space-2); }
+.agent-clarify__form input { flex: 1; min-width: 0; }
+.agent-anchored, .agent-clarify { pointer-events: auto; }

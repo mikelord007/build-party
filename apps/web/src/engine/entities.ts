@@ -5,7 +5,7 @@
  * Visibility: the `hidden` tag (or opacity 0) hides an entity. Ghost style is used for previews
  * (spec 10.7: 55% opacity, dashed outline drawn by the overlay layer).
  */
-import type { Entity, Material } from "@buildparty/protocol";
+import { type Entity, type Material, isPendingEntity } from "@buildparty/protocol";
 import { rayAABB } from "@buildparty/simulation";
 import { pc, Resources, createMesh, type MaterialSpec } from "./pc";
 import type { AnimationSet, EntityRuntimeState, MeshData, MeshPart, MeshProvider, MeshRequest, ResolvedMesh, Vec3 } from "./sources";
@@ -119,6 +119,8 @@ export class EntityView {
   private readonly animated = new Set<Rec>();
   private readonly lodded = new Set<Rec>();
   private readonly overridden = new Set<Rec>();
+  /** Entities hidden by runtime state (round-scoped, per viewer). */
+  private readonly runtimeHidden = new Set<Rec>();
   /** LOD switches since creation (diagnostics). */
   lodSwitches = 0;
   /** Fires when an entity's visual is (re)built: used to refresh outlines. */
@@ -199,7 +201,7 @@ export class EntityView {
     rec.data = e;
     if (prev.parent !== e.parent) this.attach(rec);
     this.applyTransform(rec);
-    rec.node.enabled = !isHidden(e);
+    rec.node.enabled = !isHidden(e) && !this.runtimeHidden.has(rec);
     const key = this.provider.keyFor(meshRequestFor(e));
     if (key !== rec.meshKey) void this.buildVisual(rec);
     else this.applyMaterials(rec);
@@ -218,6 +220,7 @@ export class EntityView {
     this.releaseVisual(rec);
     this.animated.delete(rec);
     this.overridden.delete(rec);
+    this.runtimeHidden.delete(rec);
     rec.node.destroy();
     this.recs.delete(id);
   }
@@ -378,8 +381,10 @@ export class EntityView {
 
   private specFor(rec: Rec, base: MaterialSpec): MaterialSpec {
     const m = rec.data.material;
-    const opacity = rec.ghost ? 0.55 : m.opacity;
-    return { ...base, ...(opacity < 1 ? { opacity, depthWrite: false } : {}), ...(rec.ghost ? { variant: "ghost" } : {}) };
+    // Agent preview ghosts arrive as real entities flagged `pending` (spec 4.7): same ghost style.
+    const ghost = rec.ghost || isPendingEntity(rec.data);
+    const opacity = ghost ? 0.55 : m.opacity;
+    return { ...base, ...(opacity < 1 ? { opacity, depthWrite: false } : {}), ...(ghost ? { variant: "ghost" } : {}) };
   }
 
   private partMaterial(rec: Rec, part: MeshPart): pc.StandardMaterial {
@@ -519,6 +524,22 @@ export class EntityView {
         rec.node.setLocalRotation(t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]);
         rec.runtimeOverride = true;
         this.overridden.add(rec);
+      }
+    }
+    // Runtime visibility (a claimed chest disappears for the player who opened it).
+    for (const rec of [...this.runtimeHidden]) {
+      if (!runtime?.get(rec.data.id)?.hidden) {
+        this.runtimeHidden.delete(rec);
+        if (this.recs.get(rec.data.id) === rec) rec.node.enabled = !isHidden(rec.data);
+      }
+    }
+    if (runtime) {
+      for (const [id, st] of runtime) {
+        if (!st.hidden) continue;
+        const rec = this.recs.get(id);
+        if (!rec) continue;
+        rec.node.enabled = false;
+        this.runtimeHidden.add(rec);
       }
     }
     // LOD.

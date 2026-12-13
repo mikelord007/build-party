@@ -23,6 +23,7 @@ import { createHudStore, feedPrune, feedPush, initialHud } from "./hudStore";
 import { Hud, type WorldCtx } from "./hud";
 import type { WorldSession } from "./session";
 import type { NetSession } from "../net/session";
+import { attachGameplay } from "../play/client";
 
 export interface WorldScreenProps {
   person: LocalPerson;
@@ -61,6 +62,7 @@ export default function WorldScreen({ person, worldName, empty = false, weather,
       void import("../net/session").then(async ({ NetSession }) => {
         if (cancelled) return;
         const session = new NetSession(net.api, net.worldId, { id: person.id, name: person.name || "You", look: person.look, role: person.role });
+        attachGameplay(session); // gameplay client (src/play): before the join, so join-time views arrive
         cleanup = () => session.dispose();
         try {
           await session.start();

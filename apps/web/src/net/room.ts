@@ -232,6 +232,28 @@ export class RoomConnection {
     }
   }
 
+  /**
+   * Multi-tab "Play here" (gameplay client): join with a fresh ticket, which makes this tab's new
+   * seat the active one, then leave the passive seat.
+   */
+  async takeOver(): Promise<void> {
+    if (this.disposed || this.recovering) return;
+    const old = this.current;
+    this.recovering = true;
+    try {
+      this.current = null;
+      this.setStatus("rejoining", "Taking control in this tab…");
+      await this.join(true);
+      if (old) void old.leave(true).catch(() => undefined);
+    } catch {
+      this.current = old;
+      this.setStatus(old?.connection.isOpen ? "live" : "rejoining", null);
+      if (!old?.connection.isOpen) this.schedule(1500);
+    } finally {
+      this.recovering = false;
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

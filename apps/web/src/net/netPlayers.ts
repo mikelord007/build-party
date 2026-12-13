@@ -24,7 +24,7 @@ import {
   initPhysics,
 } from "@buildparty/simulation";
 import { bumpCounter } from "../engine/disposables";
-import type { InputSink, LocalIdentity, LocalPlayerPose, PlayerSource, RemoteAvatar, Vec3 } from "../engine/sources";
+import type { EntityRuntimeState, InputSink, LocalIdentity, LocalPlayerPose, PlayerSource, RemoteAvatar, Vec3 } from "../engine/sources";
 import { physicsCounters } from "../sandbox/players";
 import type { CollisionMesh } from "./assets";
 import { lookOf } from "./look";
@@ -56,6 +56,24 @@ export interface NetPlayerRow {
 
 export const PLAYER_FLAGS = { grounded: 1, flying: 2, swimming: 4, wading: 8, sliding: 16, mounted: 32, canFly: 64 } as const;
 
+// --- gameplay client hooks (apps/web/src/play) -------------------------------------------------
+/** Installed by the play layer (src/play/client.ts); every hook is optional behaviour on top. */
+export interface NetPlayHooks {
+  /** Shape a frame before prediction (mount controls, interaction edge, test autopilot). */
+  input(frame: PlayerInput): PlayerInput;
+  /** Before each predicted step: mirror server movers into the client physics world. */
+  beforeStep(client: PhysicsWorld): void;
+  /** After the frame was predicted and sent (`seq` is the wire sequence). */
+  afterInput(client: PhysicsWorld, seq: number, frame: PlayerInput, dt: number): void;
+  /** Final local pose (seated on a predicted mount...). */
+  local(pose: LocalPlayerPose, state: CharacterState | null): LocalPlayerPose;
+  /** Final remote avatar (riders drawn on their mount's seat). */
+  remote(avatar: RemoteAvatar, row: NetPlayerRow, nowMs: number): RemoteAvatar;
+  entityStates(nowMs: number): ReadonlyMap<string, EntityRuntimeState>;
+  riding(): { id: string; kind: "flyer" | "ground" | "vehicle" } | null;
+}
+// --- end gameplay client hooks -----------------------------------------------------------------
+
 export interface NetPlayersDeps {
   identity: LocalIdentity;
   world: () => WorldState | null;
@@ -66,6 +84,7 @@ export interface NetPlayersDeps {
 }
 
 const STEP = 1 / 30;
+const EMPTY_STATES: ReadonlyMap<string, EntityRuntimeState> = new Map();
 
 /** Server patch rate (WorldRoom patchRateMs = 50) and how far behind remotes are drawn. */
 const PATCH_SECONDS = 0.05;
@@ -129,6 +148,8 @@ export class NetPlayers implements PlayerSource, InputSink {
   readonly recon = { count: 0, lastError: 0, maxError: 0, sumError: 0, replayed: 0, snaps: 0 };
   /** Receive times of remote patches (input -> remote visibility measurements). */
   readonly remoteSeen = new Map<string, { at: number; position: Vec3 }>();
+  /** Gameplay client hooks (src/play); null = plain walking. */
+  play: NetPlayHooks | null = null;
 
   constructor(private readonly deps: NetPlayersDeps) {
     this.ident = deps.identity;
@@ -290,10 +311,12 @@ export class NetPlayers implements PlayerSource, InputSink {
   send(frame: PlayerInput): void {
     if (frame.seq <= this.lastFrameSeq) return;
     this.lastFrameSeq = frame.seq;
+    if (this.play) frame = this.play.input(frame);
     this.lastInput = frame;
     const p = this.predicted;
     if (!p || this.disposed || this.needsSnap || !this.deps.live()) return;
     this.syncClient();
+    if (this.play && this.client) this.play.beforeStep(this.client);
     const input = {
       move: frame.move,
       yawDeg: frame.yawDeg,
@@ -301,6 +324,9 @@ export class NetPlayers implements PlayerSource, InputSink {
       sprint: frame.sprint,
       flyUp: frame.flyUp || this.flyUpOnce,
       flyDown: frame.flyDown || this.holdFlyDown,
+      // gameplay client (src/play): optional analog flight axis + hover; the F toggle still wins.
+      ...(typeof frame.flyVertical === "number" ? { flyVertical: this.holdFlyDown ? -1 : this.flyUpOnce ? 1 : frame.flyVertical } : {}),
+      ...(typeof frame.flyHover === "boolean" ? { flyHover: frame.flyHover && !this.holdFlyDown } : {}),
     };
     this.flyUpOnce = false;
     const interact = frame.interact || this.interactOnce;
@@ -308,7 +334,26 @@ export class NetPlayers implements PlayerSource, InputSink {
     this.prevPos = [...this.currPos];
     const seq = p.applyInput(input, Math.min(Math.max(frame.dt, STEP * 0.5), STEP * 2));
     this.currPos = [...p.state.position];
-    if (this.deps.send("player.input", { seq: seq.seq, dt: seq.dt, move: seq.move, yawDeg: seq.yawDeg, jump: seq.jump, sprint: seq.sprint, flyUp: seq.flyUp, flyDown: seq.flyDown, interact })) this.framesSent++;
+    const fly = { ...(seq.flyVertical !== undefined ? { flyVertical: seq.flyVertical } : {}), ...(seq.flyHover !== undefined ? { flyHover: seq.flyHover } : {}) };
+    if (this.deps.send("player.input", { seq: seq.seq, dt: seq.dt, move: seq.move, yawDeg: seq.yawDeg, jump: seq.jump, sprint: seq.sprint, flyUp: seq.flyUp, flyDown: seq.flyDown, interact, ...fly })) this.framesSent++;
+    if (this.play && this.client) this.play.afterInput(this.client, seq.seq, { ...frame, flyUp: seq.flyUp, flyDown: seq.flyDown }, seq.dt);
+  }
+
+  /** Client physics world and the predicted character (gameplay client, read-only use). */
+  get physics(): PhysicsWorld | null {
+    return this.client;
+  }
+
+  get predictedState(): CharacterState | null {
+    return this.predicted?.state ?? null;
+  }
+
+  entityStates(nowMs: number): ReadonlyMap<string, EntityRuntimeState> {
+    return this.play?.entityStates(nowMs) ?? EMPTY_STATES;
+  }
+
+  riding(): { id: string; kind: "flyer" | "ground" | "vehicle" } | null {
+    return this.play?.riding() ?? null;
   }
 
   // ------------------------------------------------------------------------------- PlayerSource
@@ -335,7 +380,8 @@ export class NetPlayers implements PlayerSource, InputSink {
     const s = p?.state ?? (this.mine ? rowToCharacter(this.mine) : createCharacterState([0, 0, 0]));
     const o = this.renderOffset;
     const pos: Vec3 = [this.prevPos[0] + (this.currPos[0] - this.prevPos[0]) * a + o[0], this.prevPos[1] + (this.currPos[1] - this.prevPos[1]) * a + o[1], this.prevPos[2] + (this.currPos[2] - this.prevPos[2]) * a + o[2]];
-    return { position: pos, yawDeg: s.yaw, velocity: [...s.velocity] as Vec3, grounded: s.grounded || s.mountId !== null, flying: s.flying, sprinting: this.lastInput?.sprint ?? false };
+    const pose: LocalPlayerPose = { position: pos, yawDeg: s.yaw, velocity: [...s.velocity] as Vec3, grounded: s.grounded || s.mountId !== null, flying: s.flying, sprinting: this.lastInput?.sprint ?? false };
+    return this.play ? this.play.local(pose, p?.state ?? null) : pose;
   }
 
   remotes(nowMs: number): readonly RemoteAvatar[] {
@@ -358,7 +404,7 @@ export class NetPlayers implements PlayerSource, InputSink {
       }
       r.shownAt = t;
       const pt = this.pointing.get(r.row.userId);
-      out.push({
+      const avatar: RemoteAvatar = {
         id: sid,
         name: r.row.name,
         look: lookOf({ body: r.row.body, hat: r.row.hat, face: r.row.face }, r.row.colour),
@@ -370,7 +416,8 @@ export class NetPlayers implements PlayerSource, InputSink {
         typing: false,
         pointing: pt && nowMs - pt.at < 4000 ? pt.hit : null,
         disconnected: !r.row.connected,
-      });
+      };
+      out.push(this.play ? this.play.remote(avatar, r.row, nowMs) : avatar);
     }
     return out;
   }

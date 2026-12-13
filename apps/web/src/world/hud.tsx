@@ -30,6 +30,12 @@ import { HistoryPanel, type HistoryRow, PublishDialog, SharePanel, BehindTheWorl
 import { AvatarPreviewCanvas, OptionGroup } from "../routes/JoinCard";
 import { BODY_OPTIONS, FACE_OPTIONS, HAT_OPTIONS, randomLook } from "../lib/identity";
 import { type HudState, type Message, feedVisible, promptEscape, savedLine } from "./hudStore";
+// agent UI (apps/web/src/agent)
+import { AgentFeedRows, AgentNotices, AgentProgress, AgentTranscript, AgentWorldLayer, useAgent, useAgentFeed, useAgentPrompt, useJobAnnouncements } from "../agent/ui";
+import { LiveBehind } from "../agent/behind";
+import { TerrainBrush } from "../agent/terrainBrush";
+import { PlayLayer } from "../play/PlayLayer"; // gameplay HUD (src/play)
+import { SoundSettings } from "../audio/SoundSettings"; // gameplay audio (src/audio)
 
 export interface WorldCtx {
   view: WorldView;
@@ -114,6 +120,10 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
   const [confirmDelete, setConfirmDelete] = useState<{ count: number; title: string; confirmLabel: string } | null>(null);
   const [lastContext, setLastContext] = useState<unknown>(null);
   const returnToField = useRef(0);
+  // agent UI: jobs, feed rows and announcements for shared worlds
+  const agent = useAgent(ctx);
+  const agentRows = useAgentFeed(agent, (tab) => set((s) => ({ ...s, tab, promptCollapsed: false, transcriptOpen: true })));
+  useJobAnnouncements(agent);
 
   const openPrompt = (tab: "agent" | "team") => {
     set((s) => ({ ...s, tab, promptCollapsed: false, draftKept: false, coach: false }));
@@ -268,17 +278,19 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
         )}
       </div>
       <PartyGroup ctx={ctx} set={set} />
-      {hud.mode === "build" && <Feed hud={hud} set={set} />}
+      {hud.mode === "build" && <Feed hud={hud} set={set} agentRows={<AgentFeedRows rows={agentRows.slice(0, 3)} />} />}
+      {agent && <AgentWorldLayer ctx={ctx} agent={agent} />}
       <Conversation ctx={ctx} hud={hud} set={set} promptRef={promptRef} onSent={setLastContext} />
       {hud.mode === "build" && <ToolRail ctx={ctx} hud={hud} gizmoMode={gizmo.mode} set={set} />}
       <ControlsOverlay hud={hud} set={set} />
       {hud.mode === "play" && hud.pointerLocked && <div className="reticle" aria-hidden="true" />}
       {hud.flying && (
         <div className="fly-pill" role="status">
-          Flying · Space up, C down, F to land
+          Flying · Space up, C down, H hover, F to land
         </div>
       )}
       {(hud.touch || matchMedia("(pointer: coarse)").matches) && <TouchControls ctx={ctx} hud={hud} />}
+      <PlayLayer ctx={ctx} /> {/* gameplay HUD (src/play) */}
       {tip && !gizmo.active && (
         <div className="world-tip" style={{ left: tip.x + 14, top: tip.y + 18 }} role="tooltip" data-testid="hover-tip">
           {tip.label}
@@ -602,7 +614,7 @@ function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
 
 // ========================================================================================== feed
 
-function Feed({ hud, set }: { hud: HudState; set: SetHud }) {
+function Feed({ hud, set, agentRows }: { hud: HudState; set: SetHud; agentRows?: ReactNode }) {
   const rows = feedVisible(hud.feed);
   return (
     <div
@@ -616,6 +628,8 @@ function Feed({ hud, set }: { hud: HudState; set: SetHud }) {
       onBlur={() => set((s) => ({ ...s, feedPaused: false }))}
       data-testid="feed"
     >
+      {/* agent UI: job rows update often, so they are not live-announced (announcements go via the announcer) */}
+      {agentRows && <div className="feed-agent" aria-live="off">{agentRows}</div>}
       {rows.map((r) => (
         <div key={r.id} className="feed-row glass-strong">
           <Swatch slot={r.slot} />
@@ -681,6 +695,11 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
   const chat = useStore(chatStore);
   const teamMessages: readonly Message[] = net ? chat.map((c) => ({ id: c.id, from: "person", name: c.name, slot: c.slot, text: c.text, at: c.at })) : hud.teamMessages;
   const messages = tab === "agent" ? hud.agentMessages : teamMessages;
+  // agent UI: real jobs for shared worlds (the sandbox keeps its local placeholder below)
+  const agent = useAgent(ctx);
+  const agentPrompt = useAgentPrompt(agent);
+  const recall = useRef(-1);
+  const agentBlocked = tab === "agent" && !!agent && !!agentPrompt.disabled;
   const transcriptRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     transcriptRef.current?.scrollTo({ top: 1e6 });
@@ -692,6 +711,15 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
     if (!text) return;
     const now = Date.now();
     const mine: Message = { id: createId("operation"), from: "me", text, at: now, chips: tab === "agent" ? hud.targets.map((t) => t.label) : undefined };
+    if (tab === "agent" && agent) {
+      // agent UI: submit a real job with the selection frozen now (spec 4.4)
+      if (agentBlocked) return;
+      recall.current = -1;
+      void agent.submit(text, hud.targets);
+      set((s) => ({ ...s, drafts: { ...s.drafts, agent: "" }, transcriptOpen: true, coach: false }));
+      setTimeout(() => ctx.view.clearTargets(), 2000);
+      return;
+    }
     if (tab === "agent") {
       const frozen = ctx.view.captureSelectionContext();
       onSent(frozen);
@@ -732,6 +760,13 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
         set((s) => ({ ...s, draftKept: !!draft.trim() }));
         document.querySelector<HTMLCanvasElement>("[data-testid=world-canvas]")?.focus();
       }
+    } else if (tab === "agent" && agent && (e.key === "ArrowUp" || e.key === "ArrowDown") && agentPrompt.history.length && (!draft || recall.current >= 0)) {
+      // agent UI: recall earlier prompts (Up older, Down newer)
+      e.preventDefault();
+      const h = agentPrompt.history;
+      const i = e.key === "ArrowUp" ? (recall.current < 0 ? h.length - 1 : Math.max(0, recall.current - 1)) : recall.current + 1;
+      recall.current = i >= h.length ? -1 : i;
+      set((s) => ({ ...s, transcriptOpen: true, drafts: { ...s.drafts, agent: recall.current < 0 ? "" : h[recall.current]! } }));
     } else if (e.key === "ArrowUp" && !draft) {
       set((s) => ({ ...s, transcriptOpen: true }));
     }
@@ -747,7 +782,7 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
       </div>
     );
 
-  const placeholder = tab === "agent" ? (hud.targets.length ? "Tell your agent what to build…" : "What should we build first?") : "Say something to everyone…";
+  const placeholder = tab === "agent" && agentPrompt.adjusting ? "What should change? Wider, stone instead of wood, turn it around…" : tab === "agent" ? (hud.targets.length ? "Tell your agent what to build…" : "What should we build first?") : "Say something to everyone…";
   return (
     <section className="hud-conv" aria-label="Conversation" style={playerStyle(slot)}>
       {hud.coach && tab === "agent" && (
@@ -776,7 +811,9 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
           <Icon.Chevron size={16} />
         </IconButton>
       </div>
-      {tab === "progress" ? (
+      {tab === "progress" && agent ? (
+        <AgentProgress agent={agent} onBehind={() => set((s) => ({ ...s, panel: "behind" }))} />
+      ) : tab === "progress" ? (
         <div className="conv-progress glass-strong" role="tabpanel" aria-label="Progress">
           <p>{net ? "No agent jobs on this screen yet." : "No agent jobs yet. The sandbox has no agent connected, so nothing runs here."}</p>
           <button type="button" className="linkish" onClick={() => set((s) => ({ ...s, panel: "behind" }))}>
@@ -785,7 +822,9 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
         </div>
       ) : (
         <div className={cx("prompt glass-strong", tab === "team" && "prompt--team")} role="tabpanel">
-          {hud.transcriptOpen && messages.length > 0 && (
+          {tab === "agent" && agent && hud.transcriptOpen && <AgentTranscript agent={agent} slot={slot} />}
+          {tab === "agent" && agent && <AgentNotices agent={agent} />}
+          {!(tab === "agent" && agent) && hud.transcriptOpen && messages.length > 0 && (
             <div ref={transcriptRef} className="transcript" aria-label={tab === "agent" ? "My agent transcript" : "Team chat"} data-testid="transcript">
               {messages.map((m) => (
                 <div key={m.id} className={cx("msg", `msg--${m.from}`)}>
@@ -833,9 +872,10 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
               onChange={(e) => set((s) => ({ ...s, drafts: { ...s.drafts, [tab]: e.target.value }, draftKept: false }))}
               onKeyDown={onKey}
               onFocus={() => set((s) => ({ ...s, draftKept: false }))}
+              disabled={agentBlocked}
               data-testid="prompt-field"
             />
-            <Button variant={tab === "agent" ? "primary" : "secondary"} onClick={send} disabled={!draft.trim()} data-testid="send">
+            <Button variant={tab === "agent" ? "primary" : "secondary"} onClick={send} disabled={!draft.trim() || agentBlocked} data-testid="send">
               {tab === "agent" ? "Build it" : "Send"}
             </Button>
           </div>
@@ -927,6 +967,7 @@ function ToolRail({ ctx, hud, gizmoMode, set }: { ctx: WorldCtx; hud: HudState; 
         <IconButton label="Find something in this world" shortcut="Ctrl+F" tipSide="left" onClick={() => set((s) => ({ ...s, panel: "find" }))}>
           <Icon.Find />
         </IconButton>
+        {ctx.session.net && <TerrainBrush ctx={ctx} /> /* agent UI: terrain brush (shared worlds) */}
       </div>
       <div className="undo glass">
         <IconButton label={hud.undo.canUndo ? `Undo: ${hud.undo.undoLabel ?? "last change"}` : "Nothing to undo"} shortcut="Ctrl+Z" tipSide="left" aria-disabled={!hud.undo.canUndo} onClick={() => hud.undo.canUndo && void view.undo()} data-testid="undo">
@@ -1073,6 +1114,7 @@ function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void })
       <Switch label="Mute" checked={s.muted} onChange={(v) => updateSettings({ muted: v })} />
       <Slider label="Effects" value={s.effects} min={0} max={1} step={0.05} onChange={(v) => updateSettings({ effects: v })} format={(v) => `${Math.round(v * 100)}%`} />
       <Slider label="Ambience" value={s.ambience} min={0} max={1} step={0.05} onChange={(v) => updateSettings({ ambience: v })} format={(v) => `${Math.round(v * 100)}%`} />
+      <SoundSettings /> {/* gameplay audio (src/audio) */}
       <h3 className="subhead">Controls</h3>
       <Slider label="Look sensitivity" value={s.lookSensitivity} min={0.3} max={2.5} step={0.1} onChange={(v) => updateSettings({ lookSensitivity: v })} format={(v) => `${v.toFixed(1)}x`} />
       <Switch label="Invert look up and down" checked={s.invertY} onChange={(v) => updateSettings({ invertY: v })} />
@@ -1331,6 +1373,8 @@ function WorldBehind({ ctx, lastContext, onClose }: { ctx: WorldCtx; lastContext
   const st = ctx.view.debugState();
   const net = ctx.session.net;
   const people = useStore(useMemo(() => net?.people ?? createStore<Participant[]>([]), [net]));
+  const agent = useAgent(ctx); // agent UI: live panel for shared worlds
+  if (agent) return <LiveBehind ctx={ctx} agent={agent} onClose={onClose} />;
   if (net) {
     const cfg = ctx.config?.provenance;
     const saved = net.world.saved.get();

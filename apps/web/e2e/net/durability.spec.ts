@@ -108,6 +108,14 @@ test("repeat visits to a shared world do not leak", async ({ browser }) => {
       expect(c.physicsWorlds, `physics worlds after visit ${i}`).toBe(0);
       expect(c.listeners, `engine listeners after visit ${i}`).toBe(base.c.listeners);
       expect(await page.evaluate(() => (window as unknown as { __bpDebug: { net?: unknown } }).__bpDebug.net)).toBeUndefined();
+      // Gameplay client + audio (src/play, src/audio): the key press unlocked an AudioContext; route exit closes it.
+      const au = await page.evaluate(() => (window as unknown as { __bpDebug: { audio?: () => { contexts: number; engines: number; listeners: number; created: number } } }).__bpDebug.audio?.() ?? null);
+      expect(au, "audio counters exposed").not.toBeNull();
+      expect(au!.created, `audio graph created on visit ${i}`).toBeGreaterThan(i);
+      expect(au!.contexts, `audio contexts after visit ${i}`).toBe(0);
+      expect(au!.engines, `audio engines after visit ${i}`).toBe(0);
+      expect(au!.listeners, `audio listeners after visit ${i}`).toBe(0);
+      expect(await page.evaluate(() => (window as unknown as { __bpDebug: { play?: unknown } }).__bpDebug.play)).toBeUndefined();
       heaps.push(await heap());
     }
     const mb = (n: number) => Math.round((n / 1e6) * 10) / 10;

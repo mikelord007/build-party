@@ -163,6 +163,8 @@ export interface EntityRuntimeState {
   transform?: { position: Vec3; rotation: [number, number, number, number] };
   /** Clip to play by name; `time` pins the clip time (seconds) instead of free-running. */
   clip?: { name: string; speed?: number; time?: number } | null;
+  /** Round-scoped hide for this viewer (a chest you already opened, a collected pickup). */
+  hidden?: boolean;
 }
 
 /** Receives `player.input` frames at the simulation rate with increasing `seq`. */

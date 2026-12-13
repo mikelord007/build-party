@@ -1,0 +1,171 @@
+/**
+ * HTTP client for the agent job API (same origin, session cookie). Errors keep the server's code and
+ * `details.reason` so the UI can say exactly why a prompt was refused (spec 0.2, 4.8).
+ */
+import type { AgentEvent, AgentUsage, OwnJob, PublicJob, SubmitRequest, ThreadMessage } from "./types";
+
+export type AgentErrorKind = "offline" | "rateLimited" | "forbidden" | "notConfigured" | "notFound" | "conflict" | "invalid" | "server";
+
+export class AgentApiError extends Error {
+  constructor(
+    readonly kind: AgentErrorKind,
+    message: string,
+    readonly status: number | null,
+    readonly code: string | null,
+    /** `details.reason` (quota reason, providerNotConfigured...). */
+    readonly reason: string | null,
+    readonly retryAfterSec: number | null,
+    readonly details: Record<string, unknown> | null,
+  ) {
+    super(message);
+    this.name = "AgentApiError";
+  }
+}
+
+export function kindOf(status: number, reason: string | null): AgentErrorKind {
+  if (status === 503 && reason === "providerNotConfigured") return "notConfigured";
+  if (status === 429) return "rateLimited";
+  if (status === 401 || status === 403) return "forbidden";
+  if (status === 404) return "notFound";
+  if (status === 409) return "conflict";
+  if (status === 400 || status === 422) return "invalid";
+  return "server";
+}
+
+/**
+ * One plain sentence for a refused request (what happened, then what to do). Quota reasons keep the
+ * server's own message, which already names the limit.
+ */
+export function refusalCopy(e: AgentApiError): string {
+  switch (e.kind) {
+    case "offline":
+      return "You're offline, so your agent didn't get that. Try again when you're back.";
+    case "notConfigured":
+      return "No AI provider is set up on this server, so your agent can't build right now. Nothing was sent.";
+    case "forbidden":
+      return "Your role here can't ask the agent to build. Ask the owner to make you a builder.";
+    case "rateLimited": {
+      const wait = e.retryAfterSec ? ` Try again in ${e.retryAfterSec} seconds.` : "";
+      if (e.reason?.startsWith("concurrency")) return `${e.message}${wait}`;
+      if (e.reason?.startsWith("daily")) return e.message;
+      return `Your agent needs a breather.${wait || " Try again in a moment."}`;
+    }
+    case "conflict":
+      return e.message || "That changed in the meantime. Have a look and try again.";
+    case "invalid":
+      return "Something in that request didn't fit. Try again.";
+    default:
+      return "That didn't work this time. Nothing in your world changed.";
+  }
+}
+
+type Fetch = typeof fetch;
+
+export class AgentApi {
+  constructor(
+    readonly worldId: string,
+    private readonly fetchImpl: Fetch = (...a) => fetch(...a),
+    private readonly base = "/api",
+  ) {}
+
+  private url(path: string): string {
+    return `${this.base}/worlds/${encodeURIComponent(this.worldId)}${path}`;
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown): Promise<{ status: number; data: T }> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(this.url(path), {
+        method,
+        credentials: "include",
+        headers: body === undefined ? { Accept: "application/json" } : { "Content-Type": "application/json", Accept: "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch {
+      throw new AgentApiError("offline", "network unavailable", null, null, null, null, null);
+    }
+    let json: unknown = null;
+    try {
+      json = await res.json();
+    } catch {
+      /* empty or not JSON */
+    }
+    if (!res.ok) {
+      const err = ((json as { error?: unknown } | null)?.error ?? json ?? {}) as { code?: string; message?: string; details?: Record<string, unknown> };
+      const details = err.details && typeof err.details === "object" && !Array.isArray(err.details) ? err.details : null;
+      const reason = typeof details?.["reason"] === "string" ? (details["reason"] as string) : null;
+      const ra = Number(res.headers.get("Retry-After"));
+      throw new AgentApiError(kindOf(res.status, reason), err.message ?? res.statusText, res.status, err.code ?? null, reason, Number.isFinite(ra) && ra > 0 ? ra : null, details);
+    }
+    return { status: res.status, data: json as T };
+  }
+
+  async submit(req: SubmitRequest): Promise<{ job: OwnJob; duplicate: boolean; status: number }> {
+    const r = await this.call<{ job: OwnJob; duplicate: boolean }>("POST", "/jobs", req);
+    return { ...r.data, status: r.status };
+  }
+  async list(opts: { mine?: boolean; limit?: number } = {}): Promise<(PublicJob | OwnJob)[]> {
+    const q = new URLSearchParams();
+    if (opts.mine) q.set("mine", "1");
+    if (opts.limit) q.set("limit", String(opts.limit));
+    const qs = q.toString();
+    return (await this.call<{ jobs: (PublicJob | OwnJob)[] }>("GET", `/jobs${qs ? `?${qs}` : ""}`)).data.jobs;
+  }
+  async job(jobId: string): Promise<PublicJob | OwnJob> {
+    return (await this.call<{ job: PublicJob | OwnJob }>("GET", `/jobs/${encodeURIComponent(jobId)}`)).data.job;
+  }
+  async events(jobId: string, after = 0): Promise<AgentEvent[]> {
+    const r = await this.call<{ events: Omit<AgentEvent, "jobId">[] }>("GET", `/jobs/${encodeURIComponent(jobId)}/events?after=${after}`);
+    return r.data.events.map((e) => ({ ...e, jobId }));
+  }
+  /** Live events over SSE (`after` resumes after a refresh). Returns a close function. */
+  stream(jobId: string, after: number, onEvent: (e: AgentEvent) => void, onError: () => void): () => void {
+    if (typeof EventSource === "undefined") {
+      onError();
+      return () => undefined;
+    }
+    const es = new EventSource(this.url(`/jobs/${encodeURIComponent(jobId)}/events?after=${after}`), { withCredentials: true });
+    const handle = (m: MessageEvent) => {
+      try {
+        const d = JSON.parse(String(m.data)) as AgentEvent;
+        onEvent({ id: Number(d.id) || 0, jobId: d.jobId ?? jobId, at: String(d.at ?? ""), kind: String(d.kind ?? (m.type || "message")), payload: (d.payload ?? {}) as Record<string, unknown> });
+      } catch {
+        /* ignore malformed frames */
+      }
+    };
+    const kinds = ["status", "plan", "step", "work", "tool", "focus", "repair", "waiting", "visible", "preview", "clarification", "conflict", "rebase", "rebuild", "done", "message"];
+    for (const k of kinds) es.addEventListener(k, handle as EventListener);
+    es.onerror = () => {
+      es.close();
+      onError();
+    };
+    return () => es.close();
+  }
+  async cancel(jobId: string, reason?: string): Promise<OwnJob> {
+    return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/cancel`, reason ? { reason } : {})).data.job;
+  }
+  async retry(jobId: string): Promise<OwnJob> {
+    return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/retry`, {})).data.job;
+  }
+  async answer(jobId: string, answer: string): Promise<OwnJob> {
+    return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/answer`, { answer })).data.job;
+  }
+  async decision(jobId: string, decision: "apply" | "adjust" | "cancel", prompt?: string): Promise<{ job: OwnJob; followUp: OwnJob | null }> {
+    return (await this.call<{ job: OwnJob; followUp: OwnJob | null }>("POST", `/jobs/${encodeURIComponent(jobId)}/decision`, prompt ? { decision, prompt } : { decision })).data;
+  }
+  async thread(limit = 100): Promise<ThreadMessage[]> {
+    return (await this.call<{ messages: ThreadMessage[] }>("GET", `/agent/thread?limit=${limit}`)).data.messages;
+  }
+  async usage(): Promise<AgentUsage> {
+    return (await this.call<AgentUsage>("GET", "/agent/usage")).data;
+  }
+  async behind(): Promise<Record<string, unknown>> {
+    return (await this.call<Record<string, unknown>>("GET", "/behind")).data;
+  }
+  async info(): Promise<{ world: Record<string, unknown>; branches: { branchId: string; name: string; headRevision: number; headRevisionId: string | null; parentBranchId?: string | null; forkedFromRevision?: number | null }[] }> {
+    return (await this.call<never>("GET", "")).data;
+  }
+  async revisions(branchId: string, limit = 8): Promise<{ revision: number; revisionId: string; label: string; author: { displayName: string } | null; operationIds: string[]; createdAt: string; thumbnail: { url: string } | null }[]> {
+    return (await this.call<{ revisions: never[] }>("GET", `/branches/${encodeURIComponent(branchId)}/revisions?limit=${limit}`)).data.revisions;
+  }
+}
