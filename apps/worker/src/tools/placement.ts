@@ -3,8 +3,8 @@
  * "entrance faces a target"), foundation levelling report under the rotated footprint with a
  * proposed `terrain.edit` flatten, and XZ overlaps with existing world entities.
  */
-import { type AABBLike, type TerrainEditChange, quatFromYawDeg, quatRotate, worldBounds, yawDegFromDirection } from "@buildparty/protocol";
-import { type Heightfield, cellSize, heightAt, isInsideTerrain } from "@buildparty/simulation";
+import { type AABBLike, type TerrainEditChange, quatFromYawDeg, quatRotate, rampRegion, worldBounds, yawDegFromDirection } from "@buildparty/protocol";
+import { type Heightfield, applyTerrainEdit, cellSize, heightAt, isInsideTerrain, planApproachRamp, slopeAt } from "@buildparty/simulation";
 import type { z } from "zod";
 import type { PlacementSchema } from "../contracts.js";
 import type { WorldContext } from "../world/world.js";
@@ -39,9 +39,26 @@ export interface PlacementOutcome {
       cutM3: number;
       fillM3: number;
     } | null;
+    approach: {
+      from: V3;
+      to: V3;
+      lengthM: number;
+      gradeDeg: number;
+      direction: "down" | "up";
+      landed: boolean;
+      width: number;
+      maxSlopeDeg: number;
+      ramp: TerrainEditChange;
+    } | null;
+    terrainEdits: TerrainEditChange[];
     overlaps: { id: string; name: string }[];
     terrainSource: "mount" | "inline" | "none";
   };
+}
+
+/** Apply proposed terrain edits (in order) to a heightfield in memory. */
+export function applyProposals(hf: Heightfield, edits: readonly TerrainEditChange[]): Heightfield {
+  return edits.reduce((acc, c) => applyTerrainEdit(acc, c.edit), hf);
 }
 
 /** Rotated footprint corners (XZ) of local bounds placed at (x, z) with yaw, grown by `grow`. */
@@ -86,7 +103,13 @@ export function sampleFootprint(hf: Heightfield, poly: [number, number][]): { he
   return { heights, cellArea: step * step };
 }
 
-export function resolvePlacement(p: Placement, localBounds: AABBLike, anchors: Record<string, { position: readonly number[]; rotation?: readonly number[] | undefined }>, world: WorldContext): PlacementOutcome {
+export function resolvePlacement(
+  p: Placement,
+  localBounds: AABBLike,
+  anchors: Record<string, { position: readonly number[]; rotation?: readonly number[] | undefined }>,
+  world: WorldContext,
+  hints: { approachWidth?: number | undefined } = {},
+): PlacementOutcome {
   const x = p.position[0];
   const z = p.position.length === 3 ? p.position[2]! : p.position[1]!;
   let yaw = p.yawDeg ?? 0;
@@ -147,6 +170,51 @@ export function resolvePlacement(p: Placement, localBounds: AABBLike, anchors: R
     }
   }
   y = r4(y);
+  // Proposed site works: foundation flatten, then a graded approach ramp from the entrance anchor
+  // to walkable ground (planned on the levelled terrain), then a painted path along the ramp core.
+  const terrainEdits: TerrainEditChange[] = [];
+  if (foundation?.flatten) terrainEdits.push(foundation.flatten);
+  let approach: PlacementOutcome["report"]["approach"] = null;
+  if (hf && p.snap === "ground" && anchor && entranceFacing && p.approach !== false) {
+    const ap = p.approach;
+    const width = ap.width ?? Math.max(5, hints.approachWidth ?? 0);
+    const levelled = applyProposals(hf, terrainEdits);
+    const a = quatRotate(rot, anchor.position as V3);
+    const start: V3 = [x + a[0], y + a[1], z + a[2]];
+    // The ramp's full-width core reaches back from the anchor into the structure's footprint (over
+    // the gap to e.g. the end of a drawbridge), so there is no soft-edge dip in between.
+    let back = 0;
+    const al = anchor.position, lf = anchorLocalFacing;
+    const inFootprint = (t: number) => {
+      const px = al[0]! - lf[0] * t, pz = al[2]! - lf[2] * t;
+      return px >= localBounds.min[0] && px <= localBounds.max[0] && pz >= localBounds.min[2] && pz <= localBounds.max[2];
+    };
+    while (back < 30 && !inFootprint(back)) back += 0.25;
+    const plan = planApproachRamp(levelled, start, entranceFacing, { maxGradeDeg: ap.maxGradeDeg, width, falloff: ap.falloff, maxLength: ap.maxLength, extendStart: Math.min(30, back + 1.5) });
+    if (plan) {
+      const ramp: TerrainEditChange = { op: "terrain.edit", edit: plan.edit };
+      terrainEdits.push(ramp);
+      terrainEdits.push({ op: "terrain.edit", edit: { kind: "paint", region: rampRegion(plan.from, plan.to, Math.max(1.5, width - 1.5), 0, 1), surface: "dirt", falloff: 0 } });
+      const graded = applyTerrainEdit(levelled, plan.edit);
+      let maxSlope = 0;
+      const n = Math.max(2, Math.ceil(plan.length / 0.5));
+      for (let i = 0; i <= n; i++) {
+        const px = plan.from[0] + ((plan.to[0] - plan.from[0]) * i) / n, pz = plan.from[2] + ((plan.to[2] - plan.from[2]) * i) / n;
+        if (isInsideTerrain(graded, px, pz)) maxSlope = Math.max(maxSlope, slopeAt(graded, px, pz));
+      }
+      approach = {
+        from: plan.from,
+        to: plan.to,
+        lengthM: plan.length,
+        gradeDeg: r4((Math.atan(plan.gradeTan) * 180) / Math.PI),
+        direction: plan.direction,
+        landed: plan.landed,
+        width: r4(width),
+        maxSlopeDeg: r4(maxSlope),
+        ramp,
+      };
+    }
+  }
   // Overlaps with existing root entities (their whole subtree bounds, XZ).
   const overlaps: { id: string; name: string }[] = [];
   const poly = footprint(localBounds, x, z, yaw);
@@ -166,6 +234,6 @@ export function resolvePlacement(p: Placement, localBounds: AABBLike, anchors: R
     position: [r4(x), y, r4(z)],
     rotation: rot,
     yawDeg: yaw,
-    report: { groundY: y, yawDeg: yaw, facedToward, entranceFacing, foundation, overlaps, terrainSource: world.source },
+    report: { groundY: y, yawDeg: yaw, facedToward, entranceFacing, foundation, approach, terrainEdits, overlaps, terrainSource: world.source },
   };
 }

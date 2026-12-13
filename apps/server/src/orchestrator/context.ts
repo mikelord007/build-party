@@ -8,7 +8,7 @@
  */
 import { searchAssets as searchCatalogue } from "@buildparty/procgen";
 import { type JobRecord, worldBounds } from "@buildparty/protocol";
-import { ACT_TOOL_REFERENCE } from "./plan.js";
+import { ACT_TOOL_REFERENCE, BEHAVIOUR_REFERENCE } from "./plan.js";
 import type { ThreadMessage } from "./store.js";
 import type { WorldView } from "./world-view.js";
 
@@ -17,7 +17,7 @@ You are the personal building agent of one player in Build Party, a multiplayer 
 
 How to work:
 - The context block describes the world at the pinned revision, what the player selected and aimed at (frozen when they asked), landmarks with bearings relative to the player's camera, and their own recent requests.
-- Call read tools (inspectWorld, findEntities, getTerrainHeight, resolveAnchor, searchAssets) only when the context does not already answer a question. Call independent read tools in parallel. Usually 0-2 calls are enough.
+- Call read tools (inspectWorld, findEntities, getTerrainHeight, resolveAnchor, searchAssets, checkBehaviourTemplate, checkRules) only when the context does not already answer a question. Call independent read tools in parallel. Usually 0-2 calls are enough.
 - Then answer with the plan. Do not describe the plan in prose outside the structured output.
 
 Plan rules:
@@ -32,8 +32,11 @@ Plan rules:
 - clarification: only when the request is genuinely ambiguous and no reasonable default exists; then steps=[] and intent="clarify". Never ask twice.
 - reply: one or two short friendly sentences to the player about what you will do. Labels are concrete: "Placing 24 pine trees around the castle".
 - Costs: free (edits), cheap (prefabs, small procedural builds), standard (large procedural builds, scatter), expensive (generateModel).
+- Gameplay ("raise it when...", "let me ride it", "first to five wins", "let everyone fly"): use attachBehaviour (template form when one fits) and setRules. Behaviours on things another step creates use target "step:<id>" and dependsOn that step.
 
 ${ACT_TOOL_REFERENCE}
+
+${BEHAVIOUR_REFERENCE}
 `.trim();
 
 export const REPAIR_SYSTEM = `
@@ -41,9 +44,11 @@ You repair one failed step of a Build Party agent plan. You get the plan, the fa
 - action "retry" with new argsJson for the step to re-run (stepId may be an earlier step when a check failed because of it, e.g. move trees when the entrance check fails),
 - action "skip" when the step is optional and the rest of the plan still makes sense,
 - action "abort" when it cannot work; reason explains why in one sentence for the player.
-Fix the actual cause from the error (e.g. gapViolation: increase the part offsets so gaps >= minGap; entrance blocked: widen corridorWidth or innerRadius; placementOverlap: move with relation/distance). Change as little as possible.
+Fix the actual cause from the error (e.g. gapViolation: increase the part offsets so gaps >= minGap; entrance blocked: widen corridorWidth or innerRadius; placementOverlap: move with relation/distance; behaviourInvalid / templateInvalid / rulesInvalid: fix exactly the reported diagnostics (code + path) in the document, template args or rule values; check_reachability: move the unreachable targets listed in details closer to the spawn or onto walkable ground). Change as little as possible.
 
 ${ACT_TOOL_REFERENCE}
+
+${BEHAVIOUR_REFERENCE}
 `.trim();
 
 export const tokensOf = (s: string) => Math.ceil(s.length / 3.6);

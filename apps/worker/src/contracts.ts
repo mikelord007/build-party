@@ -6,7 +6,7 @@
  * +Y (0 faces +Z, 90 faces +X). Paths are job-relative (`in/...` inputs, `out/...` outputs).
  */
 import { RecipeInput } from "@buildparty/procgen";
-import { ContentHash, ENTITY_TYPES, EntityType, Id, TerrainEditChange } from "@buildparty/protocol";
+import { ContentHash, ENTITY_TYPES, EntityType, Id, TerrainEdit, TerrainEditChange } from "@buildparty/protocol";
 import { z } from "zod";
 import { JobFilePath, RelPath } from "./runtime/job.js";
 import { InlineTerrain } from "./world/world.js";
@@ -50,6 +50,25 @@ export const PlacementSchema = z.strictObject({
   foundationTolerance: z.number().min(0).max(10).default(0.35),
   /** Margin around the footprint for the proposed flatten region (m). */
   foundationMargin: z.number().min(0).max(20).default(1.5),
+  /**
+   * Approach to the `anchor` (entrance): when the ground in front of it is not flush with the
+   * placed (levelled) structure, propose a graded `ramp` terrain edit from the entrance down (or up)
+   * to walkable ground, plus a `paint` path, and (castles) draw the path ribbon. `false` disables.
+   */
+  approach: z
+    .union([
+      z.literal(false),
+      z.strictObject({
+        /** Max running grade (degrees); characters climb up to 40, horses 42. */
+        maxGradeDeg: z.number().min(3).max(30).default(16),
+        /** Walkable width (m); default: the recipe's hint (castle: bridge + margin) or 5. */
+        width: z.number().min(1.5).max(30).optional(),
+        /** Soft side slope width (m). */
+        falloff: z.number().min(0.5).max(20).default(3),
+        maxLength: z.number().min(5).max(400).default(160),
+      }),
+    ])
+    .default(() => ({ maxGradeDeg: 16, falloff: 3, maxLength: 160 })),
 });
 export type PlacementArgs = z.input<typeof PlacementSchema>;
 
@@ -76,6 +95,23 @@ const FoundationReport = z.strictObject({
   fillM3: z.number(),
 });
 
+const ApproachReport = z.strictObject({
+  /** Ramp top at the entrance anchor (y = placed height) and foot where it meets the ground. */
+  from: V3,
+  to: V3,
+  /** Horizontal length (m), running grade (degrees) and direction from the entrance. */
+  lengthM: z.number(),
+  gradeDeg: z.number(),
+  direction: z.enum(["down", "up"]),
+  /** False when the grade line never met walkable ground within maxLength. */
+  landed: z.boolean(),
+  width: z.number(),
+  /** Steepest terrain slope (degrees) along the ramp centre line with all proposals applied. */
+  maxSlopeDeg: z.number(),
+  /** Proposed `terrain.edit` with the `ramp` edit kind. */
+  ramp: TerrainEditChange,
+});
+
 const PlacementResult = z.strictObject({
   groundY: z.number(),
   yawDeg: z.number(),
@@ -83,6 +119,14 @@ const PlacementResult = z.strictObject({
   /** Unit XZ direction the entrance anchor faces after rotation (null without the anchor). */
   entranceFacing: V2.nullable(),
   foundation: FoundationReport.nullable(),
+  /** Graded approach to the entrance (null when the ground is already flush / no anchor / disabled). */
+  approach: ApproachReport.nullable(),
+  /**
+   * Every proposed terrain edit in apply order (foundation flatten, approach ramp, path paint).
+   * Apply them (as `terrain.edit` changes, in order, before the structure) to get the site the
+   * structure and its approach were built and checked against. Empty when nothing is needed.
+   */
+  terrainEdits: z.array(TerrainEditChange).max(8),
   /** Existing world entities whose bounds overlap the placed footprint (XZ). */
   overlaps: z.array(z.strictObject({ id: z.string(), name: z.string() })).max(64),
   terrainSource: z.enum(["mount", "inline", "none"]),
@@ -385,7 +429,20 @@ export const SceneSchema = z.strictObject({
   /** scatterInstances instance files; each instance is a cylinder of `radius` x `height`. */
   instanceFiles: z.array(z.strictObject({ path: JobFilePath, radius: z.number().positive().max(50).default(0.6), height: z.number().positive().max(100).default(4) })).max(16).default([]),
   includeWorld: z.boolean().default(true),
+  /**
+   * Inline terrain. Without a world mount it is the scene's terrain. With a world mount it applies
+   * on top of the pinned world: if `descriptor` equals the world's descriptor, its `edits` are
+   * replayed after the world's own edit list (edits whose `editId` is already in the world's list
+   * are skipped, so "world edits + pending edits" works too); otherwise the descriptor (with its
+   * edits) overrides the world's terrain. World entities are still included per `includeWorld`.
+   */
   terrain: InlineTerrain.optional(),
+  /**
+   * Extra terrain edits applied last, in order (e.g. a generateStructure result's
+   * `placement.terrainEdits`: proposed flatten / approach ramp / path paint). Accepts bare
+   * `TerrainEdit`s or `terrain.edit` changes.
+   */
+  terrainEdits: z.array(z.union([TerrainEditChange, TerrainEdit])).max(64).default([]),
 });
 const SceneDefault = () => SceneSchema.parse({});
 
@@ -438,6 +495,12 @@ export const SimulateArgs = z.discriminatedUnion("test", [
     anchor: AnchorName.default("entrance"),
     length: z.number().positive().max(500).default(20),
     halfWidth: z.number().positive().max(50).default(2.5),
+    /**
+     * After reaching the anchor, keep walking through these anchors of the structure (its own
+     * parts collide: a raised drawbridge or a closed portcullis blocks). `auto` = whichever of
+     * `gateInside`, `inside`, `courtyard` the structure has; `none` = stop at the anchor.
+     */
+    through: z.union([z.literal("auto"), z.literal("none"), z.array(AnchorName).min(1).max(8)]).default("auto"),
   }),
 ]);
 export type SimulateArgs = z.output<typeof SimulateArgs>;
@@ -475,7 +538,7 @@ export const TOOL_CONTRACTS = {
   optimiseModel: { version: 1, args: OptimiseModelArgs, result: OptimiseModelResult, description: "Strictly validate an input GLB (in/...), normalise units/pivot/up-axis, weld, decimate to a triangle budget, build a convex/box collision proxy and re-export." },
   validateAsset: { version: 1, args: ValidateAssetArgs, result: ValidateAssetResult, description: "Strict GLB + entity-tree + budget validation with typed findings." },
   renderPreview: { version: 1, args: RenderPreviewArgs, result: RenderPreviewResult, description: "CPU-only preview PNGs (iso and top-down plan) of assets over the terrain." },
-  simulate: { version: 1, args: SimulateArgs, result: SimulateResult, description: "Headless physics checks: bridgeClearance, reachability, trackDriveable, spawnSafe, entranceUsable. Returns pass/fail with numbers." },
+  simulate: { version: 1, args: SimulateArgs, result: SimulateResult, description: "Headless physics checks: bridgeClearance, reachability, trackDriveable, spawnSafe, entranceUsable. Returns pass/fail with numbers; walker tests add stuck-point diagnostics (endX/Y/Z, endSlopeDeg, maxSlopeDeg, heightGap, blockedBy/blockedByType, outcome). Scene terrain/terrainEdits apply on top of (or, with a different descriptor, override) a world mount." },
   inspectWorld: { version: 1, args: InspectWorldArgs, result: InspectWorldResult, description: "Read-only queries over the pinned world revision: summary, entities in a region, terrain samples/grid, landmarks." },
 } as const;
 export type ToolName = keyof typeof TOOL_CONTRACTS;

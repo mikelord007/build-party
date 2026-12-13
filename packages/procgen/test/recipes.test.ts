@@ -82,7 +82,8 @@ describe("castle", () => {
   it("scale 2 keeps the base on the ground and the entrance connected", () => {
     const big = build({ kind: "castle", seed: 3, params: { scale: 2 } });
     const small = build({ kind: "castle", seed: 3, params: { scale: 1 } });
-    expect(big.stats.bounds.min[1]).toBeCloseTo(small.stats.bounds.min[1] * 2, 1);
+    // nothing but the drawbridge's under-beams (resting on the ground) reaches below y = 0
+    for (const c of [small, big]) expect(c.stats.bounds.min[1]).toBeGreaterThan(-0.6);
     const e1 = small.entities[0]!.anchors["entrance"]!.position;
     const e2 = big.entities[0]!.anchors["entrance"]!.position;
     expect(e2[1]).toBe(0);
@@ -96,6 +97,46 @@ describe("castle", () => {
     const gap1 = Math.abs(e1[2]) - outer(small), gap2 = Math.abs(e2[2]) - outer(big);
     expect(gap1).toBeGreaterThanOrEqual(-0.01);
     expect(gap2).toBeCloseTo(gap1 * 2, 0);
+  });
+
+  it("every style has a walkable gate: arched passage, raised portcullis, flat-resting drawbridge", () => {
+    for (const style of ["classic", "gothic", "japanese", "floating-fantasy"]) {
+      for (const scale of [1, 2]) {
+        const c = build({ kind: "castle", seed: 3, params: { style, scale } }, { rootId: "c" });
+        const byId = (k: string) => c.entities.find((e) => e.id === `c-${k}`)!;
+        const gate = byId("gate"), pierL = byId("gate-pier-l"), pierR = byId("gate-pier-r"), pc = byId("portcullis"), bridge = byId("drawbridge");
+        const box = (e: typeof gate) => e.collision.shape as { kind: "box"; halfExtents: number[]; centre: number[] };
+        const tag = `${style} x${scale}`;
+        // the gate's own collider starts at the clear height; piers stop there and leave the passage free
+        const clear = box(gate).centre[1]! - box(gate).halfExtents[1]!;
+        expect(clear, tag).toBeGreaterThanOrEqual(2.99 * scale - 0.01);
+        expect(clear, tag).toBeGreaterThan(2.0 + 0.4); // a horse (capsule 2.0 m) with headroom
+        const innerL = box(pierL).centre[0]! + box(pierL).halfExtents[0]!;
+        const innerR = box(pierR).centre[0]! - box(pierR).halfExtents[0]!;
+        expect(innerR - innerL, tag).toBeGreaterThanOrEqual(3.2 * scale - 1e-6);
+        expect(innerR - innerL, tag).toBeGreaterThan(2 * 0.55 + 0.6); // horse diameter + margin
+        // the raised portcullis hangs at or above the clear height
+        expect(pc.transform.position[1], tag).toBeGreaterThanOrEqual(clear - 1e-6);
+        expect(pc.tags).toContain("open");
+        // the lowered deck top is at most one step (0.3 m) above the ground it rests on
+        expect(bridge.transform.position[1], tag).toBeLessThanOrEqual(0.3);
+        expect(bridge.transform.position[1], tag).toBeGreaterThan(0);
+      }
+    }
+    const closed = build({ kind: "castle", seed: 3, params: { portcullis: "closed" } }, { rootId: "c" });
+    expect(closed.entities.find((e) => e.id === "c-portcullis")!.transform.position[1]).toBe(0);
+    expect((closed.extras["partPoses"] as any).portcullis.open.position[1]).toBeGreaterThan(2.9);
+  });
+
+  it("approachLength draws a path draped on the terrain from the end of the drawbridge", () => {
+    const hf = createFlatHeightfield(128, 65, 3);
+    const c = build({ kind: "castle", seed: 3, params: { approachLength: 20 } }, { rootId: "c", terrain: hf, position: [0, 3, 0] });
+    const path = c.entities.find((e) => e.id === "c-approach")!;
+    expect(path.collision.shape.kind).toBe("none");
+    const m = c.meshes["approach"]!;
+    expect(m.bounds.max[2]).toBeGreaterThan(c.entities[0]!.anchors["entrance"]!.position[2] + 15);
+    expect(m.bounds.max[1]).toBeLessThan(0.2);
+    expect(build({ kind: "castle", seed: 3, params: {} }).entities.some((e) => e.id.endsWith("-approach"))).toBe(false);
   });
 
   it("gate facing rotates the entrance", () => {

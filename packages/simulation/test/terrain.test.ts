@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type TerrainDescriptor, type TerrainEditRecord, DEFAULT_TERRAIN, sha256Hex } from "@buildparty/protocol";
+import { type TerrainDescriptor, type TerrainEditRecord, DEFAULT_TERRAIN, rampRegion, sha256Hex } from "@buildparty/protocol";
 import {
   type Heightfield,
   BUILDABLE_SLOPE_TAN,
@@ -14,6 +14,8 @@ import {
   generateTerrain,
   heightAt,
   normalAt,
+  planApproachRamp,
+  rampHeightAt,
   raycastTerrain,
   samplePosition,
   slopeAt,
@@ -210,7 +212,51 @@ describe("region edits", () => {
     const b = buildTerrain(SMALL, [...recs].reverse());
     expect(await sha256Hex(encodeHeightfield(a.heightfield))).toBe(await sha256Hex(encodeHeightfield(b.heightfield)));
   });
+
+  it("ramp: grades along from->to, clamps past the ends, keeps the input, replays bit-exactly (golden)", async () => {
+    const base = createFlatHeightfield(64, 65, 2);
+    const from: [number, number, number] = [0, 10, -20], to: [number, number, number] = [0, 2, 10];
+    const edit = { kind: "ramp" as const, region: rampRegion(from, to, 6, 2, 2), from, to, strength: 1, falloff: 2 };
+    const out = applyTerrainEdit(base, edit);
+    expect(heightAt(base, 0, 0)).toBe(2);
+    expect(rampHeightAt(from, to, 0, -5)).toBeCloseTo(6);
+    expect(rampHeightAt(from, to, 0, -30)).toBe(10);
+    expect(rampHeightAt(from, to, 0, 30)).toBe(2);
+    expect(heightAt(out, 0, -5)).toBeCloseTo(6, 4);
+    expect(heightAt(out, 2, -5)).toBeCloseTo(6, 4); // flat across the core
+    expect(heightAt(out, 0, -21)).toBeCloseTo(10, 4); // clamped before `from`
+    expect(heightAt(out, 12, -5)).toBe(2); // outside the region
+    // running grade along the centre line is 8 / 30 everywhere in the core (~15 degrees)
+    let maxSlope = 0;
+    for (let z = -19; z <= 9; z += 0.5) maxSlope = Math.max(maxSlope, slopeTanAt(out, 0, z));
+    expect(maxSlope).toBeLessThan(8 / 30 + 0.02);
+    expect(maxSlope).toBeGreaterThan(8 / 30 - 0.02);
+    const rec = (seq: number): TerrainEditRecord => ({ editId: `r${seq}`, seq, revision: 1, operationId: "op_r", author: { userId: "usr_a", via: "agent" }, edit });
+    const h1 = await sha256Hex(encodeHeightfield(applyTerrainEdits(generateTerrain(SMALL).heightfield, [rec(1)])));
+    const h2 = await sha256Hex(encodeHeightfield(buildTerrain(SMALL, [rec(1)]).heightfield));
+    expect(h1).toBe(h2);
+    expect(h1).toBe(RAMP_GOLDEN);
+  });
+
+  it("planApproachRamp lands a graded ramp from a raised pad onto the ground below", () => {
+    const hf = createFlatHeightfield(128, 129, 2);
+    // a 10 m pad around the origin
+    const pad = applyTerrainEdit(hf, { kind: "raise", region: { shape: "circle", centre: [0, 0], radius: 12 }, strength: 10, falloff: 1 });
+    const plan = planApproachRamp(pad, [0, 12, 11], [0, 1], { maxGradeDeg: 16, width: 5, falloff: 3 })!;
+    expect(plan.direction).toBe("down");
+    expect(plan.landed).toBe(true);
+    expect(plan.gradeTan).toBeLessThanOrEqual(Math.tan((16 * Math.PI) / 180) + 1e-6);
+    expect(plan.to[1]).toBeCloseTo(2, 1);
+    const out = applyTerrainEdit(pad, plan.edit);
+    let maxDeg = 0;
+    for (let z = 11; z <= plan.to[2] + 2; z += 0.5) maxDeg = Math.max(maxDeg, slopeAt(out, 0, z));
+    expect(maxDeg).toBeLessThan(20);
+    // already flush: no ramp
+    expect(planApproachRamp(hf, [0, 2, 0], [1, 0])).toBeNull();
+  });
 });
+
+const RAMP_GOLDEN = "8d8b13b3b6b64cbb9df8cf32829bd871269ed33528cd9232eebfd10fee4dfbff";
 
 describe("encoding", () => {
   it("round-trips heights and paint, little-endian with header", () => {

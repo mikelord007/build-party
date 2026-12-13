@@ -1,0 +1,36 @@
+import type { EventEmitter } from "node:events";
+import { AgentFocus } from "@buildparty/protocol";
+import type { RoomBus } from "./bus.js";
+
+/** The orchestrator hub event shape this bridge reads (see orchestrator `HubEvent`). */
+interface HubLike {
+  jobId: string;
+  creatorId: string;
+  worldId: string;
+  branchId?: string;
+  kind: string;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Forward the orchestrator's `focus` progress events to the rooms as PRIVATE `agent.focus` hints
+ * (only the job creator's connections receive them). Invalid payloads are dropped. Returns an
+ * unsubscribe function.
+ */
+export function bridgeAgentFocus(hub: EventEmitter, bus: RoomBus, now: () => number = Date.now): () => void {
+  const onEvent = (e: HubLike) => {
+    if (e.kind !== "focus") return;
+    const p = e.payload ?? {};
+    const parsed = AgentFocus.safeParse({
+      jobId: e.jobId,
+      stepId: typeof p.stepId === "string" ? p.stepId : null,
+      entityIds: Array.isArray(p.entityIds) ? p.entityIds.slice(0, 32) : [],
+      bounds: p.bounds ?? null,
+      at: now(),
+    });
+    if (!parsed.success) return;
+    bus.agentFocus({ worldId: e.worldId, ...(typeof e.branchId === "string" ? { branchId: e.branchId } : {}), creatorId: e.creatorId, focus: parsed.data });
+  };
+  hub.on("event", onEvent);
+  return () => hub.off("event", onEvent);
+}

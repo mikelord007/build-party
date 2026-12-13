@@ -10,4 +10,5 @@ export * from "./builtins.js";
 export * from "./library.js";
 export * from "./tool-schema.js";
 export * from "./templates.js";
+export * from "./agent-tools.js";
 export * from "./headless.js";

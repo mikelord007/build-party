@@ -54,6 +54,7 @@ import {
   saveStepCheckpoint,
   tagInProduction,
 } from "./store.js";
+import { needsHighCostConfirmation, planCostEstimate, spendCapCrossed } from "./submit.js";
 import { ACT_TOOL_DEFS, type ExecCtx, readTools, type StepOutput } from "./tools.js";
 import { type StepAnchorInfo, WorldView } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
@@ -131,13 +132,17 @@ export interface HubEvent {
   jobId: string;
   creatorId: string;
   worldId: string;
+  /** Draft branch the job runs on (room routing of private hints such as `focus`). */
+  branchId: string;
   kind: string;
   payload: Record<string, unknown>;
   at: string;
 }
 
 const ACTIVE = new Set(["planning", "generating", "validating", "committing"]);
-const NON_REPAIRABLE = new Set(["cancelled", "providerNotConfigured", "permissionDenied", "deadlineExceeded", "dependencyMissing", "worldUnavailable", "nothingToUndo", "noSelection", "noHitPoint"]);
+/** AI provider failures surfaced as the protocol code `agentUnavailable` (provider down / not configured). */
+const AGENT_UNAVAILABLE_KINDS: ReadonlySet<string> = new Set(["not_configured", "auth", "rate_limit", "overloaded", "server", "network"]);
+const NON_REPAIRABLE = new Set(["cancelled", "agentUnavailable", "highCostConfirmationRequired", "dailySpendUser", "dailySpendGlobal","providerNotConfigured","permissionDenied", "deadlineExceeded", "dependencyMissing", "worldUnavailable", "nothingToUndo", "noSelection", "noHitPoint"]);
 
 const sha = (s: string, n = 16) => createHash("sha256").update(s).digest("hex").slice(0, n);
 export const opIdFor = (jobId: string, stepId: string, phase: string, rebase = 0) => `op-${sha(`${jobId}|${stepId}|${phase}`, 24)}${rebase ? `-r${rebase}` : ""}`;
@@ -288,7 +293,7 @@ export class AgentOrchestrator {
         this.o.logger.warn("progress persist failed", { err, jobId: job.jobId });
       }
     } else id = -++this.hubSeq;
-    const ev: HubEvent = { id, jobId: job.jobId, creatorId: job.creatorId, worldId: job.worldId, kind, payload, at };
+    const ev: HubEvent = { id, jobId: job.jobId, creatorId: job.creatorId, worldId: job.worldId, branchId: job.branchId, kind, payload, at };
     this.hub.emit("event", ev);
   }
 
@@ -389,7 +394,9 @@ export class AgentOrchestrator {
         : err instanceof ToolError
           ? new JobFailure(err.code, err.message, err.retryable, err.details)
           : err instanceof AgentError
-            ? new JobFailure(`ai_${err.kind}`, err.kind === "not_configured" ? "The AI provider is not configured on this server." : `The planner failed (${err.kind}).`, err.retryable)
+            ? AGENT_UNAVAILABLE_KINDS.has(err.kind)
+              ? new JobFailure("agentUnavailable", err.kind === "not_configured" ? "The AI provider is not configured on this server." : `The AI provider is unavailable right now (${err.kind}).`, err.retryable, { kind: err.kind, provider: err.provider })
+              : new JobFailure(`ai_${err.kind}`, `The planner failed (${err.kind}).`, err.retryable)
             : new JobFailure("internal", "Something went wrong while running this job.", true);
     if (!(err instanceof JobFailure) && !(err instanceof ToolError)) this.o.logger.error("agent job crashed", { err, jobId: run.job.jobId });
     else this.o.logger.warn("agent job failed", { jobId: run.job.jobId, code: failure.code });
@@ -487,7 +494,7 @@ export class AgentOrchestrator {
     let st = run.st;
     if (!st.plan) {
       const ai = this.o.ai;
-      if ("error" in ai) throw new JobFailure("providerNotConfigured", ai.error.message, false);
+      if ("error" in ai) throw new JobFailure("agentUnavailable", ai.error.message, false, { kind: "not_configured" });
       const view = this.view(run);
       const [thread, memory] = await Promise.all([listThread(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, limit: 12 }), getMemory(db, { userId: job.creatorId, worldId: job.worldId, branchId: job.branchId })]);
       const adjustOf = st.options.adjusts ? await getAgentState(db, st.options.adjusts) : null;
@@ -562,6 +569,12 @@ export class AgentOrchestrator {
       await this.publish(job, "plan", { reply: plan.reply, intent: plan.intent, steps: plan.steps.map((s) => ({ id: s.id, tool: s.tool, label: s.label, dependsOn: s.dependsOn, waitFor: s.waitFor })), successConditions: plan.successConditions, provider: meta.provider, model: meta.model, latencyMs: meta.latencyMs, fastPath: meta.fastPath });
     }
     const plan = st.plan!;
+    // High-cost gate after planning: the plan, not the prompt, decides how much it fans out.
+    const cost = planCostEstimate(this.o.config, plan);
+    if (!st.options.highCostConfirmed && needsHighCostConfirmation(cost)) {
+      await this.publish(job, "highCost", { estimate: cost });
+      throw new JobFailure("highCostConfirmationRequired", `This plan would start ${cost.generations} expensive generation${cost.generations === 1 ? "" : "s"} (about $${cost.estimatedUsd.toFixed(2)}). Retry with confirmHighCost to go ahead.`, true, { estimate: cost });
+    }
     await this.ev(run, { type: "planned", fence: run.job.fence, steps: plan.steps.map((s) => ({ key: s.id, label: s.label.slice(0, 120), status: "pending" as const })) });
     await this.statusChanged(run);
   }
@@ -737,6 +750,11 @@ export class AgentOrchestrator {
     if (Date.now() > run.deadlineAt) throw new JobFailure("deadlineExceeded", "The job ran out of time.", false);
     const def = ACT_TOOL_DEFS[step.tool];
     if (def.costly && !can(run.role, "costlyOperation")) throw new ToolError("permissionDenied", `${step.tool} needs a builder or owner role`);
+    if (def.costly) {
+      // Daily spend caps hold between costly steps too (a running job can cross them).
+      const over = await spendCapCrossed(this.o.db, this.o.config, { userId: job.creatorId, addUsd: this.o.config.quotas.assetGenerationCostUsd });
+      if (over) throw new JobFailure(over.reason, over.reason === "dailySpendUser" ? "You've reached today's agent budget; stopped before the next expensive step." : "The server reached today's agent budget; stopped before the next expensive step.", false, over);
+    }
     const parsed = parseArgs(step.tool, argsJson);
     if (!parsed.ok) throw new ToolError("invalidInput", `arguments for ${step.tool}: ${parsed.error}`);
     if (step.waitFor) await this.waitForTag(run, step, step.waitFor);
@@ -768,7 +786,7 @@ export class AgentOrchestrator {
     const out = await (def.execute as (a: unknown, c: ExecCtx) => Promise<StepOutput>)(parsed.value, ctx);
     await this.o.hooks?.afterStep?.(job.jobId, step.id);
     if (step.tool === "generateModel" && out.flags.expensive) {
-      await recordUsage(this.o.db, { jobId: job.jobId, category: `asset:${step.id}`.slice(0, 40), userId: job.creatorId, worldId: job.worldId, provider: this.o.assets.id, estimatedCostMicros: 250_000 }).catch(() => undefined);
+      await recordUsage(this.o.db, { jobId: job.jobId, category: `asset:${step.id}`.slice(0, 40), userId: job.creatorId, worldId: job.worldId, provider: this.o.assets.id, estimatedCostMicros: Math.round(this.o.config.quotas.assetGenerationCostUsd * 1_000_000) }).catch(() => undefined);
     }
     return out;
   }

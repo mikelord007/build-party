@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ContentHash, Id, JobId, OperationId, UserId } from "./ids.js";
-import { RevisionNumber, Vec2XZ } from "./primitives.js";
+import { RevisionNumber, Vec2XZ, Vec3 } from "./primitives.js";
 
 export const SURFACE_TYPES = ["grass", "sand", "rock", "snow", "water", "ice", "dirt"] as const;
 export const SurfaceType = z.enum(SURFACE_TYPES);
@@ -97,6 +97,23 @@ export const TerrainEdit = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("smooth"), region: TerrainRegion, strength: z.number().gt(0).max(1), falloff: Falloff }),
   /** Paint a surface type where weight >= 0.5. */
   z.strictObject({ kind: z.literal("paint"), region: TerrainRegion, surface: SurfaceType, falloff: Falloff }),
+  /**
+   * Graded ramp (an inclined flatten): inside `region`, blend towards the height of the straight
+   * grade line from `from` to `to` (each `[x, y, z]`, y = surface height at that end) by
+   * `strength` in (0, 1] x region weight. A point's target is the line height at its projection
+   * onto from->to, clamped to the ends (before `from`: from.y, past `to`: to.y), so the ramp's
+   * running grade is |to.y - from.y| / horizontal distance. `region` is the full area of effect
+   * (typically the ramp rectangle widened by `falloff` on every side); `falloff` softens its edge
+   * as for the other kinds. Use {@link rampRegion} to build the usual rectangle.
+   */
+  z.strictObject({
+    kind: z.literal("ramp"),
+    region: TerrainRegion,
+    from: Vec3,
+    to: Vec3,
+    strength: z.number().gt(0).max(1),
+    falloff: Falloff,
+  }),
 ]);
 export type TerrainEdit = z.infer<typeof TerrainEdit>;
 
@@ -129,6 +146,29 @@ export function terrainRegionBounds(region: TerrainRegion): [number, number, num
     if (z > maxZ) maxZ = z;
   }
   return [minX, minZ, maxX, maxZ];
+}
+
+/**
+ * Rectangle region for a `ramp` edit: the strip of half-width `width / 2 + falloff` around the
+ * from->to centre line (XZ), extended by `falloff + extendStart` before `from` and by `falloff`
+ * past `to`. The full-weight core is then exactly `width` wide and covers from..to. Corners in
+ * order (a simple polygon); only + - * / and sqrt are used, so results are reproducible.
+ */
+export function rampRegion(from: readonly number[], to: readonly number[], width: number, falloff: number, extendStart = 0): TerrainRegion {
+  const fx = from[0]!, fz = from[from.length === 3 ? 2 : 1]!;
+  const tx = to[0]!, tz = to[to.length === 3 ? 2 : 1]!;
+  const dx = tx - fx, dz = tz - fz;
+  const len = Math.sqrt(dx * dx + dz * dz) || 1;
+  const ux = dx / len, uz = dz / len;
+  const hw = width / 2 + falloff;
+  const a = falloff + extendStart, c = falloff;
+  const sx = -uz * hw, sz = ux * hw;
+  const r = (v: number) => Math.round(v * 1e4) / 1e4;
+  const p = (x: number, z: number): [number, number] => [r(x), r(z)];
+  return {
+    shape: "polygon",
+    points: [p(fx - ux * a + sx, fz - uz * a + sz), p(tx + ux * c + sx, tz + uz * c + sz), p(tx + ux * c - sx, tz + uz * c - sz), p(fx - ux * a - sx, fz - uz * a - sz)],
+  };
 }
 
 export const DEFAULT_TERRAIN: TerrainDescriptor = {

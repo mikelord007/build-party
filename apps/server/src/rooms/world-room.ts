@@ -14,6 +14,7 @@ import {
   isPendingEntity,
   type Proposal,
   parseClientMessage,
+  type PlayerProfileUpdate,
   planRedo,
   planUndo,
   type ResolutionChoice,
@@ -47,6 +48,7 @@ import { LeaseUnavailableError } from "../commit/lease.js";
 import type { BranchEvent, BranchHost } from "../commit/registry.js";
 import type { RoomInfo, TickStats } from "../services.js";
 import { loadWorldState } from "../world/codec.js";
+import { loadReleaseContent } from "../publish/loader.js"; // --- branching/publish
 import type { WorldBusEvent } from "./bus.js";
 import type { GameplayHost, RoundRecord, RoundView } from "./gameplay.js";
 import { CollisionMeshCache } from "./collision-meshes.js";
@@ -54,7 +56,7 @@ import { ReservationBook, type Reservation } from "./reservations.js";
 import { LEASE_UNAVAILABLE_CODE, type LiveRoom, ROOM_CLOSE, type RoomRuntime, roomRuntime } from "./runtime.js";
 import { DynamicObjectState, EnvironmentSummary, JobSummaryState, PLAYER_FLAGS, PlayerState, ReservationState, RoomState, RoundSummary, ScoreState } from "./schema.js";
 
-type InputMsg = { seq: number; dt: number; move: [number, number]; yawDeg: number; jump: boolean; sprint: boolean; flyUp: boolean; flyDown: boolean; interact: boolean };
+type InputMsg = { seq: number; dt: number; move: [number, number]; yawDeg: number; jump: boolean; sprint: boolean; flyUp: boolean; flyDown: boolean; interact: boolean; flyVertical?: number; flyHover?: boolean };
 
 interface CreateOptions {
   roomKey: string;
@@ -109,6 +111,12 @@ interface Seat {
   strikes: number[];
   conflicts: Map<string, PendingConflict>;
   rejectedInputs: number;
+  /**
+   * Multi-seat: one player identity per user per room. Exactly one seat of a user is active (it
+   * owns the avatar in `state.players`, the physics character and the gameplay player); the
+   * newest tab takes over, older tabs become passive viewers (`server.notice` "openedElsewhere").
+   */
+  active: boolean;
 }
 
 const NEUTRAL = { move: [0, 0] as [number, number], jump: false, sprint: false, flyUp: false, flyDown: false };
@@ -159,6 +167,9 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       releaseId: options.target === "release" ? options.releaseId : null,
     });
     if (!v.ok) throw new ServerError(4401, `room ticket rejected: ${v.reason}`);
+    // The matchmaking key must be the one this ticket's target maps to (no cross-room seat).
+    const expectedKey = options.target === "release" ? `release:${options.releaseId}:` : `draft:${options.worldId}:${options.branchId}`;
+    if (options.target === "release" ? !options.roomKey?.startsWith(expectedKey) : options.roomKey !== expectedKey) throw new ServerError(4403, "room ticket rejected: wrongRoom");
     if (!rt.replay.consume(v.claims.jti, v.claims.exp)) throw new ServerError(4401, "room ticket already used");
     return v.claims;
   }
@@ -252,19 +263,11 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   }
 
   private async loadRelease(o: CreateOptions): Promise<{ state: WorldState; snapshot: Omit<WorldSnapshot, "state">; disk: WorldDisk }> {
-    const db = this.rt.db;
-    const r = await db.query<{ revisionId: string; worldId: string; diskId: string; manifestHash: string; revision: number }>(
-      `SELECT r.revision_id AS "revisionId", r.world_id AS "worldId", w.storage_disk_id AS "diskId", v.manifest_hash AS "manifestHash", r.revision
-       FROM releases r JOIN worlds w ON w.id = r.world_id
-       JOIN revisions v ON v.world_id = r.world_id AND v.id = r.revision_id
-       WHERE r.id = $1 AND r.unpublished_at IS NULL AND w.deleted_at IS NULL`,
-      [o.releaseId],
-    );
-    const row = r.rows[0];
+    // --- branching/publish: scrubbed release revision (legacy rows: the pinned draft revision).
+    const row = o.releaseId ? await loadReleaseContent(this.rt.db, this.rt.services.storage, o.releaseId) : null;
     if (!row) throw new Error("release not found");
-    const disk = this.rt.services.storage.open(row.diskId);
-    const { manifest, manifestHash } = await disk.readRevision(row.revisionId);
-    if (manifestHash !== row.manifestHash) throw new Error("release manifest does not match the database");
+    const { disk, manifest, manifestHash } = row;
+    // --- end branching/publish
     const { state } = await loadWorldState(disk, manifest);
     return {
       state,
@@ -292,20 +295,26 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   }
 
   override onJoin(client: Client): void {
-    const claims = client.auth as ServerRoomTicketClaims;
+    const claims = client.auth as ServerRoomTicketClaims | undefined;
+    // Defence in depth: Colyseus skips the static onAuth when a seat is reserved without an auth
+    // context; such a seat must never become a player.
+    if (!claims || typeof claims.sub !== "string" || claims.worldId !== this.opts.worldId) throw new ServerError(4401, "room ticket required");
     const existing = this.seats.get(client.sessionId);
     if (existing) {
       existing.client = client;
       return;
     }
-    const spawn = this.spawnSpot();
+    // Multi-seat (same user in another tab): the new seat takes over the user's single player
+    // identity where the previous seat left it (position, mount); the previous seat goes passive.
+    const prev = this.activeSeatOf(claims.sub);
+    const spawn: [number, number, number] = prev ? [prev.char.position[0], prev.char.position[1], prev.char.position[2]] : this.spawnSpot();
     const seat: Seat = {
       client,
       sessionId: client.sessionId,
       claims,
       userId: claims.sub,
       role: claims.role,
-      char: createCharacterState(spawn, 0),
+      char: prev ? { ...prev.char } : createCharacterState(spawn, 0),
       validator: new InputValidator({ tickDt: 1 / this.rt.config.tickHz, maxLead: this.rt.config.maxInputLeadSec }),
       queue: [],
       budget: 0,
@@ -317,23 +326,14 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       strikes: [],
       conflicts: new Map(),
       rejectedInputs: 0,
+      active: true,
     };
+    if (prev) this.deactivateSeat(prev);
     this.seats.set(client.sessionId, seat);
     this.people.set(seat.userId, { displayName: claims.displayName, colour: claims.avatarColour });
     this.physics.setCharacter(client.sessionId, seat.char);
-    const p = new PlayerState();
-    p.userId = seat.userId;
-    p.name = claims.displayName;
-    p.colour = claims.avatarColour;
-    p.body = claims.avatar.body;
-    p.hat = claims.avatar.hat;
-    p.face = claims.avatar.face;
-    p.role = seat.role;
-    p.surface = "air";
-    p.mountId = "";
-    p.teleports = 0;
-    p.lastSeq = 0;
-    p.connected = true;
+    const p = this.newPlayerState(seat);
+    // An existing gameplay player (other tab) is kept as is: same scores, team, round membership.
     this.gameplay.addPlayer(seat.userId, seat.role, spawn);
     this.writePlayer(p, seat);
     this.state.players.set(client.sessionId, p);
@@ -347,6 +347,57 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         this.gameplay.sendJoinViews(seat.userId, can(seat.role, "edit"));
       }
     }, 50);
+  }
+
+  private newPlayerState(seat: Seat): InstanceType<typeof PlayerState> {
+    const claims = seat.claims;
+    const p = new PlayerState();
+    p.userId = seat.userId;
+    p.name = claims.displayName;
+    p.colour = claims.avatarColour;
+    p.body = claims.avatar.body;
+    p.hat = claims.avatar.hat;
+    p.face = claims.avatar.face;
+    p.role = seat.role;
+    p.surface = "air";
+    p.mountId = "";
+    p.teleports = 0;
+    p.lastSeq = 0;
+    p.connected = seat.connected;
+    return p;
+  }
+
+  /** The user's active seat (connected or within its reconnect grace), if any. */
+  private activeSeatOf(userId: string): Seat | null {
+    for (const s of this.seats.values()) if (s.userId === userId && s.active && !s.kicked) return s;
+    return null;
+  }
+
+  /** Another tab of the same user took over: this seat becomes a passive viewer. */
+  private deactivateSeat(s: Seat): void {
+    s.active = false;
+    s.queue = [];
+    this.state.players.delete(s.sessionId);
+    this.physics.removeCharacter(s.sessionId);
+    if (s.connected) s.client.send("server.notice", { code: "openedElsewhere", message: "You opened this world in another tab; that tab now controls your player. Rejoin here to take control back." });
+  }
+
+  /** The active seat left for good: the user's newest remaining seat takes the player over. */
+  private promoteSeat(from: Seat): void {
+    let next: Seat | null = null;
+    for (const s of this.seats.values()) if (s.userId === from.userId && !s.kicked) next = s; // insertion order: newest last
+    if (!next || next.active) return;
+    next.active = true;
+    next.queue = [];
+    next.char = { ...from.char };
+    this.physics.setCharacter(next.sessionId, next.char);
+    const p = this.newPlayerState(next);
+    this.writePlayer(p, next);
+    this.state.players.set(next.sessionId, p);
+    if (next.connected) {
+      this.gameplay.setConnected(next.userId, true);
+      next.client.send("server.notice", { code: "seatActive", message: "This tab controls your player again." });
+    }
   }
 
   private sendSnapshot(seat: Seat): void {
@@ -397,7 +448,8 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     seat.lastInputAt = Date.now();
     const p = this.state.players.get(client.sessionId);
     if (p) p.connected = true;
-    this.gameplay.setConnected(seat.userId, true);
+    if (seat.active) this.gameplay.setConnected(seat.userId, true);
+    else client.send("server.notice", { code: "openedElsewhere", message: "You opened this world in another tab; that tab now controls your player. Rejoin here to take control back." });
     // Catch up on authored changes missed while disconnected (ordered deltas, or a snapshot).
     const from = this.dropRevision.get(client.sessionId) ?? seat.sentRevision;
     this.dropRevision.delete(client.sessionId);
@@ -416,7 +468,10 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         for (const r of this.reservations.releaseAll(seat.userId)) this.state.reservations.delete(r.reservationId);
         this.triggers.remove(seat.userId);
         this.gameplay.onPlayerRemoved(seat.userId);
-      } else if (!this.primarySeat(seat.userId)) this.gameplay.setConnected(seat.userId, false);
+      } else {
+        if (seat.active) this.promoteSeat(seat);
+        if (!this.primarySeat(seat.userId)) this.gameplay.setConnected(seat.userId, false);
+      }
     }
   }
 
@@ -460,6 +515,10 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     const lead = this.rt.config.maxInputLeadSec;
     for (const seat of this.seats.values()) {
       if (!seat.connected) continue;
+      if (!seat.active) {
+        seat.queue = []; // passive tab (another tab controls this user's player)
+        continue;
+      }
       seat.budget = Math.min(seat.budget + dt, lead + dt);
       const ruleFly = canFly(world.rules, flightGrantFor(world.rules, seat.userId));
       const primary = this.primarySeat(seat.userId) === seat;
@@ -564,9 +623,9 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     if (!this.state.environment) this.state.environment = e;
   }
 
-  /** First connected seat of a user: the one that plays (gameplay is keyed by user). */
+  /** The user's active seat while connected: the one that plays (gameplay is keyed by user). */
   private primarySeat(userId: string): Seat | null {
-    for (const s of this.seats.values()) if (s.userId === userId && s.connected && !s.kicked) return s;
+    for (const s of this.seats.values()) if (s.userId === userId && s.active && s.connected && !s.kicked) return s;
     return null;
   }
 
@@ -821,6 +880,13 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       }
       return;
     }
+    if (e.type === "profile") return this.onProfile(e.profile);
+    if (e.type === "agentFocus") {
+      // Private: only the job creator's own connections in a draft room of that world/branch.
+      if (e.worldId !== this.opts.worldId || this.opts.target !== "draft" || (e.branchId !== undefined && e.branchId !== this.opts.branchId)) return;
+      this.sendToUser(e.creatorId, "agent.focus", e.focus);
+      return;
+    }
     if (e.worldId !== this.opts.worldId) return;
     if (this.opts.target === "release") {
       // Release access follows visibility, not membership; only removal from a private world matters.
@@ -843,6 +909,27 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         for (const r of this.reservations.releaseAll(s.userId)) this.state.reservations.delete(r.reservationId);
       }
     }
+  }
+
+  /** Live profile change: update the synced player entries and tell everyone in the room. */
+  private onProfile(p: PlayerProfileUpdate): void {
+    let present = false;
+    for (const s of this.seats.values()) {
+      if (s.userId !== p.userId) continue;
+      present = true;
+      // Later seats / reconnects / conflict reports use the fresh values too.
+      s.claims = { ...s.claims, displayName: p.displayName, avatarColour: p.avatarColour, avatar: p.avatar };
+      const st = this.state.players.get(s.sessionId);
+      if (st) {
+        st.name = p.displayName;
+        st.colour = p.avatarColour;
+        st.body = p.avatar.body;
+        st.hat = p.avatar.hat;
+        st.face = p.avatar.face;
+      }
+    }
+    if (this.people.has(p.userId) || present) this.people.set(p.userId, { displayName: p.displayName, colour: p.avatarColour });
+    if (present) this.broadcast("player.profile", p);
   }
 
   private kick(seat: Seat, code: "removed" | "kicked", message: string, closeCode: number): void {

@@ -30,7 +30,7 @@ import { Proposal, attribute, applyProposal, detectConflicts } from "@buildparty
 - `math` – vec3 / quaternion / TRS helpers, yaw & Euler YXZ conversions, AABB helpers.
 - `entity` – `Entity` (content + `version`, `fieldVersions`, `lastEdits` per field group), `EntityContent`,
   `Material` (with named colour slots such as `wallColour`), `Assets`, `Collision` shapes, `BehaviourInstance`, `Anchor`.
-- `environment` – `Environment`, `GameRules` (+ defaults). `terrain` – `TerrainDescriptor`, `TerrainEdit`, `TerrainEditRecord`.
+- `environment` – `Environment`, `GameRules` (+ defaults). `terrain` – `TerrainDescriptor`, `TerrainEdit` (incl. the graded `ramp` kind + `rampRegion` helper), `TerrainEditRecord`.
 - `paths` – the **settable path whitelist** (`resolveEntityPath`, `ENVIRONMENT_PATHS`, `RULES_PATHS`) and `fieldGroupOf`.
 - `change` – `Proposal`, `ClientProposal` (what clients may send), `AttributedProposal` (server adds `actor`), `Change` ops,
   `Read` (field reads and spatial reads).

@@ -1390,8 +1390,11 @@ export class GameSession implements GameHost {
     this.checkpointProximity();
     this.runtime.tick();
     if (this.placeAfterTick) {
+      // Deferred start: instance `start` rules (spawn slots / grids) ran above; place players,
+      // THEN let the held round go active in `round.tick` below.
       this.placeAfterTick = false;
       this.placePlayers();
+      this.round.release();
     }
     this.round.tick(this.tick);
     this.roundNotices();
@@ -1510,19 +1513,27 @@ export class GameSession implements GameHost {
 
   startRound(userId: string | null, o: { countdownSec?: number; restart?: boolean } = {}): { ok: true; roundId: string } | { ok: false; reason: "notAllowed" | "locked" | "alreadyRunning" } {
     if (!this.canControlRound(userId)) return { ok: false, reason: this.hostLocked ? "locked" : "notAllowed" };
+    if (this.round.running && !o.restart) return { ok: false, reason: "alreadyRunning" };
+    // A (re)start requested from outside the simulation (room / host): undelivered events of the
+    // previous round must not leak into the new one. (A behaviour's own `startRound` runs inside
+    // the runtime tick and keeps the events its rule just raised.)
+    if (userId !== null && this.round.phase !== "lobby") this.runtime.discardPending();
     if (this.round.running) {
-      if (!o.restart) return { ok: false, reason: "alreadyRunning" };
       this.round.end(this.tick, "manual");
       this.roundNotices();
     }
     this.resetRoundState();
     // Queued behaviour / rule edits take effect at the round boundary.
     this.applyInstances(true);
-    const r = this.round.start(this.tick, o.countdownSec ?? 3);
-    if (!r.ok) return { ok: false, reason: "alreadyRunning" };
     // Spawn slots are registered by instance `start` rules: if an edit just (re)started instances,
-    // let them run first (next tick) so the round uses the current grid / vehicles.
-    if (this.runtime.hasPending("start")) this.placeAfterTick = true;
+    // let them run first (next tick) so the round uses the current grid / vehicles. Players are
+    // placed BEFORE the round is reported active: a deferred placement holds the round in
+    // "countdown" (even with countdownSec 0) until `step()` has placed everyone, so proximity
+    // checkpoints / `when: round` rules cannot fire at the positions of the previous round.
+    const defer = this.runtime.hasPending("start");
+    const r = this.round.start(this.tick, o.countdownSec ?? 3, { hold: defer });
+    if (!r.ok) return { ok: false, reason: "alreadyRunning" };
+    if (defer) this.placeAfterTick = true;
     else this.placePlayers();
     this.roundNotices();
     return r;
@@ -1538,6 +1549,9 @@ export class GameSession implements GameHost {
   /** Leave results / abort the round and restore the authored world (build mode). */
   returnToBuild(userId: string | null): { ok: boolean; reason?: "notAllowed" | "locked" } {
     if (!this.canControlRound(userId)) return { ok: false, reason: this.hostLocked ? "locked" : "notAllowed" };
+    // Events raised on the round's last tick (e.g. a chest's "open" signal) must not reach the
+    // build-mode instances restarted below.
+    this.runtime.discardPending();
     this.round.returnToLobby();
     this.resetRoundState();
     // Movers and actors go back to their authored poses.

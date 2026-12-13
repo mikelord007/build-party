@@ -61,7 +61,10 @@ export interface CharacterParams {
   flySpeed: number;
   flySprintSpeed: number;
   flyVerticalSpeed: number;
+  /** Acceleration toward the flight target velocity; also the idle braking rate (no move / no climb input). */
   flyAccel: number;
+  /** Braking rate while `flyHover` is held (all velocity damps to zero, the avatar holds position). Default 60. */
+  flyHoverBrake?: number;
   swimSpeed: number;
   swimAccel: number;
   /** Feet depth below the water surface at which wading starts / swimming starts. */
@@ -94,6 +97,7 @@ export const DEFAULT_CHARACTER_PARAMS: Readonly<CharacterParams> = {
   flySprintSpeed: 18,
   flyVerticalSpeed: 7,
   flyAccel: 25,
+  flyHoverBrake: 60,
   swimSpeed: 2.6,
   swimAccel: 10,
   wadeDepth: 0.35,

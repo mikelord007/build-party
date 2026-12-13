@@ -6,7 +6,7 @@
  *   GET  /worlds/:worldId/jobs/:jobId               detail (own: full; others: public view)
  *   GET  /worlds/:worldId/jobs/:jobId/events[?after=]  own progress replay (JSON, or SSE with Accept: text/event-stream)
  *   POST /worlds/:worldId/jobs/:jobId/cancel        { reason? }
- *   POST /worlds/:worldId/jobs/:jobId/retry         {}
+ *   POST /worlds/:worldId/jobs/:jobId/retry         { confirmHighCost? }
  *   POST /worlds/:worldId/jobs/:jobId/decision      { decision: "apply"|"adjust"|"cancel", prompt? }  (preview)
  *   POST /worlds/:worldId/jobs/:jobId/answer        { answer }  (clarification)
  *   GET  /worlds/:worldId/agent/thread[?branchId=&limit=]  the caller's private thread
@@ -24,7 +24,7 @@ import { ApiError } from "../http/errors.js";
 import { authorize, worldAccess } from "../worlds/authorize.js";
 import type { AgentOrchestrator, HubEvent } from "./orchestrator.js";
 import { addThreadMessage, type AgentJobState, getAgentState, listProgress, listThread, patchAgentState } from "./store.js";
-import { checkQuotas, createAgentJob, estimateCost, normalisePrompt } from "./submit.js";
+import { checkAgentAvailable, checkQuotas, createAgentJob, estimateCost, estimateJobCost, normalisePrompt, requireHighCostConfirmation } from "./submit.js";
 
 const CancelBody = z.strictObject({ reason: z.string().max(200).optional() });
 const DecisionBody = z.strictObject({ decision: z.enum(["apply", "adjust", "cancel"]), prompt: z.string().trim().min(1).max(2000).optional() });
@@ -109,15 +109,17 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     if (body.baseRevision > branch.headRevision) throw new ApiError(400, "invalidRequest", "baseRevision is ahead of the branch head.");
     if (body.costHint === "expensive" && !["owner", "builder"].includes(role)) throw new ApiError(403, "forbidden", "Your role cannot run expensive generations.");
     const err = orc.aiError;
-    if (err) throw new ApiError(503, "internal", "The AI provider is not configured on this server.", { reason: "providerNotConfigured", provider: err.provider });
+    if (err) throw new ApiError(503, "agentUnavailable", "The AI provider is not configured on this server.", { reason: "providerNotConfigured", provider: err.provider });
     const existing = await getJob(db, body.jobId);
     if (existing) {
       if (existing.creatorId !== a.user.id) throw new ApiError(409, "conflict", "That job id is already taken.");
       res.status(200).json({ job: ownJobView(existing, await getAgentState(db, existing.jobId)), duplicate: true, provider: existing.provider });
       return;
     }
-    await checkQuotas(db, ctx.config, { userId: a.user.id, worldId: world.id });
     const prompt = normalisePrompt(body.prompt);
+    await checkAgentAvailable(db);
+    requireHighCostConfirmation(estimateJobCost(ctx.config, { prompt, costCategory: estimateCost(prompt, body.costHint) }), body.confirmHighCost);
+    await checkQuotas(db, ctx.config, { userId: a.user.id, worldId: world.id });
     let created;
     try {
       created = await createAgentJob(db, {
@@ -132,10 +134,11 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
         provider: orc.providerLabel,
         kind: "prompt",
         groupId: body.groupId ?? `grp_${body.jobId}`.slice(0, 64),
-        options: { ...(body.preview ? { preview: true } : {}), role },
+        options: { ...(body.preview ? { preview: true } : {}), ...(body.confirmHighCost ? { highCostConfirmed: true } : {}), role },
         idempotencyKey: body.jobId,
         publicLabel: "Agent is thinking",
         deadlineSec: Q.jobDeadlineSec,
+        quotas: ctx.config,
       });
     } catch (e) {
       if (e instanceof ApiError) throw e;
@@ -208,7 +211,9 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     const r2 = await applyJobEvent(db, { jobId: job.jobId, event: { type: "retry" } });
     if (!r2.ok) throw new ApiError(409, "conflict", "This job cannot be retried.", { reason: r2.error.code });
     // A conflict retry rebuilds against the latest world; other retries resume from the checkpoint.
-    await patchAgentState(db, job.jobId, { ...(fromConflict ? { checkpoint: {} } : {}), preview: null, waitingOn: null, resumable: false });
+    // `{ confirmHighCost: true }` confirms a plan that stopped with highCostConfirmationRequired.
+    const confirm = (req.body as { confirmHighCost?: unknown } | undefined)?.confirmHighCost === true;
+    await patchAgentState(db, job.jobId, { ...(fromConflict ? { checkpoint: {} } : {}), ...(confirm && st ? { options: { ...st.options, highCostConfirmed: true } } : {}), preview: null, waitingOn: null, resumable: false });
     orc.pushStatus(r2.job, st?.publicLabel ?? "Agent is working");
     orc.kick();
     res.json({ job: ownJobView(r2.job, await getAgentState(db, job.jobId)) });
@@ -265,6 +270,7 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
         idempotencyKey: `adjust-${job.jobId}`,
         publicLabel: "Agent is thinking",
         deadlineSec: Q.jobDeadlineSec,
+        quotas: ctx.config,
       });
       followUp = ownJobView(created.job, await getAgentState(db, jobId));
       orc.kick();

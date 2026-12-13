@@ -23,6 +23,8 @@ export interface JobOptions {
   theme?: string;
   /** Follow-up of an earlier job (Adjust). */
   adjusts?: string | null;
+  /** The user confirmed a high-cost request at submit (`confirmHighCost`); runs may fan out. */
+  highCostConfirmed?: boolean;
 }
 
 export interface PlanMeta {
@@ -98,9 +100,10 @@ export async function getAgentState(q: Queryable, jobId: string): Promise<AgentJ
   return r.rows[0] ?? null;
 }
 
-type Patch = Partial<Pick<AgentJobState, "plan" | "planMeta" | "checkpoint" | "clarification" | "preview" | "result" | "publicLabel" | "waitingOn" | "resumable" | "produces">>;
+type Patch = Partial<Pick<AgentJobState, "plan" | "planMeta" | "checkpoint" | "clarification" | "preview" | "result" | "publicLabel" | "waitingOn" | "resumable" | "produces" | "options">>;
 
 const PATCH_COLS: Record<keyof Patch, { col: string; json: boolean }> = {
+  options: { col: "options", json: true },
   plan: { col: "plan", json: true },
   planMeta: { col: "plan_meta", json: true },
   checkpoint: { col: "checkpoint", json: true },

@@ -7,8 +7,12 @@ import type { CharacterState, DynamicObject, MoveInput } from "@buildparty/simul
  * the rules. The implementation is `SdkGameplay` (`src/gameplay/`), built on `@buildparty/game-sdk`.
  *
  * Per tick the room calls: `beforePhysics()` -> `physics.step()` -> `stepPlayer()` per simulated
- * input -> trigger events -> `tick()`. Gameplay players are keyed by userId; a user with several
- * seats (tabs) plays through its first connected seat.
+ * input -> trigger events -> `tick()`. Gameplay players are keyed by userId: ONE player identity
+ * per user per room. A user with several seats (tabs) plays through its single ACTIVE seat: the
+ * newest tab takes over (keeping position, mount, scores, team, round membership), older tabs
+ * become passive viewers (no avatar in `state.players`, inputs / interactions ignored) and get
+ * `server.notice { code: "openedElsewhere" }`; when the active tab leaves, the newest remaining
+ * tab is promoted (`server.notice { code: "seatActive" }`). Scores can therefore never double-count.
  */
 export interface RoundView {
   roundId: string;

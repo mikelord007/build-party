@@ -50,6 +50,9 @@ export function createApp(deps: AppDeps, options: CreateAppOptions = {}): App {
   app.use("/api", rateLimit(ctx.limiters.perIp, (req) => [`ip:${req.ip}`]));
   app.use("/api", csrfOriginCheck(config.allowedOrigins, config.session.cookieName));
   app.use("/api", requireJsonBody());
+  // --- branching: thumbnail uploads (base64 PNG/WebP, max 256 KiB decoded) need a larger body on this one route.
+  app.post("/api/worlds/:worldId/branches/:branchId/revisions/:revision/thumbnail", express.json({ limit: "400kb", strict: true, type: "application/json" }));
+  // --- end branching
   app.use("/api", express.json({ limit: API_BODY_LIMIT, strict: true, type: "application/json" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");

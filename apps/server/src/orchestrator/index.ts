@@ -17,7 +17,8 @@ import type { Db } from "../db/db.js";
 import type { Logger } from "../log/logger.js";
 import type { WorldServices } from "../services.js";
 import type { WorldCreatedHook } from "../world/starter.js";
-import { type BehaviourCompiler, PassThroughBehaviourCompiler } from "./behaviour.js";
+import { GameSdkBehaviourCompiler } from "../gameplay/behaviour-compiler.js";
+import type { BehaviourCompiler } from "./behaviour.js";
 import { AgentOrchestrator, type OrchestratorHooks } from "./orchestrator.js";
 import { agentRoutes } from "./routes.js";
 import { worldCreatedHook } from "./world-created.js";
@@ -104,7 +105,7 @@ export function createAgentRuntime(a: { config: ServerConfig; db: Db; logger: Lo
     ai,
     assets,
     workspaces,
-    behaviours: o.behaviours ?? new PassThroughBehaviourCompiler(),
+    behaviours: o.behaviours ?? new GameSdkBehaviourCompiler(),
     ...(o.workerId ? { workerId: o.workerId } : {}),
     ...(o.pollMs ? { pollMs: o.pollMs } : {}),
     ...(o.leaseTtlMs ? { leaseTtlMs: o.leaseTtlMs } : {}),

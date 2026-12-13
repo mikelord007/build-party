@@ -75,7 +75,7 @@ export interface ExportedFile {
   /** Content hash of the file bytes. */
   hash: ContentHash;
   size: number;
-  role: "revision-manifest" | "release-manifest" | "blob";
+  role: "revision-manifest" | "release-manifest" | "release-revision" | "blob";
   kind?: BlobKind;
 }
 
@@ -704,6 +704,117 @@ export class WorldDisk {
       (created ? copied : skipped).push(f.key);
     }
     return { copied, skipped };
+  }
+
+  // ------------------------------------------------------------- scrubbed releases (additive)
+  /**
+   * A scrubbed release is self-contained under `releases/<releaseId>/`: `revision.json` (a revision
+   * manifest whose private ids were pseudonymised and whose snapshot docs were rewritten
+   * accordingly) and `manifest.json` (the public ReleaseManifest), plus the content-addressed blobs
+   * the scrubbed revision references. The draft revision it was made from is NOT part of it.
+   */
+  static releaseRevisionKey(releaseId: string): string {
+    assertName("release", releaseId);
+    return `releases/${releaseId}/revision.json`;
+  }
+
+  /** Write the scrubbed revision of a release (immutable; every referenced blob must exist). */
+  async writeReleaseRevision(releaseId: string, manifestInput: unknown, o: CallOptions = {}): Promise<{ key: string; hash: ContentHash; created: boolean }> {
+    const manifest = parseWith(RevisionManifest, manifestInput, "release revision manifest");
+    const missing = await this.missingDependencies(manifest, { ...(o.signal ? { signal: o.signal } : {}), ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}) });
+    if (missing.length) throw new MissingDependenciesError(missing);
+    const key = WorldDisk.releaseRevisionKey(releaseId);
+    const bytes = enc(manifest);
+    const created = await this.writeImmutable(key, bytes, o);
+    return { key, hash: contentHash(bytes), created };
+  }
+
+  async readReleaseRevision(releaseId: string, o?: CallOptions): Promise<{ manifest: RevisionManifest; manifestHash: ContentHash }> {
+    const key = WorldDisk.releaseRevisionKey(releaseId);
+    const doc = await this.readDoc(key, o);
+    return { manifest: parseWith(RevisionManifest, doc.value, key), manifestHash: contentHash(doc.bytes) };
+  }
+
+  /** Write the public ReleaseManifest of a scrubbed release (checked against its revision.json). */
+  async writeScrubbedRelease(release: unknown, o?: CallOptions): Promise<{ key: string; hash: ContentHash; created: boolean }> {
+    const rel = parseWith(ReleaseManifest, release, "release manifest");
+    const { manifest } = await this.readReleaseRevision(rel.releaseId, o);
+    if (manifest.worldId !== rel.worldId || manifest.revision !== rel.revision || manifest.revisionId !== rel.revisionId) throw new InvalidError("release does not match its scrubbed revision");
+    if (rel.thumbnail && !(await this.hasBlob(rel.thumbnail, "preview", o))) throw new MissingDependenciesError([rel.thumbnail]);
+    const key = `releases/${rel.releaseId}/manifest.json`;
+    const bytes = enc(rel);
+    const created = await this.writeImmutable(key, bytes, o);
+    return { key, hash: contentHash(bytes), created };
+  }
+
+  async readReleaseManifest(releaseId: string, o?: CallOptions): Promise<{ release: ReleaseManifest; hash: ContentHash }> {
+    assertName("release", releaseId);
+    const key = `releases/${releaseId}/manifest.json`;
+    const doc = await this.readDoc(key, o);
+    return { release: parseWith(ReleaseManifest, doc.value, key), hash: contentHash(doc.bytes) };
+  }
+
+  /**
+   * Every file of a scrubbed release: `revision.json`, `manifest.json` and each blob reachable from
+   * the scrubbed revision (plus the thumbnail). Nothing else on the disk is included.
+   */
+  async exportScrubbedRelease(releaseId: string, o: CallOptions = {}): Promise<ExportedFile[]> {
+    const { manifest, manifestHash } = await this.readReleaseRevision(releaseId, o);
+    const revKey = WorldDisk.releaseRevisionKey(releaseId);
+    const files: ExportedFile[] = [];
+    const rstat = await this.storage.stat(this.ref, revKey, o);
+    files.push({ key: revKey, hash: manifestHash, size: rstat?.size ?? 0, role: "release-revision" });
+    const relKey = `releases/${releaseId}/manifest.json`;
+    const relDoc = await this.readDoc(relKey, o);
+    const rel = parseWith(ReleaseManifest, relDoc.value, relKey);
+    files.push({ key: relKey, hash: contentHash(relDoc.bytes), size: relDoc.bytes.byteLength, role: "release-manifest" });
+    const refs = WorldDisk.manifestRefs(manifest);
+    if (rel.thumbnail) refs.push({ hash: rel.thumbnail, kinds: ["preview"], from: "release.thumbnail" });
+    const seen = new Set<string>();
+    const missing: string[] = [];
+    await mapLimit(refs, 8, async (r) => {
+      const k = `${hashHex(r.hash)}|${r.kinds.join(",")}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      const hit = await this.statBlob(r.hash, r.kinds, o);
+      if (!hit) {
+        missing.push(r.hash);
+        return;
+      }
+      if (files.some((f) => f.key === hit.key)) return;
+      files.push({ key: hit.key, hash: `sha256:${hashHex(r.hash)}`, size: hit.size, role: "blob", kind: hit.kind });
+    });
+    if (missing.length) throw new MissingDependenciesError(missing);
+    return files;
+  }
+
+  /**
+   * Copy a scrubbed release into ANOTHER disk (cross-owner remix into a new disk): only the files
+   * of `exportScrubbedRelease`, every byte re-hashed; blobs first, the release documents last.
+   */
+  async copyScrubbedReleaseTo(target: WorldDisk, releaseId: string, o: CallOptions = {}): Promise<{ copied: string[]; skipped: string[]; files: ExportedFile[] }> {
+    if (target.ref.diskId === this.ref.diskId) throw new InvalidError("copyScrubbedReleaseTo needs a different disk (remixes go into a new disk)");
+    const files = await this.exportScrubbedRelease(releaseId, o);
+    const copied: string[] = [];
+    const skipped: string[] = [];
+    await mapLimit(
+      files.filter((f) => f.role === "blob"),
+      8,
+      async (f) => {
+        const bytes = await this.getBlob(f.hash, f.kind, o);
+        const r = await target.putBlob(f.kind!, bytes, o);
+        if (r.hash !== f.hash) throw new IntegrityError(`copy of ${f.key} changed its hash`);
+        (r.created ? copied : skipped).push(f.key);
+      },
+    );
+    for (const f of files) {
+      if (f.role === "blob") continue;
+      const bytes = await this.storage.read(this.ref, f.key, o);
+      if (contentHash(bytes) !== f.hash) throw new IntegrityError(`${f.key} changed while copying`);
+      const created = await target.writeImmutable(f.key, bytes, o);
+      (created ? copied : skipped).push(f.key);
+    }
+    return { copied, skipped, files };
   }
 
   // ------------------------------------------------------------------------- saves / branches

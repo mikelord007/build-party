@@ -37,7 +37,8 @@ import {
   gableRoof,
 } from "./kit.js";
 import { type Palette, type Theme, Theme as ThemeSchema, glowing, matte, palette, shiny, translucent } from "./palette.js";
-import type { AssetSpec, PartSpec } from "./types.js";
+import { groundSampler, ribbonMesh } from "./ribbon.js";
+import type { AssetSpec, BuildContext, PartSpec } from "./types.js";
 import { yawOf } from "./vec.js";
 
 export const CASTLE_STYLES = ["classic", "gothic", "japanese", "floating-fantasy"] as const;
@@ -339,59 +340,106 @@ export function gateDims(wh: number, s: number, t: number): GateDims {
   return { w: Math.max(6.5 * s, 3.2 * s + 3), d: t + 2.4 * s, h: Math.max(h, archH + 1.5 * s), archW: 3.2 * s, archH };
 }
 
+/**
+ * Clear height of the gate passage (m): the arch collision starts here. Round / pointed arches
+ * keep 88 % of the apex (the curved haunches are left to the visual mesh), the Japanese flat
+ * timber lintel the full opening. >= 2.99 m at scale 1: avatars (1.8 m) and horses (2.0 m) pass.
+ */
+export function gateClearance(g: GateDims, style: CastleStyle): number {
+  return style === "japanese" ? g.archH : g.archH * 0.88;
+}
+
+/** Outer XZ half extents of the gate's solid masonry (piers), gate-local. */
+export function gateHalfExtents(g: GateDims, style: CastleStyle): [number, number] {
+  return style === "japanese" ? [(g.w + 1.6) / 2, (g.d + 1.2) / 2] : [g.w / 2, g.d / 2];
+}
+
+function dedupeRing(pts: [number, number][]): [number, number][] {
+  const out: [number, number][] = [];
+  for (const p of pts) {
+    const q = out[out.length - 1];
+    if (!q || Math.abs(q[0] - p[0]) > 1e-6 || Math.abs(q[1] - p[1]) > 1e-6) out.push(p);
+  }
+  const a = out[0]!, z = out[out.length - 1]!;
+  if (out.length > 1 && Math.abs(a[0] - z[0]) < 1e-6 && Math.abs(a[1] - z[1]) < 1e-6) out.pop();
+  return out;
+}
+
+/** Arch outline from left springing over the top to right springing (without the base line). */
+function archCrown(outline: [number, number][]): [number, number][] {
+  return outline.slice(2).reverse();
+}
+
+/** Wall face (w x h, base y = 0) with an arch-shaped passage notched out of its bottom edge. */
+function archNotch(w: number, h: number, outline: [number, number][]): [number, number][] {
+  const r = Math.abs(outline[0]![0]);
+  return dedupeRing([[-w / 2, 0], [-r, 0], ...archCrown(outline), [r, 0], [w / 2, 0], [w / 2, h], [-w / 2, h]]);
+}
+
+/** Horseshoe band between an inner and an outer arch outline (the voussoir surround). */
+function archBand(inner: [number, number][], outer: [number, number][]): [number, number][] {
+  const r = Math.abs(inner[0]![0]), R = Math.abs(outer[0]![0]);
+  return dedupeRing([[-R, 0], [-r, 0], ...archCrown(inner), [r, 0], [R, 0], ...archCrown(outer).reverse()]);
+}
+
 export function gateMesh(b: MeshBuilder, g: GateDims, look: CastleLook, turrets = true): void {
   const { M, style, theme } = look;
-  const use = (bb: MeshBuilder, k: string) => void M.use(bb, k);
+  const r = g.archW / 2;
   if (style === "japanese") {
+    // Battered stone piers either side of an open timber-framed passage.
+    const [W0, D0] = gateHalfExtents(g, style);
+    const W1 = (g.w + 0.6) / 2, D1 = (g.d + 0.3) / 2, hb = g.h * 0.35;
     M.use(b, "base");
-    taperedBox(b, g.w + 1.6, g.d + 1.2, g.h * 0.35, g.w + 0.6, g.d + 0.3);
+    for (const sx of [-1, 1]) {
+      const x0 = sx < 0 ? -W0 : r, x1 = sx < 0 ? -r : W0;
+      const t0 = sx < 0 ? -W1 : r, t1 = sx < 0 ? -r : W1;
+      loft(b, [
+        [[x0, 0, -D0], [x1, 0, -D0], [x1, 0, D0], [x0, 0, D0]],
+        [[t0, hb, -D1], [t1, hb, -D1], [t1, hb, D1], [t0, hb, D1]],
+      ], { capStart: true, capEnd: true });
+    }
     M.use(b, "wall");
-    box(b, [-g.w / 2, g.h * 0.35, -g.d / 2], [g.w / 2, g.h * 0.85, g.d / 2]);
+    const top = g.h * 0.85;
+    const lintel = Math.min(top, Math.max(hb, g.archH + 0.45));
+    if (lintel > hb) for (const sx of [-1, 1]) box(b, sx < 0 ? [-g.w / 2, hb, -g.d / 2] : [r, hb, -g.d / 2], sx < 0 ? [-r, lintel, g.d / 2] : [g.w / 2, lintel, g.d / 2]);
+    box(b, [-g.w / 2, lintel, -g.d / 2], [g.w / 2, top, g.d / 2]);
     M.use(b, "woodDark");
     // heavy timber gate opening (the frame is a close-up detail)
-    if (b.lod < 2) box(b, [-g.archW / 2 - 0.35, 0, g.d / 2 + 0.25], [-g.archW / 2, g.archH + 0.35, g.d / 2 + 0.65]);
-    if (b.lod < 2) box(b, [g.archW / 2, 0, g.d / 2 + 0.25], [g.archW / 2 + 0.35, g.archH + 0.35, g.d / 2 + 0.65]);
-    box(b, [-g.archW / 2 - 0.6, g.archH, g.d / 2 + 0.2], [g.archW / 2 + 0.6, g.archH + 0.45, g.d / 2 + 0.7]);
+    if (b.lod < 2) box(b, [-r - 0.35, 0, g.d / 2 + 0.25], [-r, g.archH + 0.35, g.d / 2 + 0.65]);
+    if (b.lod < 2) box(b, [r, 0, g.d / 2 + 0.25], [r + 0.35, g.archH + 0.35, g.d / 2 + 0.65]);
+    box(b, [-r - 0.6, g.archH, g.d / 2 + 0.2], [r + 0.6, g.archH + 0.45, g.d / 2 + 0.7]);
+    // the two door leaves stand open against the passage walls
     M.use(b, "door");
-    box(b, [-g.archW / 2, 0, g.d / 2 + 0.6], [g.archW / 2, g.archH, g.d / 2 + 0.66]);
+    if (b.lod < 2) {
+      box(b, [-r, 0, g.d / 2 + 0.6 - r], [-r + 0.08, g.archH - 0.05, g.d / 2 + 0.6]);
+      box(b, [r - 0.08, 0, g.d / 2 + 0.6 - r], [r, g.archH - 0.05, g.d / 2 + 0.6]);
+    }
     M.use(b, "roof");
     pagodaRoof(b, Math.max(g.w, g.d) * 0.68, g.h * 0.35, g.h * 0.85);
     return;
   }
+  const outline = (style === "gothic" ? pointedArchOutline(g.archW, g.archH) : archOutline(g.archW, g.archH, b.seg(6, 3))) as [number, number][];
+  // plinth either side of the passage (the passage floor is the ground: no step)
   M.use(b, "base");
-  box(b, [-g.w / 2 - 0.3, 0, -g.d / 2 - 0.3], [g.w / 2 + 0.3, 0.8, g.d / 2 + 0.3]);
+  box(b, [-g.w / 2 - 0.3, 0, -g.d / 2 - 0.3], [-r, 0.8, g.d / 2 + 0.3]);
+  box(b, [r, 0, -g.d / 2 - 0.3], [g.w / 2 + 0.3, 0.8, g.d / 2 + 0.3]);
+  // body: the front face with the arch notched out, extruded through the gatehouse (a real vaulted passage)
   M.use(b, "wall");
-  box(b, [-g.w / 2, 0.8, -g.d / 2], [g.w / 2, g.h, g.d / 2]);
+  b.with(() => {
+    b.translate(0, 0, -g.d / 2);
+    extrude(b, archNotch(g.w, g.h, outline), g.d);
+  });
   M.use(b, "trim");
   box(b, [-g.w / 2 - 0.2, g.h - 0.4, -g.d / 2 - 0.2], [g.w / 2 + 0.2, g.h, g.d / 2 + 0.2]);
-  // dark arch + portcullis on the outer face
-  M.use(b, "door");
-  const outline = style === "gothic" ? pointedArchOutline(g.archW, g.archH) : archOutline(g.archW, g.archH, b.seg(6, 3));
+  // voussoir trim around the arch on both faces (an open horseshoe band)
+  const outer = (style === "gothic" ? pointedArchOutline(g.archW + 0.9, g.archH + 0.55) : archOutline(g.archW + 0.9, g.archH + 0.45, b.seg(6, 3))) as [number, number][];
   b.with(() => {
     b.translate(0, 0, g.d / 2);
-    plate(b, outline, 0.06);
+    plate(b, archBand(outline, outer), 0.06);
   });
   b.with(() => {
-    b.translate(0, 0, -g.d / 2 - 0.05);
-    plate(b, outline, 0.05);
-  });
-  M.use(b, theme === "scifi" ? "glow" : "metal");
-  const bars = b.lod >= 2 ? 0 : 4;
-  for (let i = 0; i < bars; i++) {
-    const x = -g.archW / 2 + (g.archW * (i + 0.5)) / bars;
-    boxC(b, x, g.archH * 0.62, g.d / 2 + 0.1, 0.14, g.archH * 0.5, 0.1);
-  }
-  if (b.lod < 2) {
-    boxC(b, 0, g.archH * 0.75, g.d / 2 + 0.12, g.archW * 0.9, 0.14, 0.1);
-    boxC(b, 0, g.archH * 0.48, g.d / 2 + 0.12, g.archW * 0.95, 0.14, 0.1);
-  }
-  // voussoir trim around the arch
-  M.use(b, "trim");
-  b.with(() => {
-    b.translate(0, 0, g.d / 2);
-    const outer = style === "gothic" ? pointedArchOutline(g.archW + 0.9, g.archH + 0.55) : archOutline(g.archW + 0.9, g.archH + 0.45, b.seg(6, 3));
-    // stone surround: a thinner plate behind the dark opening, so it shows as a rim
-    plate(b, outer, 0.03);
+    b.translate(0, 0, -g.d / 2 - 0.06);
+    plate(b, archBand(outline, outer), 0.06);
   });
   // battlements all around
   if (theme !== "scifi") {
@@ -443,6 +491,26 @@ export function gateMesh(b: MeshBuilder, g: GateDims, look: CastleLook, turrets 
       });
     }
   }
+}
+
+/** Portcullis grille (local: bottom centre at the origin, w wide, h tall, in the XY plane). */
+export function portcullisMesh(b: MeshBuilder, w: number, h: number, look: CastleLook): void {
+  const { M, style, theme } = look;
+  M.use(b, style === "japanese" ? "woodDark" : theme === "scifi" ? "glow" : "metal");
+  const bars = b.lod >= 2 ? 3 : 5;
+  for (let i = 0; i < bars; i++) boxC(b, -w / 2 + (w * (i + 0.5)) / bars, h / 2 + 0.1, 0, 0.14, h - 0.2, 0.1);
+  for (const f of b.lod >= 2 ? [0.5] : [0.22, 0.5, 0.78]) boxC(b, 0, h * f, 0, w, 0.14, 0.12);
+  // pointed bar ends
+  if (b.lod < 1) for (let i = 0; i < bars; i++) b.with(() => {
+    b.translate(-w / 2 + (w * (i + 0.5)) / bars, 0.22, 0);
+    b.rotateX(PI);
+    cone(b, 0.1, 0.22, 4, { phase: PI / 4 });
+  });
+}
+
+/** Height of a lowered drawbridge deck above the ground it rests on: <= 0.3 m (one step). */
+export function drawbridgeLip(s: number): number {
+  return Math.min(0.3, 0.1 * s);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -715,6 +783,13 @@ export const CastleParams = z.strictObject({
   moat: z.boolean().default(true),
   drawbridge: z.boolean().default(true),
   keep: z.boolean().default(true),
+  /** Portcullis in the gate passage: raised (open, avatars and horses pass under) or lowered. */
+  portcullis: z.enum(["open", "closed"]).default("open"),
+  /**
+   * Length (m) of a path drawn from the end of the drawbridge outward, draped on the terrain
+   * (the worker's placement sets it to the proposed approach ramp). 0 = no path.
+   */
+  approachLength: z.number().min(0).max(300).default(0),
   /** Uniform size multiplier about the base centre on the ground ("twice as big" = 2). */
   scale: Scale.default(1),
   theme: ThemeSchema.default("medieval"),
@@ -742,7 +817,7 @@ function rotXZ(p: V3, yawDeg: number): V3 {
   return [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c];
 }
 
-export function buildCastle(p: CastleParams, _seed: number): AssetSpec {
+export function buildCastle(p: CastleParams, _seed: number, ctx: BuildContext = {}): AssetSpec {
   const s = p.scale;
   const pal = palette(p.theme);
   const look: CastleLook = { style: p.style, theme: p.theme, pal, M: castleMats(pal, p.style, p.theme, { wall: p.wallColour, roof: p.roofColour, banner: p.bannerColour }) };
@@ -870,6 +945,11 @@ export function buildCastle(p: CastleParams, _seed: number): AssetSpec {
   const R = half + tr * 1.6 + 2 * s; // floating rock radius
   const bridgeLen = floating ? R - (gateZ + hingeZ) + 3 * s : hasMoat ? moatOuter - (gateZ + hingeZ) + 1.2 * s : 4 * s;
   const bridgeW = g.archW * 0.95;
+  // The gatehouse is an arch: its own collider is the masonry above the clear passage height and
+  // two pier colliders flank the passage, so avatars and horses walk through (see gateClearance).
+  const clear = gateClearance(g, p.style);
+  const [gx, gz] = gateHalfExtents(g, p.style);
+  const pr = g.archW / 2;
   parts.push({
     key: "gate",
     name: "Gatehouse",
@@ -877,19 +957,73 @@ export function buildCastle(p: CastleParams, _seed: number): AssetSpec {
     position: place([0, 0, gateZ]),
     rotation: turn(0),
     mesh: (b) => gateMesh(b, g, look),
-    collision: boxCollision([g.w / 2, g.h / 2, g.d / 2], [0, g.h / 2, 0]),
-    tags: ["gate", "castle-part", "entrance", p.style],
+    collision: boxCollision([gx, (g.h - clear) / 2, gz], [0, (g.h + clear) / 2, 0]),
+    tags: ["gate", "castle-part", "entrance", "arch", p.style],
     anchors: { inside: { position: [0, 0, -g.d / 2 - 1] }, outside: { position: [0, 0, g.d / 2 + 1] } },
   });
-  const anchors: Anchors = {};
-  if (p.drawbridge) {
-    parts.push(drawbridgePart("drawbridge", "gate", [0, hasMoat ? 0.55 * s : 0.12 * s, hingeZ], [0, 0, 0, 1], bridgeW, bridgeLen, look, g.archH + 0.8));
+  for (const sx of [-1, 1]) {
+    const cx = sx * (pr + (gx - pr) / 2);
+    parts.push({
+      key: sx < 0 ? "gate-pier-l" : "gate-pier-r",
+      parent: "gate",
+      name: sx < 0 ? "Gate pier (left)" : "Gate pier (right)",
+      type: "structure",
+      position: [0, 0, 0],
+      collision: boxCollision([(gx - pr) / 2, clear / 2, gz], [cx, clear / 2, 0]),
+      bounds: { min: [cx - (gx - pr) / 2, 0, -gz], max: [cx + (gx - pr) / 2, clear, gz] },
+      tags: ["gate", "castle-part", "collider"],
+    });
   }
-  const approach = gateZ + hingeZ + (p.drawbridge ? bridgeLen : 0) + 1.5 * s;
+  // Portcullis in the passage just behind the drawbridge hinge; raised (open) it hangs above the
+  // clear height, lowered (closed) it fills the passage.
+  const pcW = g.archW * 0.92;
+  const pcZ = g.d / 2 - 0.45;
+  const pcOpen: V3 = [0, clear, pcZ];
+  const pcClosed: V3 = [0, 0, pcZ];
+  parts.push({
+    key: "portcullis",
+    parent: "gate",
+    name: p.style === "japanese" ? "Gate grille" : "Portcullis",
+    type: "structure",
+    position: p.portcullis === "open" ? pcOpen : pcClosed,
+    mesh: (b) => portcullisMesh(b, pcW, g.archH, look),
+    gradient: false,
+    collision: boxCollision([pcW / 2, g.archH / 2, 0.08], [0, g.archH / 2, 0]),
+    tags: ["portcullis", "castle-part", "gate", "kinematic", p.portcullis],
+  });
+  const anchors: Anchors = {};
+  const lip = drawbridgeLip(s);
+  if (p.drawbridge) {
+    // Lowered, the deck rests flat on the ground with its top `lip` (<= 0.3 m) above it at both ends.
+    parts.push(drawbridgePart("drawbridge", "gate", [0, lip, hingeZ], [0, 0, 0, 1], bridgeW, bridgeLen, look, g.archH + 0.8));
+  }
+  const bridgeEnd = gateZ + hingeZ + (p.drawbridge ? bridgeLen : 0);
+  const approach = bridgeEnd + 1.5 * s;
   const entrance = place([0, 0, approach]);
   anchors["entrance"] = { position: entrance, rotation: turn(0) };
   anchors["courtyard"] = { position: place([half * 0.35, 0, half * 0.25]) };
   anchors["gateInside"] = { position: place([0, 0, gateZ - g.d / 2 - 1.5]) };
+  const pathW = Math.max(2.5, bridgeW + 0.8 * s);
+  if (p.approachLength > 0) {
+    const ground = groundSampler(ctx);
+    const start = bridgeEnd - 0.3 * s;
+    const n = Math.max(2, Math.ceil((p.approachLength + 0.3 * s) / 1.0));
+    const path: V3[] = [];
+    for (let i = 0; i <= n; i++) path.push(place([0, 0.03, start + ((p.approachLength + 0.3 * s) * i) / n]));
+    parts.push({
+      key: "approach",
+      name: "Approach path",
+      type: "terrainFeature",
+      position: [0, 0, 0],
+      mesh: (b) => {
+        look.M.use(b, "base");
+        ribbonMesh(b, path, pathW, { drape: ground, lift: 0.06, skirt: 0.3, tone: (i) => (i % 2 === 0 ? 1 : 0.93) });
+      },
+      gradient: false,
+      collision: "none",
+      tags: ["path", "approach", "castle-part"],
+    });
+  }
 
   if (hasMoat) {
     const yW = 0.08;
@@ -909,8 +1043,9 @@ export function buildCastle(p: CastleParams, _seed: number): AssetSpec {
           b.quad(ri[i]!, ri[j]!, ro[j]!, ro[i]!);
         }
         M.use(b, "base");
+        // curbs leave a gap where the lowered drawbridge crosses (it rests on the ground)
         for (const [r0, r1] of [[moatInner - 0.7 * s, moatInner], [moatOuter, moatOuter + 0.7 * s]] as [number, number][]) {
-          squareCurb(b, r0, r1, 0.4 * s);
+          squareCurb(b, r0, r1, 0.4 * s, p.drawbridge ? bridgeW / 2 + 0.3 * s : 0);
         }
       },
       gradient: false,
@@ -973,7 +1108,15 @@ export function buildCastle(p: CastleParams, _seed: number): AssetSpec {
     },
     parts,
     animations: p.drawbridge ? drawbridgeClips("drawbridge") : [],
-    extras: { gateYaw: yaw, footprint: size, lift },
+    extras: {
+      gateYaw: yaw,
+      footprint: size,
+      lift,
+      /** Walkable width an approach ramp to the entrance should have (m). */
+      approachWidth: Math.round((pathW + 1.5) * 1000) / 1000,
+      /** Translation poses of sliding parts (parent-local), for tools that pose open / closed. */
+      partPoses: { portcullis: { open: { position: pcOpen }, closed: { position: pcClosed } } },
+    },
   };
 }
 
@@ -985,7 +1128,7 @@ export const castleRecipe = defineRecipe({
   tags: ["castle", "fortress", "landmark", "medieval", "towers", "walls", "drawbridge", "moat", "keep"],
   budgetClass: "landmark",
   params: CastleParams,
-  build: (p, seed) => buildCastle(p, seed),
+  build: (p, seed, ctx) => buildCastle(p, seed, ctx),
   examples: {
     classic: {},
     gothic: { style: "gothic", towerShape: "round", towers: 5 },
@@ -1083,14 +1226,38 @@ export const gateRecipe = defineRecipe({
     const g = gateDims(p.wallHeight * s, s, 1.8 * s);
     const parts: PartSpec[] = [];
     const len = p.bridgeLength * s;
-    if (p.drawbridge) parts.push(drawbridgePart("drawbridge", undefined, [0, 0.02, g.d / 2 + 0.02], [0, 0, 0, 1], g.archW * 0.95, len, look, g.archH + 0.8));
+    const clear = gateClearance(g, p.style);
+    const [gx, gz] = gateHalfExtents(g, p.style);
+    const pr = g.archW / 2;
+    for (const sx of [-1, 1]) {
+      const cx = sx * (pr + (gx - pr) / 2);
+      parts.push({
+        key: sx < 0 ? "pier-l" : "pier-r",
+        name: sx < 0 ? "Gate pier (left)" : "Gate pier (right)",
+        type: "structure",
+        collision: boxCollision([(gx - pr) / 2, clear / 2, gz], [cx, clear / 2, 0]),
+        bounds: { min: [cx - (gx - pr) / 2, 0, -gz], max: [cx + (gx - pr) / 2, clear, gz] },
+        tags: ["gate", "collider"],
+      });
+    }
+    parts.push({
+      key: "portcullis",
+      name: p.style === "japanese" ? "Gate grille" : "Portcullis",
+      type: "structure",
+      position: [0, clear, g.d / 2 - 0.45],
+      mesh: (b) => portcullisMesh(b, g.archW * 0.92, g.archH, look),
+      gradient: false,
+      collision: boxCollision([(g.archW * 0.92) / 2, g.archH / 2, 0.08], [0, g.archH / 2, 0]),
+      tags: ["portcullis", "gate", "open"],
+    });
+    if (p.drawbridge) parts.push(drawbridgePart("drawbridge", undefined, [0, drawbridgeLip(s), g.d / 2 + 0.02], [0, 0, 0, 1], g.archW * 0.95, len, look, g.archH + 0.8));
     const approach = g.d / 2 + (p.drawbridge ? len : 0) + 1.5 * s;
     return {
       root: {
         name: "Gatehouse",
         type: "structure",
         mesh: (b) => gateMesh(b, g, look, p.turrets),
-        collision: boxCollision([g.w / 2, g.h / 2, g.d / 2], [0, g.h / 2, 0]),
+        collision: boxCollision([gx, (g.h - clear) / 2, gz], [0, (g.h + clear) / 2, 0]),
         tags: ["gate", p.style],
         anchors: { entrance: { position: [0, 0, approach], rotation: [0, 0, 0, 1] }, inside: { position: [0, 0, -g.d / 2 - 1] } },
       },
@@ -1245,9 +1412,12 @@ export const bridgeRecipe = defineRecipe({
   examples: { drawbridge: {}, plank: { variant: "plank", length: 8 }, stone: { variant: "stone", length: 12, width: 4 } },
 });
 
-/** Square ring of four boxes between half-sizes r0 and r1 (moat curbs). */
-function squareCurb(b: MeshBuilder, r0: number, r1: number, h: number): void {
-  box(b, [-r1, 0, r0], [r1, h, r1]);
+/** Square ring of four boxes between half-sizes r0 and r1 (moat curbs); `gap` opens the +Z side around x = 0. */
+function squareCurb(b: MeshBuilder, r0: number, r1: number, h: number, gap = 0): void {
+  if (gap > 0) {
+    box(b, [-r1, 0, r0], [-gap, h, r1]);
+    box(b, [gap, 0, r0], [r1, h, r1]);
+  } else box(b, [-r1, 0, r0], [r1, h, r1]);
   box(b, [-r1, 0, -r1], [r1, h, -r0]);
   box(b, [r0, 0, -r0], [r1, h, r0]);
   box(b, [-r1, 0, -r0], [-r0, h, r0]);

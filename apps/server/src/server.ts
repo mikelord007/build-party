@@ -8,6 +8,7 @@ import { migrate } from "./db/migrate.js";
 import type { RateLimitConfig } from "./http/rate-limit.js";
 import { createLogger, type Logger } from "./log/logger.js";
 import { createRedactor } from "./log/redact.js";
+import { bridgeAgentFocus } from "./rooms/agent-focus.js";
 import { RoomBus } from "./rooms/bus.js";
 import { attachRooms, type RoomRuntimeConfig, type RoomsHandle } from "./rooms/runtime.js";
 import type { WorldServices } from "./services.js";
@@ -18,6 +19,9 @@ import type { WorldCreatedHook } from "./world/starter.js";
 // --- agents (src/orchestrator)
 import { type AgentRuntime, type AgentRuntimeOptions, createAgentRuntime } from "./orchestrator/index.js";
 // --- end agents
+// --- branching (src/branching, src/publish, src/alternatives)
+import { type BranchingRuntime, type BranchingRuntimeOptions, createBranchingRuntime } from "./branching/index.js";
+// --- end branching
 
 export interface RunningServer {
   app: App;
@@ -70,6 +74,9 @@ export interface WorldAppOptions extends CreateAppOptions {
   // --- agents: personal agent runtime (orchestrator + /api/worlds/:id/jobs routes); omitted/false = off.
   agents?: AgentRuntimeOptions | false;
   // --- end agents
+  // --- branching: saves, forks, imports, alternatives, publishing (always on with world storage).
+  branching?: BranchingRuntimeOptions;
+  // --- end branching
 }
 
 export interface WorldApp {
@@ -80,6 +87,9 @@ export interface WorldApp {
   // --- agents
   agents: AgentRuntime | null;
   // --- end agents
+  // --- branching
+  branching: BranchingRuntime;
+  // --- end branching
   /** Stop rooms (notify + flush + 4001), close branches (release leases), flush the storage audit trail. */
   stopWorld(): Promise<void>;
 }
@@ -108,14 +118,23 @@ export async function createWorldApp(o: WorldAppOptions): Promise<WorldApp> {
       await prev?.(w, prompt);
       await agents.onWorldCreated(w, prompt);
     };
+    // Private agent focus hints -> `agent.focus` to the job creator's room connections only.
+    bridgeAgentFocus(agents.orchestrator.hub, services.bus);
   }
-  const extend: CreateAppOptions["extend"] = agents
+  const extendAgents: CreateAppOptions["extend"] = agents
     ? (x, ctx) => {
         o.extend?.(x, ctx);
         agents.extend(x, ctx);
       }
     : o.extend;
   // --- end agents
+  // --- branching
+  const branching = createBranchingRuntime({ config: o.config, db: o.db, logger: o.logger, services, agents, agentOptions: o.agents || undefined, options: o.branching });
+  const extend: CreateAppOptions["extend"] = (x, ctx) => {
+    extendAgents?.(x, ctx);
+    branching.extend(x, ctx);
+  };
+  // --- end branching
   const app = createApp(
     { config: o.config, db: o.db, logger: o.logger, storage: o.storage, services, ...(o.rateLimits ? { rateLimits: o.rateLimits } : {}), ...(o.now ? { now: o.now } : {}) },
     { extend },
@@ -133,9 +152,11 @@ export async function createWorldApp(o: WorldAppOptions): Promise<WorldApp> {
     services,
     rooms,
     agents,
+    branching, // --- branching
     stopWorld() {
       stopping ??= (async () => {
         await agents?.stop().catch((err: unknown) => o.logger.warn("agent runtime stop failed", { err })); // --- agents
+        await branching.stop().catch((err: unknown) => o.logger.warn("branching runtime stop failed", { err })); // --- branching
         await rooms?.shutdown().catch((err: unknown) => o.logger.warn("room shutdown failed", { err }));
         await registry.closeAll().catch((err: unknown) => o.logger.warn("branch close failed", { err }));
         await o.storage.recorder.close();

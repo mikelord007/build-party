@@ -10,6 +10,7 @@ import { AABB, Colour, EpochMs, RevisionNumber, Role, Vec3 } from "./primitives.
 import { AssetKind } from "./manifests.js";
 import { WorldState } from "./world/state.js";
 import { GameDiagnostics, GameEvents, GameInventory, GameVisibility, RoundReturnRequest } from "./game.js";
+import { AvatarDisplay } from "./api.js";
 
 const Axis = z.number().min(-1).max(1);
 
@@ -30,6 +31,17 @@ export const PlayerInput = z.strictObject({
   flyUp: z.boolean(),
   flyDown: z.boolean(),
   interact: z.boolean(),
+  /**
+   * Optional analog flight climb axis in [-1, 1] (1 = climb at full speed, -1 = descend, 0 = hold
+   * altitude). When present it replaces `flyUp` / `flyDown` / `jump` as the vertical flight
+   * control (entering flight still needs `flyUp`, or `flyVertical > 0.5`). Omitted = legacy booleans.
+   */
+  flyVertical: Axis.optional(),
+  /**
+   * Optional hover brake. While flying, `true` ignores move / vertical input and brakes all
+   * velocity to zero quickly so the avatar stops and holds its position in mid-air. Default false.
+   */
+  flyHover: z.boolean().optional(),
 });
 export type PlayerInput = z.infer<typeof PlayerInput>;
 
@@ -228,7 +240,14 @@ export type WorldSnapshot = z.infer<typeof WorldSnapshot>;
 /** The receiving client's role changed while connected (takes effect immediately). */
 export const RoleUpdate = z.strictObject({ role: Role });
 
-export const SERVER_NOTICE_CODES = ["leaseLost", "shuttingDown", "rateLimited", "removed", "resyncRequired", "kicked", "refused"] as const;
+/**
+ * Multi-seat (one user, several tabs in one room): the user has ONE player identity; the newest
+ * tab controls it. `openedElsewhere`: this tab became a passive viewer (its player entry left
+ * `state.players`; inputs / interactions are ignored; edits and chat still work). Rejoin with a
+ * fresh ticket to take control back. `seatActive`: this tab controls the player again (the other
+ * tab left); its `state.players` entry is back.
+ */
+export const SERVER_NOTICE_CODES = ["leaseLost", "shuttingDown", "rateLimited", "removed", "resyncRequired", "kicked", "refused", "openedElsewhere", "seatActive"] as const;
 export const ServerNotice = z.strictObject({
   code: z.enum(SERVER_NOTICE_CODES),
   message: z.string().max(280),
@@ -238,6 +257,35 @@ export const ServerNotice = z.strictObject({
 export type ServerNotice = z.infer<typeof ServerNotice>;
 
 export const ChatTeamBroadcast = z.strictObject({ from: UserId, teamId: NameKey, text: z.string().min(1).max(280), at: EpochMs });
+
+/**
+ * A player changed their profile (`PATCH /api/me/profile`) while in the room. Broadcast to everyone
+ * in every room the user is in; the synced `players` entries (`name`, `colour`, `body`, `hat`,
+ * `face`) are updated in the same patch.
+ */
+export const PlayerProfileUpdate = z.strictObject({
+  userId: UserId,
+  displayName: z.string().min(1).max(40),
+  avatarColour: Colour,
+  avatar: AvatarDisplay,
+});
+export type PlayerProfileUpdate = z.infer<typeof PlayerProfileUpdate>;
+
+/**
+ * Private agent focus hint: what the receiving user's own agent job is working on right now
+ * (camera / indicator target). Sent ONLY to the job creator's connections, never broadcast.
+ */
+export const AgentFocus = z.strictObject({
+  jobId: JobId,
+  /** Plan step the hint belongs to (null = the job as a whole). */
+  stepId: z.string().min(1).max(64).nullable(),
+  /** Root entities the step produced or is editing (max 32). */
+  entityIds: z.array(EntityId).max(32),
+  /** World-space region to frame (null = frame `entityIds`). */
+  bounds: AABB.nullable(),
+  at: EpochMs,
+});
+export type AgentFocus = z.infer<typeof AgentFocus>;
 
 export const ReserveState = z.strictObject({
   reservationId: Id,
@@ -268,6 +316,8 @@ export const ServerMessages = {
   "game.visibility": GameVisibility,
   "game.inventory": GameInventory,
   "game.diagnostics": GameDiagnostics,
+  "player.profile": PlayerProfileUpdate,
+  "agent.focus": AgentFocus,
 } as const;
 export type ServerMessageType = keyof typeof ServerMessages;
 export type ServerMessagePayload<T extends ServerMessageType> = z.infer<(typeof ServerMessages)[T]>;
@@ -318,6 +368,8 @@ export const SERVER_MESSAGE_MAX_BYTES: Readonly<Record<ServerMessageType, number
   "game.visibility": 128 * 1024,
   "game.inventory": 8 * 1024,
   "game.diagnostics": 128 * 1024,
+  "player.profile": 512,
+  "agent.focus": 4 * 1024,
 };
 
 export interface RateLimit {

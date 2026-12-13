@@ -62,6 +62,10 @@ export interface ServerConfig {
     jobLeaseTtlSec: number;
     dailySpendCapPerUserUsd: number;
     dailySpendCapGlobalUsd: number;
+    /** High-cost confirmation gate at submit (see orchestrator/submit.ts `estimateJobCost`). */
+    highCostConfirmUsd: number;
+    highCostConfirmGenerations: number;
+    assetGenerationCostUsd: number;
   };
   /** Secret values (for the log redactor). Never serialise. */
   secretValues: string[];
@@ -237,7 +241,9 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
     nodeEnv: e.NODE_ENV,
     hosted,
     production,
-    host: e.HOST,
+    // Loopback unless the operator opts in: an explicit HOST, or hosted mode (behind a proxy / in a
+    // container where the platform routes traffic in). Development never exposes the LAN by default.
+    host: e.HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1"),
     port: e.PORT,
     appOrigin,
     allowedOrigins: [...allowedOrigins],
@@ -283,6 +289,9 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
       jobLeaseTtlSec: e.JOB_LEASE_TTL_SEC,
       dailySpendCapPerUserUsd: e.DAILY_SPEND_CAP_PER_USER_USD,
       dailySpendCapGlobalUsd: e.DAILY_SPEND_CAP_GLOBAL_USD,
+      highCostConfirmUsd: e.HIGH_COST_CONFIRM_USD,
+      highCostConfirmGenerations: e.HIGH_COST_CONFIRM_GENERATIONS,
+      assetGenerationCostUsd: e.ASSET_GENERATION_COST_USD,
     },
     secretValues,
   };

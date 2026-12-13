@@ -45,6 +45,19 @@ describe("config", () => {
     for (const v of [SECRET, "dbpass", "archil-key-123456", "sk-ant-abcdefghijklmnop", "msy_abcdefghijklmnop"]) expect(json).not.toContain(v);
   });
 
+  it("HOST defaults to loopback in development/production; wider only when explicit or hosted", () => {
+    const load = (env: Record<string, string>) => loadConfig(env, { persistDevSecret: false }).config.host;
+    expect(load({})).toBe("127.0.0.1");
+    expect(load({ NODE_ENV: "development" })).toBe("127.0.0.1");
+    expect(load({ NODE_ENV: "test" })).toBe("127.0.0.1");
+    expect(load({ NODE_ENV: "production", SESSION_SECRET: SECRET })).toBe("127.0.0.1");
+    expect(load({ HOST: "   " })).toBe("127.0.0.1"); // blank = unset
+    expect(load({ HOST: "0.0.0.0" })).toBe("0.0.0.0");
+    expect(load({ HOST: "192.168.1.20" })).toBe("192.168.1.20");
+    expect(load(HOSTED_OK)).toBe("0.0.0.0");
+    expect(load({ ...HOSTED_OK, HOST: "127.0.0.1" })).toBe("127.0.0.1");
+  });
+
   it.each([
     ["DATABASE_URL", "embedded local PostgreSQL"],
     ["SESSION_SECRET", "hosted mode"],

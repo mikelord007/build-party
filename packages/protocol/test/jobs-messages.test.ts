@@ -181,6 +181,15 @@ describe("room messages", () => {
 
   it("parses valid client messages", () => {
     expect(parseClientMessage("player.input", input).ok).toBe(true);
+    // Additive flight fields: legacy payloads (above) stay valid; the new ones are optional.
+    for (const extra of [{ flyVertical: 0 }, { flyVertical: -1 }, { flyVertical: 1 }, { flyVertical: 0.25, flyHover: true }, { flyHover: false }]) {
+      const r = parseClientMessage("player.input", { ...input, ...extra });
+      expect(r.ok).toBe(true);
+      if (r.ok) expect(r.payload).toMatchObject(extra);
+    }
+    // Worst-case encoded size of a full input still fits the per-message byte budget.
+    const worst = { seq: 4294967295, dt: 0.016666666666666666, move: [-0.7071067811865476, -0.7071067811865476], yawDeg: -359.99999999999994, jump: false, sprint: false, flyUp: false, flyDown: false, interact: false, flyVertical: -0.33333333333333331, flyHover: false };
+    expect(parseClientMessage("player.input", worst).ok).toBe(true);
     expect(parseClientMessage("edit.propose", EXAMPLE_PROPOSAL).ok).toBe(true);
     expect(parseClientMessage("presence.point", { ray: null, hit: [1, 2, 3], selection: ["castle_01"], workArea: null }).ok).toBe(true);
     expect(parseClientMessage("reserve.acquire", { reservationId: "r1", purpose: "terrain", target: { kind: "region", region: { min: [0, 0, 0], max: [4, 4, 4] } }, ttlMs: 2000 }).ok).toBe(true);
@@ -195,6 +204,12 @@ describe("room messages", () => {
     expect(parseClientMessage("admin.nuke", {})).toEqual({ ok: false, error: "unknownType" });
     expect(parseClientMessage("player.input", { ...input, move: [0, 5] }).ok).toBe(false);
     expect(parseClientMessage("player.input", { ...input, dt: 10 }).ok).toBe(false);
+    // Optional flight fields: range / type checked.
+    expect(parseClientMessage("player.input", { ...input, flyVertical: 1.5 }).ok).toBe(false);
+    expect(parseClientMessage("player.input", { ...input, flyVertical: -1.01 }).ok).toBe(false);
+    expect(parseClientMessage("player.input", { ...input, flyVertical: "1" }).ok).toBe(false);
+    expect(parseClientMessage("player.input", { ...input, flyVertical: null }).ok).toBe(false);
+    expect(parseClientMessage("player.input", { ...input, flyHover: 1 }).ok).toBe(false);
     expect(parseClientMessage("chat.team", { text: "" }).ok).toBe(false);
     const huge = parseClientMessage("chat.team", { text: "x".repeat(5000) });
     expect(huge.ok).toBe(false);

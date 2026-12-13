@@ -84,6 +84,18 @@ export class RoundEngine {
   private readonly checkpoints = new Map<string, CheckpointReg>();
   private notices: RoundNotice[] = [];
   private finishedCount = 0;
+  /**
+   * Activation hold: the round stays in "countdown" until {@link release} (players are placed
+   * first), so nothing round-scoped (proximity checkpoints, `when: round` rules) can fire while
+   * players still stand where the previous round / build mode left them.
+   */
+  private held = false;
+  /** Players who finished since the last settle (ranked together, see {@link settle}). */
+  private pendingFinish: string[] = [];
+  /** A firstToScore threshold was reached since the last settle. */
+  private winCheck = false;
+  /** Tick each team score was last changed (team tie-break: earlier wins). */
+  private readonly teamScoreTick = new Map<string, number>();
 
   constructor(
     rules: GameRules,
@@ -217,16 +229,68 @@ export class RoundEngine {
     return { ok: true, ignored: false, finished };
   }
 
+  /**
+   * Record a finish. Ranks are assigned when the tick settles ({@link settle}), so players who
+   * finish in the same tick are ranked by the documented tie-break ({@link ranking}), never by
+   * the order the server happened to process their triggers / messages in.
+   */
   finish(userId: string, tick: number): boolean {
     if (this.phase !== "active") return false;
     const p = this.progress.get(userId);
     if (!p || p.finishedTick !== null) return false;
     p.finishedTick = tick;
-    p.rank = ++this.finishedCount;
-    this.notices.push({ kind: "finish", userId, rank: p.rank, timeMs: this.elapsedMs(tick) });
-    const connected = this.order.length;
-    if (this.rules.winCondition.kind === "firstToFinish" && this.finishedCount >= connected) this.end(tick, "finished");
+    this.pendingFinish.push(userId);
     return true;
+  }
+
+  private flushFinishers(): void {
+    if (!this.pendingFinish.length) return;
+    const ids = new Set(this.pendingFinish);
+    this.pendingFinish = [];
+    const pos = (id: string) => this.order.indexOf(id);
+    const ps = [...ids].map((id) => this.progress.get(id) as PlayerProgress).filter(Boolean);
+    ps.sort((a, b) => this.compare(a, b, true, pos));
+    for (const p of ps) {
+      p.rank = ++this.finishedCount;
+      this.notices.push({ kind: "finish", userId: p.id, rank: p.rank, timeMs: this.elapsedMs(p.finishedTick as number) });
+    }
+  }
+
+  /**
+   * End-of-tick settlement (called by {@link tick}): ranks this tick's finishers, then resolves a
+   * firstToScore win. When several players / teams reach the target in the same tick the winner
+   * is the first by the ranking tie-break: higher score, then earliest tick the score was reached,
+   * then join order (teams: higher score, earliest tick, then `rules.teams` order).
+   */
+  settle(tick: number): void {
+    if (this.phase !== "active") {
+      this.winCheck = false;
+      return;
+    }
+    this.flushFinishers();
+    if (this.rules.winCondition.kind === "firstToFinish" && this.finishedCount >= this.order.length && this.order.length > 0) {
+      this.end(tick, "finished");
+      return;
+    }
+    const wc = this.rules.winCondition;
+    if (!this.winCheck || wc.kind !== "firstToScore") return;
+    this.winCheck = false;
+    const teamMode = this.rules.teams.length > 0;
+    const pos = (id: string) => this.order.indexOf(id);
+    const players = this.order
+      .map((id) => this.progress.get(id) as PlayerProgress)
+      .filter((p) => p && !(teamMode && p.team) && p.score >= wc.score)
+      .sort((a, b) => this.compare(a, b, false, pos));
+    const teamIx = (id: string) => this.rules.teams.findIndex((t) => t.id === id);
+    const teams = teamMode
+      ? [...this.teamScores]
+          .filter(([, s]) => s >= wc.score)
+          .sort((a, b) => b[1] - a[1] || (this.teamScoreTick.get(a[0]) ?? 0) - (this.teamScoreTick.get(b[0]) ?? 0) || teamIx(a[0]) - teamIx(b[0]))
+      : [];
+    const winner = teams[0]?.[0] ?? players[0]?.id ?? null;
+    if (winner === null) return;
+    this.winner = winner;
+    this.end(tick, "win");
   }
 
   elapsedMs(tick: number): number {
@@ -267,21 +331,24 @@ export class RoundEngine {
     if (p.team) {
       teamScore = (this.teamScores.get(p.team) ?? 0) + delta;
       this.teamScores.set(p.team, teamScore);
+      this.teamScoreTick.set(p.team, tick);
     }
     this.notices.push({ kind: "score", userId, delta, score: p.score, team: p.team, teamScore });
     const wc = this.rules.winCondition;
     if (this.phase === "active" && wc.kind === "firstToScore") {
       const s = p.team && this.rules.teams.length ? (teamScore as number) : p.score;
-      if (s >= wc.score) {
-        this.winner = p.team && this.rules.teams.length ? p.team : userId;
-        this.end(tick, "win");
-      }
+      // Resolved when the tick settles, so same-tick scorers are compared fairly.
+      if (s >= wc.score) this.winCheck = true;
     }
     return p.score;
   }
 
   // ---- lifecycle ----
-  start(tick: number, countdownSec: number): { ok: true; roundId: string } | { ok: false; reason: "alreadyRunning" } {
+  /**
+   * Start a round. `hold`: stay in "countdown" (even with a zero countdown) until {@link release};
+   * used when players can only be placed on the next tick.
+   */
+  start(tick: number, countdownSec: number, o: { hold?: boolean } = {}): { ok: true; roundId: string } | { ok: false; reason: "alreadyRunning" } {
     if (this.running) return { ok: false, reason: "alreadyRunning" };
     if (this.queuedRules) {
       this.rules = this.queuedRules;
@@ -292,9 +359,12 @@ export class RoundEngine {
     for (const id of this.order) this.progress.set(id, this.freshProgress(id));
     for (const id of [...this.progress.keys()]) if (!this.order.includes(id)) this.progress.delete(id);
     this.teamScores.clear();
+    this.teamScoreTick.clear();
     for (const t of this.rules.teams) this.teamScores.set(t.id, 0);
     this.claims.clear();
     this.finishedCount = 0;
+    this.pendingFinish = [];
+    this.winCheck = false;
     this.winner = null;
     this.results = [];
     this.endedTick = null;
@@ -302,13 +372,31 @@ export class RoundEngine {
     const cd = Math.max(0, Math.round(countdownSec * this.tickHz));
     this.activeTick = tick + cd;
     this.endTick = this.rules.roundDurationSec !== null ? this.activeTick + this.rules.roundDurationSec * this.tickHz : null;
-    this.phase = cd > 0 ? "countdown" : "active";
+    this.held = o.hold === true;
+    this.phase = cd > 0 || this.held ? "countdown" : "active";
     this.notices.push({ kind: "phase", phase: this.phase, roundId: this.roundId });
     return { ok: true, roundId: this.roundId };
   }
 
+  /** Is activation held (round started, players not placed yet)? */
+  get isHeld(): boolean {
+    return this.held && this.phase === "countdown";
+  }
+
+  /** Players are placed: a held round may become active (at the next {@link tick}). */
+  release(): void {
+    this.held = false;
+  }
+
   tick(tick: number): void {
-    if (this.phase === "countdown" && tick >= this.activeTick) {
+    this.settle(tick);
+    if (this.phase === "countdown" && !this.held && tick >= this.activeTick) {
+      // Activation was held past the planned tick: the round's clock starts now.
+      const late = tick - this.activeTick;
+      if (late > 0) {
+        this.activeTick = tick;
+        if (this.endTick !== null) this.endTick += late;
+      }
       this.phase = "active";
       this.notices.push({ kind: "phase", phase: "active", roundId: this.roundId as string });
     }
@@ -316,13 +404,18 @@ export class RoundEngine {
   }
 
   remainingMs(tick: number): number {
-    if (this.phase === "countdown") return Math.round(((this.activeTick - tick) / this.tickHz) * 1000);
+    if (this.phase === "countdown") return Math.max(0, Math.round(((this.activeTick - tick) / this.tickHz) * 1000));
     if (this.phase === "active" && this.endTick !== null) return Math.max(0, Math.round(((this.endTick - tick) / this.tickHz) * 1000));
     return -1;
   }
 
   end(tick: number, reason: "time" | "win" | "finished" | "manual"): boolean {
     if (!this.running) return false;
+    // Finishers of this tick get their ranks first; a pending score win is decided by the caller.
+    if (this.phase === "active") this.flushFinishers();
+    this.pendingFinish = [];
+    this.winCheck = false;
+    this.held = false;
     this.phase = "results";
     this.endedTick = tick;
     this.endReason = reason;
@@ -343,12 +436,33 @@ export class RoundEngine {
     this.claims.clear();
     for (const id of this.order) this.progress.set(id, this.freshProgress(id));
     this.teamScores.clear();
+    this.teamScoreTick.clear();
+    this.pendingFinish = [];
+    this.winCheck = false;
+    this.held = false;
     this.endTick = null;
     if (this.queuedRules) {
       this.rules = this.queuedRules;
       this.queuedRules = null;
     }
     if (wasRound) this.notices.push({ kind: "phase", phase: "lobby", roundId: wasRound });
+  }
+
+  /** The ranking comparator (see {@link ranking}). */
+  private compare(a: PlayerProgress, b: PlayerProgress, race: boolean, pos: (id: string) => number): number {
+    if (race) {
+      const n = Math.max(1, this.sequence().ids.length);
+      const fa = a.finishedTick ?? Infinity;
+      const fb = b.finishedTick ?? Infinity;
+      if (fa !== fb) return fa - fb;
+      const pa = a.lap * n + a.next;
+      const pb = b.lap * n + b.next;
+      if (pa !== pb) return pb - pa;
+      if (a.lastCheckpointTick !== b.lastCheckpointTick) return a.lastCheckpointTick - b.lastCheckpointTick;
+    }
+    if (a.score !== b.score) return b.score - a.score;
+    if (a.scoreTick !== b.scoreTick) return a.scoreTick - b.scoreTick;
+    return pos(a.id) - pos(b.id);
   }
 
   /**
@@ -360,21 +474,7 @@ export class RoundEngine {
     const ps = this.order.map((id) => this.progress.get(id) as PlayerProgress).filter(Boolean);
     const pos = (id: string) => this.order.indexOf(id);
     const race = this.rules.winCondition.kind === "firstToFinish" || ps.some((p) => p.finishedTick !== null);
-    const n = Math.max(1, this.sequence().ids.length);
-    ps.sort((a, b) => {
-      if (race) {
-        const fa = a.finishedTick ?? Infinity;
-        const fb = b.finishedTick ?? Infinity;
-        if (fa !== fb) return fa - fb;
-        const pa = a.lap * n + a.next;
-        const pb = b.lap * n + b.next;
-        if (pa !== pb) return pb - pa;
-        if (a.lastCheckpointTick !== b.lastCheckpointTick) return a.lastCheckpointTick - b.lastCheckpointTick;
-      }
-      if (a.score !== b.score) return b.score - a.score;
-      if (a.scoreTick !== b.scoreTick) return a.scoreTick - b.scoreTick;
-      return pos(a.id) - pos(b.id);
-    });
+    ps.sort((a, b) => this.compare(a, b, race, pos));
     return ps.map((p, i) => ({
       id: p.id,
       rank: i + 1,

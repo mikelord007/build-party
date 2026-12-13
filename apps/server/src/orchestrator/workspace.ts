@@ -20,6 +20,10 @@ import { type RunToolResult, type ToolArgs, type ToolName, WorkerClient } from "
 import type { Db } from "../db/db.js";
 import type { Logger } from "../log/logger.js";
 import type { DiskWorldStorage } from "../storage/disk-storage.js";
+// --- branching: fork worlds live on storage branches, which sandboxes cannot mount
+import { handoffMount, materializeWorldInputs } from "../branching/handoff.js";
+import { parseDiskLocator } from "../storage/disk-storage.js";
+// --- end branching
 
 export const GUEST_BUNDLE = "/work/bin/worker.bundle.mjs";
 export const ARCHIL_WORLD_MOUNT = "/world";
@@ -116,7 +120,8 @@ export class Workspaces {
       const info = await this.provider.create({
         name,
         ...(this.o.archilImage ? { image: this.o.archilImage } : {}),
-        mounts: [{ diskId: l.diskId, path: ARCHIL_WORLD_MOUNT, readOnly: true }],
+        // --- branching: a branch locator is never mounted (that would silently mount the ROOT).
+        mounts: parseDiskLocator(l.diskId).branch ? [] : [{ diskId: l.diskId, path: ARCHIL_WORLD_MOUNT, readOnly: true }],
         timeoutMs: this.o.sessionMs ?? 2 * 3_600_000,
         onTimeout: "pause",
         labels: { app: "build-party", role: "agent-workspace" },
@@ -221,15 +226,24 @@ export class Workspaces {
         await this.ensureRunning(l);
         await this.ensureBundle(l);
         const client = new WorkerClient({ sandboxProvider: this.provider, sandboxId: l.sandboxId });
+        // --- branching: fork world -> pinned immutable files handed over as job inputs (no mount).
+        let inputs = run.inputs;
+        let mount: string | null = null;
+        if (run.world && parseDiskLocator(l.diskId).branch) {
+          const m = await materializeWorldInputs(this.o.storage.open(l.diskId), run.world.revisionId, run.world.manifestHash);
+          inputs = { ...(run.inputs ?? {}), ...m.inputs };
+          mount = handoffMount(this.mode, run.workerJobId);
+        }
+        // --- end branching
         return await client.runTool({
           jobId: run.workerJobId,
           tool: run.tool,
           args: run.args,
           seed: run.seed,
-          ...(run.inputs ? { inputs: run.inputs } : {}),
+          ...(inputs ? { inputs } : {}),
           ...(run.signal ? { signal: run.signal } : {}),
           timeoutMs: run.timeoutMs ?? 300_000,
-          ...(run.world ? { worldRef: { mount: this.mountFor(l.diskId), revisionId: run.world.revisionId, manifestHash: run.world.manifestHash } } : {}),
+          ...(run.world ? { worldRef: { mount: mount ?? this.mountFor(l.diskId), revisionId: run.world.revisionId, manifestHash: run.world.manifestHash } } : {}),
           onProgress: (line) => {
             if (line.t === "progress") run.onProgress?.(line.total > 0 ? line.done / line.total : NaN, line.label);
             else if (line.t === "step" && line.status !== "done") run.onProgress?.(NaN, line.label);

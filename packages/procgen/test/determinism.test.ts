@@ -11,7 +11,7 @@ import { allExamples } from "./helpers.js";
  * in sset.generator and the embedded stats.lodTriangles.
  */
 const GOLDEN: Record<string, string> = {
-  "castle/classic": "sha256:5a2b806e086e94e0db4bcea910d1ce0aa0b6413db809e3b4e4dd8290f4aa153f",
+  "castle/classic": "sha256:a5dfae465f1d21175f2327d05b8c34a4c1e1315646fc2312125a7666e8a70d77",
   "creature/dragon": "sha256:df8e53f55f88f4a335d3c1c33dbe7f994314fb448f3e45d07ba11aad41ca4436",
   "vehicle/kart": "sha256:eef770cc1d81154e823ed149db4ea055830c16aeb9ff253f9de39ba731971863",
   "race-track/circuit": "sha256:9113a90535109f0992ee25fa0baa987ccb4fa16774199ab47615ec08413f49e3",

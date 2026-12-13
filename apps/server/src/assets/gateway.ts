@@ -5,6 +5,7 @@ import { loadSession } from "../auth/session.js";
 import type { AppContext } from "../context.js";
 import { createRateLimiter } from "../http/rate-limit.js";
 import { resolveReleaseAccess, resolveWorldAccess } from "../worlds/authorize.js";
+import { loadReleaseContent } from "../publish/loader.js"; // --- branching/publish
 
 /**
  * Asset gateway: serves content-addressed blobs of a world revision.
@@ -96,6 +97,7 @@ class IndexCache {
 export function assetRoutes(ctx: AppContext): Router {
   const r = Router();
   const cache = new IndexCache();
+  const releaseIndex = new Map<string, { idx: AllowedIndex; diskId: string }>(); // --- branching/publish
   const limiter = createRateLimiter({ capacity: 600, refillPerSec: 200 });
 
   const notFound = (res: Parameters<RequestHandler>[1]) => {
@@ -172,16 +174,20 @@ export function assetRoutes(ctx: AppContext): Router {
       if (!req.auth) return notFound(res);
       const access = await resolveReleaseAccess(ctx.db, String(req.params.releaseId), req.auth.user.id);
       if (!access) return notFound(res);
-      const row = await ctx.db.query<{ diskId: string; manifestHash: string }>(
-        `SELECT w.storage_disk_id AS "diskId", v.manifest_hash AS "manifestHash" FROM worlds w
-         JOIN revisions v ON v.world_id = w.id AND v.id = $2 WHERE w.id = $1 AND w.deleted_at IS NULL`,
-        [access.release.worldId, access.release.revisionId],
-      );
-      const w = row.rows[0];
-      if (!w) return notFound(res);
-      const idx = await indexFor(w.diskId, access.release.revisionId, w.manifestHash);
-      if (!idx) return notFound(res);
-      await serve(req, res, w.diskId, idx, access.release.visibility === "public");
+      // --- branching/publish: only hashes reachable from the release's SCRUBBED revision are served.
+      if (!ctx.services) return notFound(res);
+      const releaseId = String(req.params.releaseId);
+      let entry = releaseIndex.get(releaseId);
+      if (!entry) {
+        const content = await loadReleaseContent(ctx.db, ctx.services.storage, releaseId);
+        if (!content) return notFound(res);
+        const ref = content.disk.ref;
+        entry = { idx: indexManifest(content.manifest), diskId: ref.branch ? `${ref.diskId}@${ref.branch}` : ref.diskId };
+        releaseIndex.set(releaseId, entry); // releases are immutable; access is re-checked per request
+        if (releaseIndex.size > 256) releaseIndex.delete(releaseIndex.keys().next().value as string);
+      }
+      await serve(req, res, entry.diskId, entry.idx, access.release.visibility === "public");
+      // --- end branching/publish
     } catch (err) {
       next(err);
     }

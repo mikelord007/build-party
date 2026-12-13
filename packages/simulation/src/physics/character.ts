@@ -5,12 +5,22 @@
  */
 import type { GameRules, PlayerInput } from "@buildparty/protocol";
 import { type V3, approach, clampN, forwardFromYaw, hashNumbers, len2, qconj, qrot, rightFromYaw, wrapDeg, DEG2RAD, dcos } from "./dmath.js";
-import { type CharacterParams, type PhysicsSurface, DEFAULT_CHARACTER_PARAMS, MIN_TRACTION, TRACTION_REFERENCE_FRICTION } from "./tuning.js";
+import { type CharacterParams, type PhysicsSurface, DEFAULT_CHARACTER_PARAMS, KCC_OFFSET, MIN_TRACTION, TRACTION_REFERENCE_FRICTION } from "./tuning.js";
 import type { PhysicsWorld } from "./world.js";
 import { SURFACE_TYPES } from "@buildparty/protocol";
 
-/** The movement-relevant part of the protocol `player.input`. */
-export type MoveInput = Pick<PlayerInput, "move" | "yawDeg" | "jump" | "sprint" | "flyUp" | "flyDown">;
+/** The movement-relevant part of the protocol `player.input` (`flyVertical` / `flyHover` are optional). */
+export type MoveInput = Pick<PlayerInput, "move" | "yawDeg" | "jump" | "sprint" | "flyUp" | "flyDown"> & Partial<Pick<PlayerInput, "flyVertical" | "flyHover">>;
+
+/**
+ * Vertical flight / swim axis in [-1, 1]: `flyVertical` when the client sends it (analog, 0 = hold
+ * altitude), else the legacy booleans (`flyUp` or `jump` climbs, `flyDown` descends).
+ */
+export function flyVerticalAxis(input: MoveInput): number {
+  const fv = input.flyVertical;
+  if (typeof fv === "number" && Number.isFinite(fv)) return clampN(fv, -1, 1);
+  return (input.flyUp || input.jump ? 1 : 0) - (input.flyDown ? 1 : 0);
+}
 
 export interface CharacterState {
   /** Feet position (bottom of the capsule). */
@@ -161,8 +171,10 @@ export function stepCharacter(world: PhysicsWorld, state: CharacterState, input:
 
   // 3. Mode selection.
   const flyOk = ctx.canFly === true;
+  const vAxis = flyVerticalAxis(input);
+  const wantDown = typeof input.flyVertical === "number" ? vAxis < -0.5 : input.flyDown;
   if (!flyOk) s.flying = false;
-  else if (input.flyUp && !s.flying) s.flying = true;
+  else if ((input.flyUp || (input.flyVertical ?? 0) > 0.5) && !s.flying) s.flying = true;
   const water = world.liquidLevelAt(s.position[0], s.position[2]);
   const depth = water === null ? -Infinity : water - s.position[1];
   s.swimming = !s.flying && depth > (s.swimming ? P.swimDepth - 0.15 : P.swimDepth);
@@ -197,16 +209,22 @@ export function stepCharacter(world: PhysicsWorld, state: CharacterState, input:
   let snap: number | null = null;
   let jumped = false;
 
-  if (s.flying) {
+  if (s.flying && input.flyHover === true) {
+    // Hover: brake everything to a standstill and hold position (no gravity while flying).
+    const brake = (P.flyHoverBrake ?? 60) * dt;
+    [vx, vz] = approachVec(vx, vz, 0, 0, brake);
+    vy = approach(vy, 0, brake);
+    dy = vy * dt;
+  } else if (s.flying) {
+    // No move and no climb input: velocity damps to zero at flyAccel and the avatar holds altitude.
     const sp = input.sprint ? P.flySprintSpeed : P.flySpeed;
     [vx, vz] = approachVec(vx, vz, wx * sp, wz * sp, P.flyAccel * dt);
-    const vt = ((input.flyUp || input.jump ? 1 : 0) - (input.flyDown ? 1 : 0)) * P.flyVerticalSpeed;
-    vy = approach(vy, vt, P.flyAccel * dt);
+    vy = approach(vy, vAxis * P.flyVerticalSpeed, P.flyAccel * dt);
     dy = vy * dt;
   } else if (s.swimming && water !== null) {
     const sp = P.swimSpeed * (input.sprint ? 1.35 : 1);
     [vx, vz] = approachVec(vx, vz, wx * sp, wz * sp, P.swimAccel * dt);
-    const target = water - (P.swimDepth + 0.1) + (input.jump || input.flyUp ? 0.35 : 0) - (input.flyDown ? 1.2 : 0);
+    const target = water - (P.swimDepth + 0.1) + (input.jump || input.flyUp || vAxis > 0.5 ? 0.35 : 0) - (wantDown ? 1.2 : 0);
     vy = approach(vy, clampN((target - s.position[1]) * 3, -3, 3), 12 * dt);
     dy = vy * dt;
   } else {
@@ -262,9 +280,16 @@ export function stepCharacter(world: PhysicsWorld, state: CharacterState, input:
   // 6. Ground state, surface, platform attachment.
   const post = s.swimming ? null : world.probeGround(s.position, P, 0.1, ex);
   const grounded = vy <= 0.01 && (mv.grounded || (post !== null && post.distance < 0.06));
-  s.grounded = grounded && !(s.flying && !input.flyDown && vy > 0);
-  if (s.flying && s.grounded && input.flyDown) s.flying = false;
+  s.grounded = grounded && !(s.flying && !wantDown && vy > 0);
+  if (s.flying && s.grounded && wantDown && input.flyHover !== true) s.flying = false;
   s.sliding = s.grounded && post !== null && post.normal[1] < cosMax;
+  // Feet sunk a few cm into walkable ground (the KCC's down-cast occasionally misses a flat face
+  // from inside its skin, e.g. on lake ice): lift back to the skin offset so sinks never
+  // accumulate into bumps or sideways "wall" contacts that stop a slide.
+  const sunk = post?.signedDistance;
+  if (s.grounded && !s.sliding && !s.flying && post && sunk !== undefined && sunk < -0.002 && sunk > -0.07 && post.normal[1] >= cosMax) {
+    s.position = [s.position[0], s.position[1] - sunk + KCC_OFFSET, s.position[2]];
+  }
   if (s.grounded) {
     if (s.sliding) vy = Math.min(0, mv.movement[1] / dt);
     else if (!s.flying) vy = 0;
@@ -347,7 +372,7 @@ export function hashCharacterState(s: CharacterState): string {
 // Server-side input validation
 // ---------------------------------------------------------------------------------------------
 
-export type InputRejection = "non-finite" | "seq-not-increasing" | "dt-out-of-range" | "time-budget-exceeded";
+export type InputRejection = "non-finite" | "seq-not-increasing" | "dt-out-of-range" | "time-budget-exceeded" | "fly-input-invalid";
 
 export interface InputValidatorOptions {
   /** Expected client tick (default 1/30). Inputs may cover 0.25x..2x of it. */
@@ -359,7 +384,9 @@ export interface InputValidatorOptions {
 /**
  * Validates `player.input` before it is simulated: monotonically increasing `seq`, sane `dt`, and a
  * time budget so a client cannot move faster by claiming more simulated time than has elapsed
- * (speed hack). Move axes longer than 1 are normalised (diagonals are not faster).
+ * (speed hack). Move axes longer than 1 are normalised (diagonals are not faster). The optional
+ * flight fields are rejected (`fly-input-invalid`) unless `flyVertical` is a finite number in
+ * [-1, 1] and `flyHover` a boolean.
  */
 export class InputValidator {
   private lastSeq = -1;
@@ -377,6 +404,11 @@ export class InputValidator {
   accept<T extends MoveInput & { seq: number; dt: number }>(input: T, nowSec: number): { ok: true; input: T } | { ok: false; reason: InputRejection } {
     const nums = [input.seq, input.dt, input.move[0], input.move[1], input.yawDeg];
     if (!nums.every(Number.isFinite)) return { ok: false, reason: "non-finite" };
+    // Optional flight fields: absent is fine; present must be well-typed and in range.
+    const fv: unknown = (input as { flyVertical?: unknown }).flyVertical;
+    const fh: unknown = (input as { flyHover?: unknown }).flyHover;
+    if (fv !== undefined && (typeof fv !== "number" || !Number.isFinite(fv) || fv < -1 || fv > 1)) return { ok: false, reason: "fly-input-invalid" };
+    if (fh !== undefined && typeof fh !== "boolean") return { ok: false, reason: "fly-input-invalid" };
     if (input.seq <= this.lastSeq) return { ok: false, reason: "seq-not-increasing" };
     if (input.dt < this.tickDt * 0.25 || input.dt > this.tickDt * 2) return { ok: false, reason: "dt-out-of-range" };
     if (this.startNow === null) this.startNow = nowSec - this.tickDt;

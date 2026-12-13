@@ -5,6 +5,7 @@
  * (Anthropic: <= 16 union-typed params per request); they are validated here with Zod before any
  * step runs, and invalid arguments are a machine-readable error the repair turn sees.
  */
+import { TEMPLATE_IDS, templateCatalogueText, vocabularyText } from "@buildparty/game-sdk";
 import { z } from "zod";
 
 export const ACT_TOOLS = [
@@ -91,6 +92,8 @@ export type Placement = z.infer<typeof Placement>;
  */
 export const TargetRef = z.string().min(1).max(120);
 
+const TemplateArg = z.strictObject({ name: z.string().min(1).max(40), valueJson: z.string().max(4000) });
+
 export const ActArgs = {
   generateStructure: z.strictObject({
     kind: z.string().min(1).max(64),
@@ -136,6 +139,8 @@ export const ActArgs = {
     count: z.number().int().min(1).max(24).default(1),
     spacing: z.number().min(0.5).max(100).default(4),
     name: z.string().trim().min(1).max(80).optional(),
+    /** One placement per instance (spread out, e.g. chests hidden around the island); overrides count/spacing. */
+    places: z.array(Placement).min(1).max(24).optional(),
   }),
   generateModel: z.strictObject({
     prompt: z.string().min(1).max(600),
@@ -161,16 +166,28 @@ export const ActArgs = {
       .min(1)
       .max(64),
   }),
-  attachBehaviour: z.strictObject({
-    target: TargetRef,
-    key: z.string().regex(/^[a-z][a-zA-Z0-9_-]{0,31}$/).optional(),
-    behaviour: z.strictObject({ kind: z.string().min(1).max(64), params: Params, document: z.unknown().optional() }),
+  attachBehaviour: z.union([
+    // Template form (= the strict `checkBehaviourTemplate` read-tool input): one game-sdk template
+    // expansion (behaviour documents on the target entities + game-rules / environment fields).
+    z.strictObject({ template: z.enum(TEMPLATE_IDS), target: z.union([TargetRef, z.literal("")]), args: z.array(TemplateArg).max(32).default([]) }),
+    // Built-in hook by kind, or a custom document: nested SDK form or the strict flat tool form
+    // (compiled when the step runs; diagnostics go to the repair turn).
+    z.strictObject({
+      target: TargetRef,
+      key: z.string().regex(/^[a-z][a-zA-Z0-9_-]{0,31}$/).optional(),
+      behaviour: z.strictObject({ kind: z.string().min(1).max(64), params: Params, document: z.unknown().optional() }),
+    }),
+  ]),
+  setRules: z.strictObject({
+    changes: z
+      .array(z.union([z.strictObject({ field: z.string().min(1).max(120), value: z.json() }), z.strictObject({ field: z.string().min(1).max(120), valueJson: z.string().max(4000) })]))
+      .min(1)
+      .max(32),
   }),
-  setRules: z.strictObject({ changes: z.array(z.strictObject({ field: z.string().min(1).max(120), value: z.json() })).min(1).max(32) }),
   setEnvironment: z.strictObject({ changes: z.array(z.strictObject({ field: z.string().min(1).max(120), value: z.json() })).min(1).max(32) }),
   undoLastJob: z.strictObject({ count: z.number().int().min(1).max(5).default(1) }),
   simulate: z.strictObject({
-    test: z.enum(["entranceUsable", "reachability", "spawnSafe", "bridgeClearance"]),
+    test: z.enum(["entranceUsable", "reachability", "spawnSafe", "bridgeClearance", "trackDriveable"]),
     subject: z.string().max(80).optional().describe("step id or entity:<id> of the structure under test"),
     include: z.array(z.string().max(80)).max(8).default([]),
     anchor: z.string().max(32).default("entrance"),
@@ -195,17 +212,33 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
   Trees: {kind:"plant", params:{variant:"pine"|"oak"|"birch"|"palm"|"bush"|"flowers"|"mushroom"}}; rocks: {kind:"rock", params:{variant:"rock"|"boulder"|"pebbles"}}. Keeps entrances of structures in the area clear.
 - composePrefab {name, parts:[{key, prefab?|kind?, params?, offset:{x,y,z}, yawDeg?}], gaps:[{a,b,minGap}], place}
   Fails with gapViolation when parts are closer than minGap; widen offsets and retry.
-- placePrefab {prefab, params?, place, count?=1, spacing?=4, name?}  Library prefabs: dragon, horse, whale (rideable, rigged), treasure-chest, kart, cottage, shop, tavern, windmill, farm, tower, drawbridge, castle, flag, checkpoint-gate, npc-villager, carousel, ...
+- placePrefab {prefab, params?, place, count?=1, spacing?=4, name?, places?:[place,...]}  Library prefabs: dragon, horse, whale (rideable, rigged), treasure-chest, kart, cottage, shop, tavern, windmill, farm, tower, drawbridge, castle, flag, checkpoint-gate, npc-villager, carousel, ...
+  places: one placement per instance (spread things out, e.g. chests hidden around the island); then count = places.length.
 - generateModel {prompt, targetHeight?=2, rideable?=false, place}  Text-to-3D (only when ASSET_PROVIDER=meshy). Static meshes are never rideable: rideable creatures use placePrefab.
 - optimiseModel {fromStep, targetHeight?, triangleBudget?}
 - editEntities {edits:[{target, colour?:"#RRGGBB", scale? (multiplier), move?:{x,y,z}, moveTo?, rotateYawDeg?, rename?, delete?}]}
   Targets: selected, selected:left, selected:right, selected:nearest, selected:<n>, entity:<id>, tag:<tag>, lastJob, step:<id>.
-- attachBehaviour {target, key?, behaviour:{kind, params?}}
-- setRules {changes:[{field, value}]}   setEnvironment {changes:[{field, value}]}
+- attachBehaviour, two forms (gameplay; compiled by the game SDK, errors come back as diagnostics):
+  a) template: {template, target, args:[{name, valueJson}]}  exactly the input of the checkBehaviourTemplate read tool. Expands to behaviour documents on the target (and its parts) plus the game rules the template needs (mode, win condition, scoring).
+  b) custom: {target, key, behaviour:{kind:"<short name>", params:{}, document:<flat tool-form document>}}  or a built-in hook {target, behaviour:{kind:"<builtin>", params:{}}}.
+  Prefer a template whenever one fits. Validate a template with checkBehaviourTemplate before planning it when unsure; a custom document is compiled when the step runs and compiler diagnostics come back for repair.
+- setRules {changes:[{field, valueJson}]}  exactly the input of the checkRules read tool (fields: mode, winCondition, roundDurationSec, collectibles, laps, flightAllowed, scoring.perCollectible, teams, hostLock, ...). "let everyone fly" = flightAllowed true.
+- setEnvironment {changes:[{field, value}]}  e.g. weather {kind:"snow",intensity:0.8}, lakeFrozen true, timeOfDay 19.
 - undoLastJob {count?=1}  Reverts the player's own most recent applied agent job(s).
-- simulate {test:"entranceUsable"|"reachability"|"spawnSafe"|"bridgeClearance", subject?:stepId|"entity:<id>", include?:[stepIds], anchor?, length?, halfWidth?, from?, to?}
+- simulate {test:"entranceUsable"|"reachability"|"spawnSafe"|"bridgeClearance"|"trackDriveable", subject?:stepId|"entity:<id>", include?:[stepIds], anchor?, length?, halfWidth?, from?, to?}
 - renderPreview {steps:[stepIds]}
 - proposeChanges {changesJson}  Raw protocol changes (advanced).
 - requestAlternatives {count?, reason?}  Variants are not generated yet; returns a typed "not available".
 Place refs: hit (the point the player aimed at when they asked, frozen), selection, player, landmark:<hilltop|lakeCentre|villageSite|spawn|forest0|beach0>, entity:<id>[#anchor], tag:<tag>[#anchor], step:<stepId>[#anchor], xz:<x>,<z>.
+Gameplay placement (chests, checkpoints, tracks) must be validated: add simulate {test:"reachability", include:[the placing step], from:"landmark:spawn"}; a race track also gets simulate {test:"trackDriveable", subject:<track step>} (a kart laps it through the checkpoints).
+`.trim();
+
+/** Game-SDK templates and the behaviour node vocabulary (stable text, part of the cached system prompt). */
+export const BEHAVIOUR_REFERENCE = `
+Behaviour templates (attachBehaviour template form; args override the defaults shown):
+${templateCatalogueText()}
+Template arg values that are entity / place references are resolved for you ("tag:castle", "step:chests", "entity:<id>", "selected"); vec3 params such as patrolCircle.centre also accept a place ref.
+
+Custom behaviour documents (attachBehaviour form b): rules = event node + optional pred node + ordered act nodes; nodes are a flat list referenced by id; args are [{name, valueJson}]. Node kinds and their args:
+${vocabularyText()}
 `.trim();

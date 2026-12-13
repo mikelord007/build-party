@@ -25,6 +25,17 @@ Vite proxies `/api` and the room WebSocket path `/rooms` to the server (`BP_SERV
 `http://127.0.0.1:2567`), so the browser only ever talks to one origin. The proxy keeps the
 browser's `Origin` header (`changeOrigin: false`), so the server's origin checks still apply.
 
+## Bind address (`HOST`)
+
+The server listens on `127.0.0.1` (this machine only) unless told otherwise, in development and
+in `NODE_ENV=production`. It binds wider only when you ask for it:
+
+- `HOST=0.0.0.0` (or a specific interface address) explicitly, e.g. to try the game from a phone
+  on your LAN (also add that origin to `ALLOWED_ORIGINS`);
+- hosted mode (`HOSTED=true`) with `HOST` unset defaults to `0.0.0.0`, for containers and
+  platforms that route traffic in. Set `HOST=127.0.0.1` there when a proxy on the same machine is
+  the only entry.
+
 ## Allowed origins
 
 The server accepts API calls, cookies and room WebSockets only from allowed origins:

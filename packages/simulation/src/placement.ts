@@ -6,7 +6,7 @@
  * Ground points are `[x, z]`; returned positions are `[x, y, z]` with y on the terrain when a
  * heightfield is given.
  */
-import { type Entity, type WorldState, resolveAnchor, worldBounds } from "@buildparty/protocol";
+import { type Entity, type TerrainEdit, type WorldState, rampRegion, resolveAnchor, worldBounds } from "@buildparty/protocol";
 import {
   type AABBLike,
   type MutableVec3,
@@ -475,4 +475,115 @@ export function findSafeSpawn(hf: Heightfield, near: Vec2, obstacles: readonly A
     return [p[0], y, p[1]];
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Approach ramps
+// ---------------------------------------------------------------------------------------------
+
+export interface ApproachRampOptions {
+  /** Max running grade of the ramp in degrees (default 16; characters walk up to 40). */
+  maxGradeDeg?: number;
+  /** Full-weight (walkable) width of the ramp in metres (default 5). */
+  width?: number;
+  /** Soft edge on every side in metres (default 3). */
+  falloff?: number;
+  /** Longest ramp considered (m, default 160). */
+  maxLength?: number;
+  /** No ramp when the ground within the first 3 m is this close to the start height (m, default 0.25). */
+  tolerance?: number;
+  /** March step along the direction (m, default 0.5). */
+  step?: number;
+  /** Extend the ramp region back behind `start` (into the levelled pad) by this much (m, default 2). */
+  extendStart?: number;
+  /** The ramp only lands where the ground stays walkable this far beyond it (m, default 6). */
+  runout?: number;
+  /** Rise / run counted as walkable for the runout check (default 0.577, 30 degrees). */
+  walkableSlopeTan?: number;
+}
+
+export interface ApproachRamp {
+  /** Top/start of the ramp (the entrance), y = start height. */
+  from: MutableVec3;
+  /** Where the grade line meets the existing ground, y = ground height there. */
+  to: MutableVec3;
+  /** Horizontal length (m). */
+  length: number;
+  /** Running grade as rise / run. */
+  gradeTan: number;
+  /** "down" when the ground in front is lower than the start. */
+  direction: "down" | "up";
+  /** False when the line never met the ground within `maxLength` (the ramp stops in the air / in a cut). */
+  landed: boolean;
+  /** The `ramp` terrain edit to propose (protocol `TerrainEdit`). */
+  edit: Extract<TerrainEdit, { kind: "ramp" }>;
+}
+
+const r4n = (v: number) => {
+  const r = Math.round(v * 1e4) / 1e4;
+  return Object.is(r, -0) ? 0 : r;
+};
+
+/**
+ * Plan a graded approach from `start` (an entrance at the levelled height `start[1]`) along the XZ
+ * direction `dir` down (or up) to the existing ground: the straight grade line of slope
+ * `maxGradeDeg` is marched until it meets the terrain. Returns null when the ground in front is
+ * already flush with the start. The result's edit replays deterministically (it stores only the
+ * rounded end points); planning itself is a query.
+ */
+export function planApproachRamp(hf: Heightfield, start: Vec3Tuple, dir: Vec2, opts: ApproachRampOptions = {}): ApproachRamp | null {
+  const g = Math.tan(((opts.maxGradeDeg ?? 16) * Math.PI) / 180);
+  const width = opts.width ?? 5;
+  const falloff = opts.falloff ?? 3;
+  const maxLength = opts.maxLength ?? 160;
+  const tol = opts.tolerance ?? 0.25;
+  const step = opts.step ?? 0.5;
+  const dl = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1]) || 1;
+  const ux = dir[0] / dl, uz = dir[1] / dl;
+  const runout = opts.runout ?? 6;
+  const walkTan = opts.walkableSlopeTan ?? 0.577;
+  const [sx, y0, sz] = start;
+  const H = (d: number) => heightAt(hf, sx + ux * d, sz + uz * d);
+  /** The ground continues walkably (|rise / run| <= walkTan) for `runout` metres after d. */
+  const walkableFrom = (d: number) => {
+    for (let e = step; e <= runout + 1e-9; e += step) {
+      if (!isInsideTerrain(hf, sx + ux * (d + e), sz + uz * (d + e))) return true;
+      if (Math.abs(H(d + e) - H(d + e - step)) > walkTan * step) return false;
+    }
+    return true;
+  };
+  let flush = true;
+  for (let d = 0.5; d <= 3 + 1e-9; d += 0.5) if (Math.abs(H(d) - y0) > tol) flush = false;
+  if (flush && walkableFrom(3)) return null;
+  // Direction: is the ground ahead (2..2+runout m) mostly below or above the start?
+  let mean = 0, cnt = 0;
+  for (let d = 2; d <= 2 + runout + 1e-9; d += step) {
+    mean += H(d);
+    cnt++;
+  }
+  const down = mean / cnt < y0;
+  const s = down ? -1 : 1;
+  let end = maxLength;
+  let landed = false;
+  for (let d = step; d <= maxLength + 1e-9; d += step) {
+    const x = sx + ux * d, z = sz + uz * d;
+    if (!isInsideTerrain(hf, x, z)) {
+      end = d - step;
+      break;
+    }
+    const line = y0 + s * g * d;
+    const h = H(d);
+    // landed: the ground meets the grade line and stays walkable beyond it
+    if ((down ? h >= line : h <= line) && walkableFrom(d)) {
+      end = d;
+      landed = true;
+      break;
+    }
+  }
+  end = Math.max(step, end);
+  const from: MutableVec3 = [r4n(sx), r4n(y0), r4n(sz)];
+  const toY = landed ? H(end) : y0 + s * g * end;
+  const to: MutableVec3 = [r4n(sx + ux * end), r4n(toY), r4n(sz + uz * end)];
+  const edit: Extract<TerrainEdit, { kind: "ramp" }> = { kind: "ramp", region: rampRegion(from, to, width, falloff, opts.extendStart ?? 2), from, to, strength: 1, falloff };
+  return { from, to, length: r4n(end), gradeTan: r4n(Math.abs(to[1] - from[1]) / end), direction: down ? "down" : "up", landed, edit };
 }

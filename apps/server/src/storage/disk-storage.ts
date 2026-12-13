@@ -144,19 +144,54 @@ export class DiskWorldStorage implements WorldStorage {
 
   async deleteWorldDisk(locator: WorldDiskLocator): Promise<void> {
     this.disks.delete(locator.diskId);
+    // --- branching: a fork world lives on a BRANCH of its parent's disk (`<diskId>@<branch>`).
+    // Branches cannot be deleted individually, and deleting the disk would destroy the parent:
+    // never delete anything for a branch locator.
+    if (parseDiskLocator(locator.diskId).branch) return;
+    // --- end branching
     await this.storage.deleteDisk(locator.diskId);
   }
 
-  /** The world disk API for a disk (cached: one blob cache per disk). */
+  /**
+   * The world disk API for a disk (cached: one blob cache per disk). `<diskId>@<branch>` (a fork
+   * world on a storage branch) opens that branch; a malformed locator throws, it never falls back
+   * to the root.
+   */
   open(diskId: string): WorldDisk {
     let d = this.disks.get(diskId);
     if (!d) {
-      d = new WorldDisk(this.storage, { diskId }, { cache: { maxBytes: 32 * 1024 * 1024 } });
+      // --- branching: branch-aware locators
+      const loc = parseDiskLocator(diskId);
+      d = new WorldDisk(this.storage, loc.branch ? { diskId: loc.diskId, branch: loc.branch } : { diskId: loc.diskId }, { cache: { maxBytes: 32 * 1024 * 1024 } });
+      // --- end branching
       this.disks.set(diskId, d);
     }
     return d;
   }
 }
+
+// --- branching: world storage locators
+const BRANCH_NAME_RE = /^[A-Za-z0-9_-]{1,100}$/;
+
+/** `<diskId>` (root) or `<diskId>@<branch>`; strict: anything else throws. */
+export function parseDiskLocator(locator: string): { diskId: string; branch: string | null } {
+  const at = locator.indexOf("@");
+  if (at < 0) {
+    if (!locator) throw new Error("empty disk locator");
+    return { diskId: locator, branch: null };
+  }
+  const diskId = locator.slice(0, at);
+  const branch = locator.slice(at + 1);
+  if (!diskId || !BRANCH_NAME_RE.test(branch)) throw new Error("malformed disk locator");
+  return { diskId, branch };
+}
+
+export function formatDiskLocator(diskId: string, branch: string | null | undefined): string {
+  if (!branch) return diskId;
+  if (!BRANCH_NAME_RE.test(branch) || diskId.includes("@")) throw new Error("malformed disk locator");
+  return `${diskId}@${branch}`;
+}
+// --- end branching
 
 /** True when the storage can hold world content (revisions, blobs). */
 export function isDiskStorage(s: WorldStorage): s is DiskWorldStorage {

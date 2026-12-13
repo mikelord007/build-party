@@ -14,6 +14,8 @@ import type { BlobKind, WorldDisk } from "@buildparty/archil";
 import { getPrefab, searchAssets as searchCatalogue, listRecipes } from "@buildparty/procgen";
 import {
   type AddPrefabChange,
+  type AttributedProposal,
+  applyProposal,
   Change,
   type EntityContent,
   type JobRecord,
@@ -33,9 +35,11 @@ import { ToolError } from "../ai/provider.js";
 import type { AssetProvider } from "../assets-provider/provider.js";
 import type { ServerPrefabs } from "../world/prefabs.js";
 import type { BehaviourCompiler } from "./behaviour.js";
+import { behaviourReadTools, decodeDocChanges, docChanges, expandTemplateInput, type TemplateInput } from "./behaviour-tools.js";
 import { type ActArgsOf, ActArgs, type ActTool } from "./plan.js";
 import { type StepAnchorInfo, WorldView, aabbUnion } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
+import { alternativesFor } from "../alternatives/registry.js"; // --- branching/alternatives
 
 type V3 = [number, number, number];
 type Box = { min: V3; max: V3 };
@@ -173,6 +177,34 @@ function stepObstacles(ctx: ExecCtx, exclude: string): Box[] {
   return out;
 }
 
+/**
+ * The world as it will be once this job's finished steps commit: the pinned state plus every
+ * completed step's additions (prefabs expanded by the server registry) and edits, applied with the
+ * real protocol engine. Behaviours and checks on things an earlier step created resolve against it.
+ * A step whose changes do not apply cleanly is left out (its own commit will report the problem).
+ */
+export function provisionalState(ctx: ExecCtx): WorldState {
+  let st = ctx.view.state;
+  for (const [sid, o] of ctx.outputs) {
+    if (sid === ctx.stepId) continue;
+    const changes: Change[] = [...o.adds.map((e) => ({ op: "add", entity: e }) as Change), ...(o.prefabAdds as Change[]), ...o.changes.filter((c) => c.op !== "terrain.edit")];
+    if (changes.length === 0) continue;
+    const p = {
+      schemaVersion: 1,
+      operationId: `op-prov-${h(`${ctx.job.jobId}|${sid}`, 16)}`,
+      worldId: ctx.job.worldId,
+      branchId: ctx.job.branchId,
+      baseRevision: st.revision,
+      reads: [],
+      changes,
+      actor: { userId: ctx.job.creatorId, role: "builder", via: "agent", jobId: ctx.job.jobId },
+    } as unknown as AttributedProposal;
+    const r = applyProposal(st, p, { prefabs: ctx.prefabs.resolve });
+    if (r.ok) st = r.state;
+  }
+  return st;
+}
+
 function anchorInfo(position: V3, yawDeg: number | null, rootIds: string[], anchors: Record<string, V3>, bounds: Box | null): StepAnchorInfo {
   return { position, yawDeg, rootIds, anchors, bounds };
 }
@@ -197,8 +229,14 @@ function terrainEditArea(c: Change): number {
   if (r.min && r.max) return Math.abs((r.max[0]! - r.min[0]!) * (r.max[1]! - r.min[1]!));
   const pts = (r as { points?: number[][] }).points;
   if (pts?.length) {
-    const xs = pts.map((p) => p[0]!), zs = pts.map((p) => p[1]!);
-    return (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
+    // True (shoelace) area: a rotated footprint or a long diagonal approach ramp has a far larger
+    // axis-aligned box than the ground it actually reshapes.
+    let twice = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i]!, q = pts[(i + 1) % pts.length]!;
+      twice += p[0]! * q[1]! - q[0]! * p[1]!;
+    }
+    return Math.abs(twice) / 2;
   }
   if (r.halfExtents) return 4 * r.halfExtents[0]! * (r.halfExtents[1] ?? r.halfExtents[0]!);
   return 0;
@@ -232,7 +270,8 @@ const generateStructure: Exec<"generateStructure"> = async (a, ctx) => {
   const { r, files } = await runWorker(ctx, "generateStructure", {
     recipe: { kind: a.kind, ...(a.seed !== undefined ? { seed: a.seed } : {}), params: a.params },
     rootId,
-    placement: worker,
+    // Without levelling there is no pad to grade an approach from, so no ramp / approach path.
+    placement: a.levelGround ? worker : { ...worker, approach: false as const },
     lods: true,
     preview: false,
   });
@@ -243,19 +282,23 @@ const generateStructure: Exec<"generateStructure"> = async (a, ctx) => {
   if (!out.adds[0]?.tags.includes(a.kind) && out.adds[0] && out.adds[0].tags.length < 16) out.adds[0] = { ...out.adds[0], tags: [...out.adds[0].tags, a.kind.slice(0, 32)] };
   out.rootIds = [res.rootId];
   out.assets = files.map((f) => ({ hash: f.hash, kind: f.kind }));
-  out.files = { entities: res.files.entities.sha256, model: res.files.model.sha256 };
+  out.files = { entities: res.files.entities.sha256, model: res.files.model.sha256, recipe: res.files.recipe.sha256 };
   const bounds = boxOf(res.bounds.world);
   const anchors: Record<string, V3> = {};
   for (const [k, v] of Object.entries(res.anchors)) anchors[k] = [v.position[0], v.position[1], v.position[2]];
   out.anchor = anchorInfo([res.transform.position[0], res.transform.position[1], res.transform.position[2]], res.placement?.yawDeg ?? null, out.rootIds, anchors, bounds);
   out.reads = [spatialRead(bounds)];
-  const flatten = a.levelGround && res.placement?.foundation?.needsLevelling ? res.placement.foundation.flatten : null;
-  if (flatten) {
-    out.changes.push(flatten as Change);
-    if (terrainEditArea(flatten as Change) > LARGE_TERRAIN_M2) out.flags.largeTerrain = true;
+  // Commit every terrain edit placement proposed (foundation flatten, graded approach ramp, path
+  // paint, ...), in order: the model (and its draped approach path) was built on exactly that ground.
+  const terrainEdits = a.levelGround ? ((res.placement?.terrainEdits ?? []) as Change[]) : [];
+  const flatten = terrainEdits.some((c) => c.op === "terrain.edit" && c.edit.kind === "flatten");
+  const ramp = terrainEdits.some((c) => c.op === "terrain.edit" && c.edit.kind === "ramp");
+  for (const c of terrainEdits) {
+    out.changes.push(c);
+    if (terrainEditArea(c) > LARGE_TERRAIN_M2) out.flags.largeTerrain = true;
   }
   const overlaps = res.placement?.overlaps ?? [];
-  out.summary = `${prettyKind(a.kind)} with ${res.entityCount} parts at ${pl.label} (${res.stats.triangles} triangles)${flatten ? ", ground levelled" : ""}${overlaps.length ? `; overlaps ${overlaps.map((o) => o.name).join(", ")}` : ""}`;
+  out.summary = `${prettyKind(a.kind)} with ${res.entityCount} parts at ${pl.label} (${res.stats.triangles} triangles)${flatten ? ", ground levelled" : ""}${ramp && res.placement?.approach ? `, ${Math.round(res.placement.approach.lengthM)} m approach ramp` : ""}${overlaps.length ? `; overlaps ${overlaps.map((o) => o.name).join(", ")}` : ""}`;
   if (overlaps.length) throw new ToolError("placementOverlap", `the ${a.kind} would overlap ${overlaps.map((o) => `${o.name} (${o.id})`).join(", ")}`, { hint: "move it (relation/distance) or pick a clear spot", details: { overlaps, position: pl.position } });
   out.worker = { jobId: r.jobId, ms: r.ms, outcome: r.outcome };
   return out;
@@ -349,17 +392,23 @@ const placePrefab: Exec<"placePrefab"> = async (a, ctx) => {
     throw new ToolError("prefabNotFound", `no library prefab '${a.prefab}'`, { hint: hits.length ? `closest: ${hits.join(", ")}` : "use searchAssets" });
   }
   const pl = ctx.view.resolvePlacement(a.place);
-  const out = emptyOutput("placePrefab", `Placing ${a.count > 1 ? `${a.count} ` : "a "}${info.name.toLowerCase()}${a.count > 1 ? "s" : ""}`, ctx.head.revision);
+  // `places`: one placement per instance (spread out); otherwise a grid of `count` around `place`.
+  const spread = a.places?.map((p) => ctx.view.resolvePlacement(p)) ?? null;
+  const count = spread ? spread.length : a.count;
+  const out = emptyOutput("placePrefab", `Placing ${count > 1 ? `${count} ` : "a "}${info.name.toLowerCase()}${count > 1 ? "s" : ""}`, ctx.head.revision);
   const boxes: Box[] = [];
-  const yaw = pl.faceToward ? (Math.atan2(pl.faceToward[0] - pl.position[0], pl.faceToward[1] - pl.position[2]) * 180) / Math.PI : (pl.yawDeg ?? 0);
-  const cols = Math.ceil(Math.sqrt(a.count));
-  for (let i = 0; i < a.count; i++) {
+  const yawOf = (q: typeof pl) => (q.faceToward ? (Math.atan2(q.faceToward[0] - q.position[0], q.faceToward[1] - q.position[2]) * 180) / Math.PI : (q.yawDeg ?? 0));
+  let yaw = yawOf(pl);
+  const cols = Math.ceil(Math.sqrt(count));
+  for (let i = 0; i < count; i++) {
     const gx = (i % cols) - (cols - 1) / 2;
-    const gz = Math.floor(i / cols) - (Math.ceil(a.count / cols) - 1) / 2;
-    const x = pl.position[0] + gx * a.spacing;
-    const z = pl.position[2] + gz * a.spacing;
+    const gz = Math.floor(i / cols) - (Math.ceil(count / cols) - 1) / 2;
+    const at = spread?.[i];
+    if (at) yaw = yawOf(at);
+    const x = at ? at.position[0] : pl.position[0] + gx * a.spacing;
+    const z = at ? at.position[2] : pl.position[2] + gz * a.spacing;
     const y = ctx.view.groundY(x, z);
-    const id = idFor(ctx.job.jobId, ctx.stepId, a.count > 1 ? String(i + 1) : "");
+    const id = idFor(ctx.job.jobId, ctx.stepId, count > 1 ? String(i + 1) : "");
     const tpl = ctx.prefabs.resolve(a.prefab, a.params as never, { rootId: id });
     if (!tpl) throw new ToolError("prefabInvalid", `prefab ${a.prefab} rejected the parameters ${JSON.stringify(a.params).slice(0, 120)}`);
     out.prefabAdds.push({
@@ -368,7 +417,7 @@ const placePrefab: Exec<"placePrefab"> = async (a, ctx) => {
       parent: null,
       prefab: a.prefab,
       ...(Object.keys(a.params).length ? { params: a.params as never } : {}),
-      ...(a.name ? { name: a.count > 1 ? `${a.name} ${i + 1}`.slice(0, 80) : a.name } : {}),
+      ...(a.name ? { name: count > 1 ? `${a.name} ${i + 1}`.slice(0, 80) : a.name } : {}),
       offset: { position: [x, y, z], rotation: yawQuat(yaw), scale: [1, 1, 1] },
     });
     out.rootIds.push(id);
@@ -377,9 +426,11 @@ const placePrefab: Exec<"placePrefab"> = async (a, ctx) => {
     boxes.push({ min: [x - s[0] / 2, y, z - s[2] / 2], max: [x + s[0] / 2, y + s[1], z + s[2] / 2] });
   }
   const bounds = aabbUnion(boxes);
-  out.anchor = anchorInfo(pl.position, yaw, out.rootIds, {}, bounds);
-  if (bounds) out.reads = [spatialRead(bounds, 0.25)];
-  out.summary = `${a.count} x ${info.name} at ${pl.label}`;
+  out.anchor = anchorInfo(spread ? (bounds ? [(bounds.min[0] + bounds.max[0]) / 2, pl.position[1], (bounds.min[2] + bounds.max[2]) / 2] : pl.position) : pl.position, yaw, out.rootIds, {}, bounds);
+  // Spread instances read only their own footprints (not the whole area between them).
+  if (spread) out.reads = boxes.map((b) => spatialRead(b, 0.25));
+  else if (bounds) out.reads = [spatialRead(bounds, 0.25)];
+  out.summary = spread ? `${count} x ${info.name} spread out (${spread.map((p) => p.label).filter((l, i, all) => all.indexOf(l) === i).join(", ")})` : `${count} x ${info.name} at ${pl.label}`;
   return out;
 };
 
@@ -512,24 +563,74 @@ const editEntities: Exec<"editEntities"> = async (a, ctx) => {
   return out;
 };
 
+const TEMPLATE_LABELS: Record<string, string> = {
+  drawbridge: "Rigging the drawbridge",
+  patrolCircle: "Setting a patrol route",
+  friendlyMount: "Making it rideable",
+  grantFlight: "Adding a flight switch",
+  treasureHunt: "Setting up a treasure hunt",
+  frozenLake: "Freezing the lake",
+  race: "Setting up a race",
+  obstacleCourse: "Setting up an obstacle course",
+  farm: "Setting up a farm game",
+  amusementRide: "Starting the ride",
+  npcQuest: "Adding a quest",
+  teamCapture: "Setting up a team game",
+};
+
+function attachChange(out: StepOutput, committed: WorldState, provisional: WorldState, id: string, key: string, ref: string, params: Record<string, unknown>): void {
+  if (getEntity(provisional, id)?.behaviours.some((b) => b.key === key)) out.changes.push({ op: "behaviour.detach", id, key });
+  out.changes.push({ op: "behaviour.attach", id, behaviour: { key, ref: ref as `sha256:${string}`, params: params as never, enabled: true } });
+  out.inverse.push({ op: "behaviour.detach", id, key });
+  // Reads only for entities that are already committed (ones an earlier step of this job creates cannot have changed).
+  const ent = getEntity(committed, id);
+  if (ent) out.reads.push({ id, field: "behaviours", version: ent.fieldVersions.behaviours });
+}
+
+/** Template form: expand a game-sdk template, compile every document it produces, attach + set rules. */
+async function attachTemplate(a: TemplateInput, ctx: ExecCtx): Promise<StepOutput> {
+  const provisional = provisionalState(ctx);
+  const view = ctx.view.withState(provisional);
+  const { expansion } = expandTemplateInput(a, view, ctx.lastJob?.roots ?? []);
+  const out = emptyOutput("attachBehaviour", TEMPLATE_LABELS[a.template] ?? "Adding gameplay", ctx.head.revision);
+  const refs = new Map<object, string>();
+  const names = new Set<string>();
+  for (const b of expansion.behaviours) {
+    let ref = refs.get(b.doc);
+    if (!ref) {
+      // The real SDK compiler (validation, static checks, budgets); diagnostics feed the repair loop.
+      const compiled = await ctx.behaviours.compile({ kind: b.doc.name, params: {}, document: b.doc });
+      await ctx.disk.putBlob("behaviour", compiled.bytes, { mime: "application/json" });
+      ref = compiled.ref;
+      refs.set(b.doc, ref);
+      if (!out.assets.some((x) => x.hash === ref)) out.assets.push({ hash: ref, kind: "behaviour" });
+    }
+    names.add(b.doc.name);
+    attachChange(out, ctx.view.state, provisional, b.entityId, b.key, ref, b.params);
+  }
+  const rules = docChanges("rules", provisional, Object.entries(expansion.rules).map(([field, value]) => ({ field, value })));
+  const env = docChanges("environment", provisional, Object.entries(expansion.environment).map(([field, value]) => ({ field, value })));
+  out.changes.push(...rules.changes, ...env.changes);
+  out.inverse.push(...rules.inverse, ...env.inverse);
+  const touched = [...new Set(expansion.behaviours.map((b) => b.entityId))];
+  out.rootIds = touched;
+  const ruleText = Object.entries(expansion.rules).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ");
+  out.summary = `${a.template}: ${expansion.behaviours.length} behaviour(s) [${[...names].join(", ")}] on ${touched.length} object(s), compiled by the game SDK${ruleText ? `; rules ${ruleText}` : ""}`.slice(0, 400);
+  return out;
+}
+
 const attachBehaviour: Exec<"attachBehaviour"> = async (a, ctx) => {
-  const ids = ctx.view.resolveTargets(a.target, ctx.lastJob?.roots ?? []);
+  if ("template" in a) return attachTemplate(a as TemplateInput, ctx);
+  const provisional = provisionalState(ctx);
+  const ids = ctx.view.withState(provisional).resolveTargets(a.target, ctx.lastJob?.roots ?? []);
   const compiled = await ctx.behaviours.compile({ kind: a.behaviour.kind, params: a.behaviour.params, ...(a.behaviour.document !== undefined ? { document: a.behaviour.document } : {}) });
   await ctx.disk.putBlob("behaviour", compiled.bytes, { mime: "application/json" });
   const out = emptyOutput("attachBehaviour", `Adding a ${prettyKind(a.behaviour.kind)} behaviour`, ctx.head.revision);
-  const key = a.key ?? a.behaviour.kind.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) ?? "behaviour";
-  for (const id of ids) {
-    const ent = getEntity(ctx.view.state, id)!;
-    if (ent.behaviours.some((b) => b.key === key)) {
-      out.changes.push({ op: "behaviour.detach", id, key });
-    }
-    out.changes.push({ op: "behaviour.attach", id, behaviour: { key, ref: compiled.ref as `sha256:${string}`, params: a.behaviour.params, enabled: true } });
-    out.inverse.push({ op: "behaviour.detach", id, key });
-    out.reads.push({ id, field: "behaviours", version: ent.fieldVersions.behaviours });
-  }
+  const key = a.key ?? (a.behaviour.kind.replace(/[^A-Za-z0-9_-]/g, "").replace(/^[^a-z]+/, "").slice(0, 32) || "behaviour");
+  for (const id of ids) attachChange(out, ctx.view.state, provisional, id, key, compiled.ref, a.behaviour.params);
   out.assets = [{ hash: compiled.ref, kind: "behaviour" }];
   out.rootIds = ids;
-  out.summary = `${a.behaviour.kind} on ${ids.length} object(s)${compiled.builtin ? "" : " (opaque document; compiled by the pass-through stub)"}`;
+  out.summary = `${a.behaviour.kind} on ${ids.length} object(s)${compiled.builtin ? " (built-in hook)" : " (document compiled by the game SDK)"}`;
   return out;
 };
 
@@ -546,15 +647,18 @@ function docSetter(which: "environment" | "rules"): Exec<"setRules"> {
   return async (a, ctx) => {
     const doc = which === "environment" ? ctx.view.state.environment : ctx.view.state.rules;
     const out = emptyOutput(which === "rules" ? "setRules" : "setEnvironment", which === "rules" ? "Changing the game rules" : "Changing the sky and weather", ctx.head.revision);
-    for (const c of a.changes) {
+    const fields = decodeDocChanges(a.changes as Array<{ field: string; value?: unknown; valueJson?: string }>);
+    for (const c of fields) {
       if (!resolveDocPath(which, c.field)) throw new ToolError("invalidField", `${which} has no settable field '${c.field}'`);
       const before = docValue(doc, c.field);
       const change = Change.safeParse({ op: which === "rules" ? "rules.set" : "env.set", field: c.field, before, value: c.value });
       if (!change.success) throw new ToolError("invalidValue", `${c.field}: ${change.error.issues[0]?.message ?? "invalid"}`);
-      out.changes.push(change.data);
-      out.inverse.push({ op: which === "rules" ? "rules.set" : "env.set", field: c.field, value: before } as Change);
     }
-    out.summary = a.changes.map((c) => `${c.field} = ${JSON.stringify(c.value).slice(0, 40)}`).join(", ");
+    // Values are checked against the protocol schema of each path (typed diagnostics for the repair loop).
+    const checked = docChanges(which, ctx.view.state, fields);
+    out.changes.push(...checked.changes);
+    out.inverse.push(...checked.inverse);
+    out.summary = fields.map((c) => `${c.field} = ${JSON.stringify(c.value).slice(0, 40)}`).join(", ");
     return out;
   };
 }
@@ -582,10 +686,37 @@ const undoLastJob: Exec<"undoLastJob"> = async (_a, ctx) => {
   return out;
 };
 
+const TARGET_TAGS = new Set(["checkpoint", "chest", "treasure"]);
+
+/**
+ * Gameplay targets of the steps under test at their real world positions (the job's provisional
+ * state): the checkpoint / collectible / chest parts a step built, otherwise each root it created.
+ */
+function reachabilityTargets(ctx: ExecCtx, stepIds: string[], structureId: string | undefined): Array<{ id: string; position: V3 }> {
+  const st = provisionalState(ctx);
+  const roots = [...new Set([...stepIds.flatMap((s) => ctx.outputs.get(s)?.rootIds ?? []), ...(structureId ? [structureId] : [])])];
+  const out: Array<{ id: string; position: V3 }> = [];
+  for (const r of roots) {
+    if (!st.entities[r]) continue;
+    const tree = entityTree(st, r);
+    const marked = tree.filter((id) => {
+      const e = st.entities[id]!;
+      return e.type === "checkpoint" || e.type === "collectible" || e.tags.some((t) => TARGET_TAGS.has(t));
+    });
+    const top = marked.filter((id) => !marked.includes(st.entities[id]!.parent ?? ""));
+    for (const id of top.length ? top : [r]) {
+      const p = worldTransform(st, id).position;
+      out.push({ id, position: [p[0], p[1], p[2]] });
+    }
+  }
+  return out.slice(0, 64);
+}
+
 const simulate: Exec<"simulate"> = async (a, ctx) => {
   const inputs: Record<string, Uint8Array> = {};
   const entityFiles: string[] = [];
   const instanceFiles: Array<{ path: string; radius: number; height: number }> = [];
+  const recipes: NonNullable<ToolArgs<"simulate">["scene"]>["recipes"] = [];
   const stepIds = [...(a.subject && !a.subject.startsWith("entity:") && !a.subject.startsWith("tag:") ? [a.subject] : []), ...a.include];
   let structureId: string | undefined = a.subject?.startsWith("entity:") ? a.subject.slice(7) : undefined;
   if (a.subject?.startsWith("tag:")) {
@@ -596,7 +727,12 @@ const simulate: Exec<"simulate"> = async (a, ctx) => {
     const o = ctx.outputs.get(sid);
     if (!o) throw new ToolError("stepNotReady", `simulate needs step ${sid}; add it to dependsOn`);
     if (sid === a.subject) structureId = o.rootIds[0];
-    if (o.files["entities"]) {
+    // Uncommitted mesh-proxy colliders (a race track's draped deck) cannot be resolved by the worker
+    // from the pinned world, so walking tests rebuild the structure from its recipe in place.
+    if ((a.test === "reachability" || a.test === "trackDriveable") && o.tool === "generateStructure" && o.files["recipe"] && o.anchor && (a.test === "trackDriveable" || o.adds.some((e) => e.collision.shape.kind === "meshProxy"))) {
+      const recipe = JSON.parse(new TextDecoder().decode(await ctx.disk.getBlob(o.files["recipe"], "recipe"))) as NonNullable<typeof recipes>[number]["recipe"];
+      recipes!.push({ recipe, rootId: o.rootIds[0]!, position: o.anchor.position, yawDeg: o.anchor.yawDeg ?? 0, poses: {} });
+    } else if (o.files["entities"]) {
       const p = `in/${sid}-entities.json`;
       inputs[p] = await ctx.disk.getBlob(o.files["entities"]);
       entityFiles.push(p);
@@ -608,7 +744,7 @@ const simulate: Exec<"simulate"> = async (a, ctx) => {
       instanceFiles.push({ path: p, radius: 0.6, height: 4 });
     }
   }
-  let scene: ToolArgs<"simulate">["scene"] = { entityFiles, instanceFiles, includeWorld: true };
+  let scene: ToolArgs<"simulate">["scene"] = { entityFiles, instanceFiles, recipes, includeWorld: true };
   // This job's terrain edits (e.g. a levelled castle foundation) are not committed yet, so the world
   // revision would test the un-levelled ground. Simulate inline: pinned terrain + pending edits, and
   // the committed objects around the subject as an entity file.
@@ -639,7 +775,7 @@ const simulate: Exec<"simulate"> = async (a, ctx) => {
       inputs["in/world-entities.json"] = new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, kind: "entity-tree", rootId: contents[0]!.id, entities: contents, models: {} }));
       entityFiles.push("in/world-entities.json");
     }
-    scene = { entityFiles, instanceFiles, includeWorld: false, terrain: { descriptor: st.terrain.descriptor, edits } };
+    scene = { entityFiles, instanceFiles, recipes, includeWorld: false, terrain: { descriptor: st.terrain.descriptor, edits } };
   }
   let args: ToolArgs<"simulate">;
   switch (a.test) {
@@ -651,17 +787,24 @@ const simulate: Exec<"simulate"> = async (a, ctx) => {
       break;
     case "reachability": {
       const spawn = ctx.view.resolvePlace(a.from ?? "player").position;
-      const targets = stepIds.flatMap((s) => (ctx.outputs.get(s)?.rootIds ?? []).map((id) => ({ id, position: ctx.outputs.get(s)!.anchor?.position ?? spawn })));
-      args = { test: "reachability", scene, spawn, ...(targets.length ? { targets } : {}) };
+      const targets = reachabilityTargets(ctx, stepIds, structureId);
+      const far = targets.reduce((m, t) => Math.max(m, Math.hypot(t.position[0] - spawn[0], t.position[2] - spawn[2])), 0);
+      args = { test: "reachability", scene, spawn, ...(targets.length ? { targets } : {}), maxRadius: Math.min(400, Math.max(30, Math.ceil(far + 12))) };
       break;
     }
+    case "trackDriveable":
+      // A kart drives the centre line through the ordered checkpoints (the track is rebuilt from
+      // this job's recipe above, so its uncommitted colliders and checkpoints are in the scene).
+      if (!recipes!.length) throw new ToolError("invalidInput", "trackDriveable needs subject: the step that generated the race-track");
+      args = { test: "trackDriveable", scene, ...(structureId ? { trackId: structureId } : {}), laps: 1, maxSeconds: 240 };
+      break;
     case "bridgeClearance":
       args = { test: "bridgeClearance", scene, from: ctx.view.resolvePlace(a.from ?? "player").position, to: ctx.view.resolvePlace(a.to ?? "hit").position };
       break;
   }
   const { r } = await runWorker(ctx, "simulate", args, inputs, { inlineWorld: inline });
   const res = r.result!;
-  const out = emptyOutput("simulate", `Checking ${a.test === "entranceUsable" ? "the entrance is clear" : a.test === "reachability" ? "everything can be reached" : a.test === "spawnSafe" ? "players can stand there safely" : "the crossing works"}`, ctx.head.revision);
+  const out = emptyOutput("simulate", `Checking ${a.test === "entranceUsable" ? "the entrance is clear" : a.test === "reachability" ? "everything can be reached" : a.test === "spawnSafe" ? "players can stand there safely" : a.test === "trackDriveable" ? "a kart can drive the track" : "the crossing works"}`, ctx.head.revision);
   out.check = { test: a.test, pass: res.pass, reason: res.reason, metrics: res.metrics };
   out.summary = `${a.test}: ${res.pass ? "pass" : "FAIL"} - ${res.reason}`.slice(0, 400);
   out.worker = { jobId: r.jobId, ms: r.ms, outcome: r.outcome };
@@ -709,14 +852,36 @@ const proposeChanges: Exec<"proposeChanges"> = async (a, ctx) => {
   return out;
 };
 
+// --- branching/alternatives: requestAlternatives -> src/alternatives (held-aside variants, never applied here).
 const requestAlternatives: Exec<"requestAlternatives"> = async (a, ctx) => {
   const out = emptyOutput("requestAlternatives", "Considering alternatives", ctx.head.revision);
-  out.flags.needsConfirmation = true;
-  out.check = { test: "alternatives", pass: false, reason: "notAvailable", metrics: { requested: a.count } };
-  out.note = "Generating several alternative versions is not available yet; I can build one version for you to preview and adjust.";
-  out.summary = "alternatives: not available yet (typed result, nothing generated)";
-  return out;
+  const service = alternativesFor(ctx.workspaces);
+  if (!service) {
+    out.flags.needsConfirmation = true;
+    out.check = { test: "alternatives", pass: false, reason: "notAvailable", metrics: { requested: a.count } };
+    out.note = "Generating several alternative versions is not available on this server; I can build one version for you to preview and adjust.";
+    out.summary = "alternatives: not available (typed result, nothing generated)";
+    return out;
+  }
+  // Subject: the latest structure this job built (kind + where it stands).
+  const subject = [...ctx.outputs.values()].reverse().find((o) => o.tool === "generateStructure" && o.anchor);
+  const kind = subject?.adds[0]?.tags.find((t) => /^[a-z][a-z0-9-]{0,31}$/.test(t) && !["ghost", "pending"].includes(t));
+  if (!subject?.anchor || !kind) throw new ToolError("alternativesNeedSubject", "build the structure first, then ask for alternatives of it", { hint: "run generateStructure in an earlier step" });
+  try {
+    const set = await service.startForJob({ jobId: ctx.job.jobId, userId: ctx.job.creatorId, worldId: ctx.job.worldId, branchId: ctx.job.branchId, kind, count: a.count, target: { position: subject.anchor.position, ...(subject.anchor.yawDeg !== null ? { yawDeg: subject.anchor.yawDeg } : {}) } });
+    out.flags.expensive = true;
+    out.check = { test: "alternatives", pass: true, reason: "started", metrics: { setId: set.id, requested: a.count, mode: service.mode } };
+    out.note = `Generating ${set.variants.length} alternatives side by side; they are held aside (not in the world) until you choose one.`;
+    out.summary = `alternatives: set ${set.id} started (${set.variants.length} variants, ${service.mode === "archil" ? "Archil sandbox forks" : "local parallel runners"})`;
+    return out;
+  } catch (err) {
+    const e = err as { status?: number; code?: string; message?: string };
+    if (e.code === "highCostConfirmationRequired") throw new ToolError("highCostConfirmationRequired", "alternatives need the high-cost confirmation on the request", { hint: "resubmit with confirmHighCost: true" });
+    if (e.code === "rateLimited") throw new ToolError("quotaExceeded", e.message ?? "daily alternatives quota reached");
+    throw new ToolError("alternativesFailed", (e.message ?? String(err)).slice(0, 300), { retryable: false });
+  }
 };
+// --- end branching/alternatives
 
 export const ACT_TOOL_DEFS: { [K in ActTool]: ActToolDef<K> } = {
   generateStructure: { name: "generateStructure", permission: "generate", costly: false, args: ActArgs.generateStructure, publicLabel: (a) => `Building a ${prettyKind(a.kind)}`, execute: generateStructure },
@@ -726,7 +891,7 @@ export const ACT_TOOL_DEFS: { [K in ActTool]: ActToolDef<K> } = {
   generateModel: { name: "generateModel", permission: "generate", costly: true, args: ActArgs.generateModel, publicLabel: () => "Generating a custom 3D model", execute: generateModel },
   optimiseModel: { name: "optimiseModel", permission: "generate", costly: false, args: ActArgs.optimiseModel, publicLabel: () => "Optimising a model", execute: optimiseModel },
   editEntities: { name: "editEntities", permission: "propose", costly: false, args: ActArgs.editEntities, publicLabel: (a) => (a.edits.some((e) => e.delete) ? "Removing objects" : "Editing objects"), execute: editEntities },
-  attachBehaviour: { name: "attachBehaviour", permission: "propose", costly: false, args: ActArgs.attachBehaviour, publicLabel: (a) => `Adding a ${prettyKind(a.behaviour.kind)} behaviour`, execute: attachBehaviour },
+  attachBehaviour: { name: "attachBehaviour", permission: "propose", costly: false, args: ActArgs.attachBehaviour, publicLabel: (a) => ("template" in a ? (TEMPLATE_LABELS[a.template] ?? "Adding gameplay") : `Adding a ${prettyKind(a.behaviour.kind)} behaviour`), execute: attachBehaviour },
   setRules: { name: "setRules", permission: "propose", costly: false, args: ActArgs.setRules, publicLabel: () => "Changing the game rules", execute: docSetter("rules") },
   setEnvironment: { name: "setEnvironment", permission: "propose", costly: false, args: ActArgs.setEnvironment, publicLabel: () => "Changing the sky and weather", execute: docSetter("environment") as unknown as Exec<"setEnvironment"> },
   undoLastJob: { name: "undoLastJob", permission: "propose", costly: false, args: ActArgs.undoLastJob, publicLabel: () => "Undoing an earlier agent change", execute: undoLastJob },
@@ -743,6 +908,10 @@ export const ACT_TOOL_DEFS: { [K in ActTool]: ActToolDef<K> } = {
 const P = z.strictObject({ x: z.number(), z: z.number() });
 
 export function readTools(getView: () => WorldView): AnyToolSpec[] {
+  return [...worldReadTools(getView), ...behaviourReadTools(getView)];
+}
+
+function worldReadTools(getView: () => WorldView): AnyToolSpec[] {
   const describe = (v: WorldView, id: string) => {
     const e = v.state.entities[id]!;
     const b = worldBounds(v.state, id);

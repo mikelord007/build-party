@@ -21,7 +21,8 @@ const nonNegNum = z.coerce.number().min(0);
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   HOSTED: bool.default(false),
-  HOST: z.string().min(1).default("0.0.0.0"),
+  /** Bind address. Unset = 127.0.0.1 (loopback only), or 0.0.0.0 in hosted mode; see config.ts. */
+  HOST: z.string().min(1).optional(),
   PORT: port.default(2567),
   APP_ORIGIN: z.url().optional(),
   ALLOWED_ORIGINS: z.string().optional(),
@@ -65,6 +66,11 @@ export const EnvSchema = z.object({
   JOB_LEASE_TTL_SEC: posInt.default(30),
   DAILY_SPEND_CAP_PER_USER_USD: nonNegNum.default(5),
   DAILY_SPEND_CAP_GLOBAL_USD: nonNegNum.default(100),
+  /** Submits estimated above this many USD, or above this many expensive generations, need `confirmHighCost`. */
+  HIGH_COST_CONFIRM_USD: nonNegNum.default(1),
+  HIGH_COST_CONFIRM_GENERATIONS: z.coerce.number().int().min(0).default(2),
+  /** Estimated cost of one expensive asset generation (text-to-3D model), for estimates and the spend ledger. */
+  ASSET_GENERATION_COST_USD: nonNegNum.default(0.25),
 });
 export type ParsedEnv = z.infer<typeof EnvSchema>;
 

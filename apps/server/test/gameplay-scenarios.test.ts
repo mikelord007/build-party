@@ -132,6 +132,9 @@ describe("gameplay scenarios (real room + SDK clients)", () => {
     // Return to build restores the exact pre-round overlay (players, visibility, items, movers).
     A.send("round.return", {});
     await waitFor(() => B.room.state.round.stage === "lobby", 5_000, "lobby");
+    // A few ticks later too: an event raised on the round's last tick (the chest's "open" signal is
+    // delivered one tick after the claim) must not swing the lid in build mode after the return.
+    await sleep(300);
     expect(roomOf(A).gameplayHost.session.overlayHash()).toBe(preHash);
     expect(state(s, w.worldId).revision).toBe(rev0);
   });

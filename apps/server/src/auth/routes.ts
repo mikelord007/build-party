@@ -104,6 +104,8 @@ export function authRoutes(ctx: AppContext): Router {
       await ctx.audit(c, req, { action: "profile.updated", targetType: "user", targetId: a.user.id, details: { fields: Object.keys(body) } });
       return u;
     });
+    // Live: every room this user is in updates their name / colour / avatar for everyone.
+    ctx.services?.bus.profileChanged({ userId: user.id, displayName: user.displayName, avatarColour: user.avatarColour, avatar: user.avatar });
     res.json(profileOf(user));
   });
 

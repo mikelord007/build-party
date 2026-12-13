@@ -371,6 +371,18 @@ function regionRect(region: TerrainEdit["region"]): [number, number, number, num
   return [a, b, c, d];
 }
 
+/**
+ * Height of a ramp's grade line at the projection of (x, z) onto from->to, clamped to the ends.
+ * Only + - * / min max: deterministic across runtimes.
+ */
+export function rampHeightAt(from: readonly number[], to: readonly number[], x: number, z: number): number {
+  const dx = (to[0] as number) - (from[0] as number);
+  const dz = (to[2] as number) - (from[2] as number);
+  const l2 = dx * dx + dz * dz;
+  const t = l2 > 0 ? Math.min(1, Math.max(0, ((x - (from[0] as number)) * dx + (z - (from[2] as number)) * dz) / l2)) : 0;
+  return (from[1] as number) + ((to[1] as number) - (from[1] as number)) * t;
+}
+
 /** Apply one region edit, returning a new heightfield (input untouched). Deterministic. */
 export function applyTerrainEdit(hf: Heightfield, edit: TerrainEdit): Heightfield {
   const n = hf.resolution;
@@ -431,6 +443,14 @@ export function applyTerrainEdit(hf: Heightfield, edit: TerrainEdit): Heightfiel
         for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) sum += sampleAt(hf, s.i + di, s.j + dj);
         const h = src[s.idx] as number;
         heights[s.idx] = h + (sum / 9 - h) * s.w * edit.strength;
+      }
+      break;
+    }
+    case "ramp": {
+      for (const s of weights) {
+        const [x, z] = samplePosition(hf, s.i, s.j);
+        const h = src[s.idx] as number;
+        heights[s.idx] = h + (rampHeightAt(edit.from, edit.to, x, z) - h) * s.w * edit.strength;
       }
       break;
     }

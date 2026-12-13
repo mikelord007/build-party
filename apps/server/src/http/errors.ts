@@ -1,39 +1,12 @@
+import type { ApiErrorCode as ProtocolApiErrorCode } from "@buildparty/protocol";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
 
-/** Machine-readable error codes returned in `{ error: { code, message, details? } }`. */
-export type ApiErrorCode =
-  | "invalidRequest"
-  | "invalidJson"
-  | "unsupportedMediaType"
-  | "payloadTooLarge"
-  | "unauthenticated"
-  | "sessionExpired"
-  | "forbidden"
-  | "notFound"
-  | "worldNotFound"
-  | "releaseNotFound"
-  | "memberNotFound"
-  | "inviteNotFound"
-  | "inviteExpired"
-  | "inviteRevoked"
-  | "inviteUsedUp"
-  | "recoveryLinkInvalid"
-  | "recoveryLinkUsed"
-  | "recoveryLinkExpired"
-  | "notAnOwner"
-  | "ownerCannotBeChanged"
-  | "conflict"
-  | "originNotAllowed"
-  | "csrfOriginRequired"
-  | "rateLimited"
-  | "guestsDisabled"
-  | "storageUnavailable"
-  | "worldBusy"
-  | "roomUnavailable"
-  | "revisionNotFound"
-  | "integrityError"
-  | "internal";
+/**
+ * Machine-readable error codes returned in `{ error: { code, message, details? } }`. The list lives
+ * in `@buildparty/protocol` (`API_ERROR_CODES`) so clients share it; add new codes there.
+ */
+export type ApiErrorCode = ProtocolApiErrorCode;
 
 export class ApiError extends Error {
   constructor(

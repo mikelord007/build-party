@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { buildTerrain, heightAt } from "@buildparty/simulation";
 import { describe, expect, it } from "vitest";
 import { editRecord, flatTerrain, islandTerrain, result, runTool } from "./helpers.js";
+import { makeTinyWorld } from "./world-fixture.js";
 
 const trench = {
   descriptor: flatTerrain(96, 97),
@@ -21,6 +22,12 @@ describe("simulate", () => {
     const raised = result(await runTool("simulate", { ...base, scene: scene("closed") }));
     expect(raised.pass).toBe(false);
     expect(raised.reason).toMatch(/dropped|stuck|arrive/);
+    // walker diagnostics: where it ended, the slope there, what was in front of it
+    expect(raised.metrics.outcome).toMatch(/stuck|fell|timeout/);
+    expect(typeof raised.metrics.endX).toBe("number");
+    expect(raised.metrics.endSlopeDeg).not.toBeUndefined();
+    expect((raised.details as any).walk.startFree).toBe(true);
+    expect(lowered.metrics.outcome).toBe("arrived");
     // and with no bridge at all the walker falls into the trench
     const none = result(await runTool("simulate", { ...base, scene: { terrain: trench } }));
     expect(none.pass).toBe(false);
@@ -83,6 +90,33 @@ describe("simulate", () => {
     const bad = result(await runTool("simulate", { test: "spawnSafe", scene: { terrain }, points: [[0, h(0, 0) + 0.1, 0], [124, 0.5, 124]] }));
     expect(bad.pass).toBe(false);
     expect(bad.metrics.safe).toBe(1);
+  });
+
+  it("inline scene terrain applies on top of (same descriptor) or overrides (other descriptor) a world mount", async () => {
+    const w = await makeTinyWorld("bp-sim-inline");
+    const worldRef = { mount: w.mount, revisionId: w.revisionId, manifestHash: w.manifestHash };
+    const hf = buildTerrain(w.descriptor, []).heightfield;
+    const p: [number, number] = [-30, 20];
+    const y0 = heightAt(hf, p[0], p[1]);
+    const point = [p[0], y0 + 0.1, p[1]];
+    const args = (scene: unknown) => ({ test: "spawnSafe", points: [point], scene: { includeWorld: false, ...(scene as object) } });
+    const plain = result(await runTool("simulate", args({}), { worldRef }));
+    expect(plain.pass).toBe(true);
+    // same descriptor: the inline edits replay on top of the world's terrain -> the point is buried
+    const raise = editRecord(1, { kind: "raise", region: { shape: "circle", centre: p, radius: 8 }, strength: 4, falloff: 2 });
+    const onTop = result(await runTool("simulate", args({ terrain: { descriptor: w.descriptor, edits: [raise] } }), { worldRef }));
+    expect(onTop.pass).toBe(false);
+    expect((onTop.details as any)[0].capsuleFree).toBe(false);
+    // scene.terrainEdits do the same without restating the descriptor
+    const extra = result(await runTool("simulate", args({ terrainEdits: [{ op: "terrain.edit", edit: raise.edit }] }), { worldRef }));
+    expect(extra.pass).toBe(false);
+    // other descriptor: overrides the world's terrain (flat ground at 4 m + the given point)
+    const flat = flatTerrain(128, 65);
+    const fy = heightAt(buildTerrain(flat, []).heightfield, p[0], p[1]);
+    const over = result(await runTool("simulate", { test: "spawnSafe", points: [[p[0], fy + 0.1, p[1]]], scene: { includeWorld: false, terrain: { descriptor: flat } } }, { worldRef }));
+    expect(over.pass).toBe(true);
+    // the flat ground is far from the island's height there, so only an override can make it pass
+    expect(Math.abs(fy - y0)).toBeGreaterThan(1.5);
   });
 
   it("reachability finds a path to a chest on the ground but not one on top of a tall tower", async () => {

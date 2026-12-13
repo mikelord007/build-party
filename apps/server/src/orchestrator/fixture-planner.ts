@@ -4,6 +4,7 @@
  * It goes through the same tool executor path as the model providers (read tools via callTools),
  * and its plans are executed by the same real tools, checks and repair loop.
  */
+import { worldBounds } from "@buildparty/protocol";
 import type { FixtureHandler } from "../ai/provider.js";
 import type { Plan, PlanStep, Repair } from "./plan.js";
 import type { WorldView } from "./world-view.js";
@@ -88,6 +89,9 @@ export function fixturePlan(i: FixturePlanInput): Plan {
     const ids = v.resolveTargetsSafe("selected");
     return plan({ reply: "Removing the selection. Confirm to apply.", intent: "delete", costCategory: "free", affectedEntityIds: ids, preview: true, steps: [step("remove", "editEntities", `Removing ${ids.length} object${ids.length > 1 ? "s" : ""}`, { edits: [{ target: "selected", delete: true }] })] });
   }
+
+  const game = gameplayPlan(text, v, { selectedCount, at, hasHit, castleId, castleComing });
+  if (game) return game;
 
   // Towers beside the gate (room for horses) -> composePrefab with a gap constraint (repairable).
   if (/\btowers?\b/.test(text) && /\b(gate|entrance|beside|either side|both sides)\b/.test(text)) {
@@ -198,11 +202,214 @@ export function fixturePlan(i: FixturePlanInput): Plan {
   });
 }
 
+// ---------------------------------------------------------------------------------------------
+// Gameplay rules (game-sdk templates, rules, environment)
+// ---------------------------------------------------------------------------------------------
+
+const CREATURES = ["dragon", "horse", "whale", "kart"] as const;
+type V3 = [number, number, number];
+
+function numberIn(text: string, re: RegExp): number | null {
+  const m = re.exec(text);
+  if (!m) return null;
+  const w = m[1]!.toLowerCase();
+  return /^\d+$/.test(w) ? Number(w) : (NUMBERS[w] ?? null);
+}
+
+/** Template step args in the strict tool form (`[{name, valueJson}]`). */
+function targs(o: Record<string, unknown>): Array<{ name: string; valueJson: string }> {
+  return Object.entries(o).map(([name, value]) => ({ name, valueJson: JSON.stringify(value) }));
+}
+
+/** `n` walkable, dry ground points on a ring around `centre` (deterministic; shrinks the ring where the coast is near). */
+export function spreadPoints(v: WorldView, centre: readonly number[], n: number, radius: number): V3[] {
+  const sea = v.terrain.heightfield.seaLevel;
+  const half = v.terrain.heightfield.size / 2 - 8;
+  const out: V3[] = [];
+  for (let k = 0; k < n; k++) {
+    const ang = (k * 2 * Math.PI) / n + 0.35;
+    for (const f of [1, 0.85, 0.7, 0.55, 0.4, 0.3]) {
+      const x = centre[0]! + Math.sin(ang) * radius * f;
+      const z = centre[2]! + Math.cos(ang) * radius * f;
+      if (Math.abs(x) > half || Math.abs(z) > half) continue;
+      const y = v.groundY(x, z);
+      if (y < sea + 0.8 || v.slopeDeg(x, z) > 20) continue;
+      if (out.some((p) => Math.hypot(p[0] - x, p[2] - z) < 6)) continue;
+      out.push([Math.round(x * 10) / 10, y, Math.round(z * 10) / 10]);
+      break;
+    }
+  }
+  return out;
+}
+
+/** A track centre near `from` whose whole loop (radius `r`) stays on gentle, dry ground. */
+function trackSite(v: WorldView, from: readonly number[], r: number): V3 | null {
+  const sea = v.terrain.heightfield.seaLevel;
+  const half = v.terrain.heightfield.size / 2 - 8;
+  let best: { p: V3; score: number } | null = null;
+  for (const d of [r + 14, r + 30, r + 50]) {
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4;
+      const cx = from[0]! + Math.sin(a) * d;
+      const cz = from[2]! + Math.cos(a) * d;
+      let ok = true;
+      let worst = 0;
+      for (let j = 0; j < 16 && ok; j++) {
+        for (const f of [0, 0.5, 1]) {
+          const b = (j * Math.PI) / 8;
+          const x = cx + Math.sin(b) * r * f;
+          const z = cz + Math.cos(b) * r * f;
+          if (Math.abs(x) > half || Math.abs(z) > half || v.groundY(x, z) < sea + 1) ok = false;
+          else worst = Math.max(worst, v.slopeDeg(x, z));
+        }
+      }
+      if (ok && (!best || worst < best.score)) best = { p: [Math.round(cx), v.groundY(cx, cz), Math.round(cz)], score: worst };
+    }
+    if (best && best.score < 14) break;
+  }
+  return best?.p ?? null;
+}
+
+/**
+ * Gameplay prompts -> game-sdk templates / rules / environment. Deterministic stand-in for the
+ * planning model; the steps go through the same strict tool forms, the real SDK compiler, the real
+ * worker checks and the repair loop as a model's plan.
+ */
+function gameplayPlan(text: string, v: WorldView, c: { selectedCount: number; at: string; hasHit: boolean; castleId: string | null; castleComing: boolean }): Plan | null {
+  const creature = CREATURES.find((k) => new RegExp(`\\b${k}s?\\b`).test(text)) ?? null;
+  const selectedId = c.selectedCount ? (v.resolveTargetsSafe("selected")[0] ?? null) : null;
+  const selectedKind = selectedId ? CREATURES.find((k) => v.state.entities[selectedId]?.assets.prefab?.id === k || v.state.entities[selectedId]?.tags.includes(k)) ?? null : null;
+
+  // "let everyone fly" -> a rules change (a shrine / lever toggle uses the grantFlight template instead).
+  if (/\b(fly|flight|flying)\b/.test(text) && /\b(everyone|everybody|all|players|us)\b/.test(text) && !/\bride\b/.test(text)) {
+    if (/\b(lever|shrine|button|switch)\b/.test(text) && c.selectedCount) {
+      return plan({ reply: "Turning it into a flight switch for everyone.", intent: "rules", costCategory: "free", steps: [step("flight", "attachBehaviour", "Adding a flight switch", { template: "grantFlight", target: "selected", args: [] })] });
+    }
+    return plan({ reply: "Everyone can fly now (Space / Shift to go up and down).", intent: "rules", costCategory: "free", successConditions: ["flightAllowed is true"], steps: [step("flight", "setRules", "Letting everyone fly", { changes: [{ field: "flightAllowed", valueJson: "true" }] })] });
+  }
+
+  // "make it snow and turn the lake into ice" -> environment (snow persists; the lake freezes solid).
+  const snow = /\b(snow|snowy|snowing|blizzard)\b/.test(text);
+  const ice = /\blake\b/.test(text) && /\b(ice|icy|freeze|frozen)\b/.test(text);
+  if (snow || ice) {
+    const changes: Array<{ field: string; value: unknown }> = [];
+    if (snow) changes.push({ field: "weather", value: { kind: "snow", intensity: 0.8 } });
+    if (ice) changes.push({ field: "lakeFrozen", value: true });
+    return plan({ reply: `${snow ? "Making it snow" : ""}${snow && ice ? " and " : ""}${ice ? `${snow ? "f" : "F"}reezing the lake so you can walk on it` : ""}.`, intent: "environment", costCategory: "free", steps: [step("weather", "setEnvironment", snow && ice ? "Making it snow and freezing the lake" : snow ? "Making it snow" : "Freezing the lake", { changes })] });
+  }
+
+  // "raise it when the dragon comes close" -> drawbridge template with a proximity trigger.
+  if (/\b(raise|lift|pull up|close)\b/.test(text) && /\b(when|whenever|if|as soon as)\b/.test(text) && creature) {
+    const target = c.selectedCount ? "selected" : c.castleId ? "tag:castle" : null;
+    if (!target) return null;
+    const radius = /\b(very close|right next)\b/.test(text) ? 15 : 25;
+    return plan({
+      reply: `The drawbridge will rise by itself whenever a ${creature} comes within ${radius} m, and lower again when it leaves.`,
+      intent: "edit",
+      costCategory: "free",
+      affectedEntityIds: v.resolveTargetsSafe(target),
+      successConditions: [`drawbridge raises when a ${creature} is within ${radius} m`],
+      steps: [step("bridge", "attachBehaviour", `Raising the drawbridge when a ${creature} comes close`, { template: "drawbridge", target, args: targs({ raiseTag: creature, raiseRadius: radius }) })],
+    });
+  }
+
+  // "have a dragon circle the castle" -> patrolCircle template (places the creature first when there is none).
+  if (/\b(circle|circles|circling|orbit|orbits|patrol|patrols|fly around|flies around)\b/.test(text) && creature) {
+    const steps: PlanStep[] = [];
+    const existing = v.findTagged(creature);
+    const target = selectedKind === creature ? "selected" : existing ? `tag:${creature}` : `step:${creature}`;
+    const aroundCastle = /\bcastle\b/.test(text);
+    if (aroundCastle && !c.castleId && !c.castleComing) return null;
+    if (target.startsWith("step:")) {
+      const near = aroundCastle ? { at: "tag:castle", relation: "rightOf", distance: 45 } : { at: c.at };
+      steps.push(step(creature, "placePrefab", `Placing a ${creature}`, { prefab: creature, place: near, name: creature[0]!.toUpperCase() + creature.slice(1) }, [], aroundCastle && !c.castleId ? "castle" : null));
+    }
+    let radius = 20;
+    if (aroundCastle && c.castleId) {
+      const b = worldBounds(v.state, c.castleId);
+      radius = Math.round(Math.hypot(b.max[0] - b.min[0], b.max[2] - b.min[2]) / 2 + 14);
+    }
+    const args = targs({ radius, altitude: 14, speed: 8, ...(aroundCastle ? { centre: "tag:castle" } : {}) });
+    steps.push(step("patrol", "attachBehaviour", `Sending the ${creature} circling${aroundCastle ? " the castle" : ""}`, { template: "patrolCircle", target, args }, target.startsWith("step:") ? [creature] : [], aroundCastle && !c.castleId ? "castle" : null));
+    return plan({ reply: `The ${creature} will circle ${aroundCastle ? "the castle" : "here"} at ${radius} m.`, intent: steps.length > 1 ? "mixed" : "edit", produces: steps.length > 1 ? [creature] : [], steps });
+  }
+
+  // "make it friendly and let me ride it" -> friendlyMount template on the selected creature.
+  if (/\b(friendly|tame|ride|rideable|mount)\b/.test(text) && (selectedId || creature)) {
+    const kind = selectedKind ?? creature ?? "dragon";
+    const target = selectedId ? "selected" : v.findTagged(kind) ? `tag:${kind}` : null;
+    if (!target) return null;
+    return plan({
+      reply: `Your ${kind} is friendly now: walk up and interact to ${kind === "dragon" ? "fly it" : "ride it"}, interact again to get off.`,
+      intent: "edit",
+      costCategory: "free",
+      affectedEntityIds: v.resolveTargetsSafe(target),
+      steps: [step("mount", "attachBehaviour", `Making the ${kind} friendly and rideable`, { template: "friendlyMount", target, args: targs({ kind: kind === "kart" ? "kart" : kind === "horse" ? "horse" : "dragon" }) })],
+    });
+  }
+
+  // "hide five chests around the island, 100 coins each, first to five wins" -> spread chests,
+  // a real reachability check in the worker, then the treasureHunt template (behaviours + rules).
+  if (/\bchests?\b/.test(text) && /\b(hide|hidden|hunt|coins?|wins?|around the island|scatter)\b/.test(text)) {
+    const n = countIn(text, /(?:treasure\s+)?chests?/, 5);
+    const coins = numberIn(text, /\b(\d+|one|two|three|four|five|ten)\s+coins?\b/) ?? 100;
+    const win = numberIn(text, /\bfirst to (\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b/) ?? n;
+    const centre = c.hasHit ? v.resolvePlace("hit").position : v.resolvePlace("landmark:spawn").position;
+    const pts = spreadPoints(v, centre, n, /\bisland\b/.test(text) ? 45 : 22);
+    if (pts.length < n) return null;
+    return plan({
+      reply: `Hiding ${n} chests around the island: each gives ${coins} coins, first to ${win} wins. I'll check every chest can be reached on foot.`,
+      intent: "mixed",
+      costCategory: "cheap",
+      produces: ["chests"],
+      successConditions: ["every chest is reachable on foot from the spawn", `first to ${win} chests wins`],
+      steps: [
+        step("chests", "placePrefab", `Hiding ${n} treasure chests around the island`, { prefab: "treasure-chest", place: { at: "landmark:spawn" }, places: pts.map((p) => ({ at: `xz:${p[0]},${p[2]}`, faceToward: "landmark:spawn" })), name: "Treasure chest" }),
+        step("check-chests", "simulate", "Checking every chest can be reached", { test: "reachability", include: ["chests"], from: "landmark:spawn" }, ["chests"]),
+        step("hunt", "attachBehaviour", "Setting up the treasure hunt", { template: "treasureHunt", target: "step:chests", args: targs({ coins, winCount: win }) }, ["chests"]),
+      ],
+    });
+  }
+
+  // "build a track around the island" -> race-track recipe, checkpoints checked for reachability, race template.
+  if (/\b(race\s*)?track\b/.test(text) && /\b(build|make|create|add|put|lay)\b/.test(text)) {
+    const size = /\b(small|little)\b/.test(text) ? 30 : 45;
+    const origin = c.hasHit ? v.resolvePlace("hit").position : v.resolvePlace("landmark:spawn").position;
+    // The recipe's loop radius is size x (0.62..1.07): keep the whole loop plus its width on dry land.
+    const site = /\baround the island\b/.test(text) || !c.hasHit ? trackSite(v, origin, size * 1.1 + 6) : origin;
+    const laps = numberIn(text, /\b(\d+|one|two|three|four|five)\s+laps?\b/) ?? 3;
+    const vehicle = /\b(karts?|cars?|drive|driving)\b/.test(text) ? "kart" : "none";
+    return plan({
+      reply: `Building a ${size} m race track${site ? "" : " here"} with ${laps} lap${laps > 1 ? "s" : ""}; I'll check every checkpoint can be reached.`,
+      intent: "build",
+      costCategory: "standard",
+      produces: ["track"],
+      successConditions: ["every checkpoint is reachable from the spawn", "a kart can lap the track through every checkpoint", "race rules set"],
+      steps: [
+        step("track", "generateStructure", "Building a race track", { kind: "race-track", params: { size, checkpoints: 4, startSlots: 8, barriers: false }, place: site ? { at: `xz:${site[0]},${site[2]}`, faceToward: "landmark:spawn" } : { at: c.at }, name: "Race track", levelGround: false }),
+        step("check-track", "simulate", "Checking the checkpoints can be reached", { test: "reachability", subject: "track", from: "landmark:spawn" }, ["track"]),
+        step("drive-track", "simulate", "Test-driving a lap", { test: "trackDriveable", subject: "track" }, ["track"]),
+        step("race", "attachBehaviour", "Setting up the race", { template: "race", target: "step:track", args: targs({ laps, vehicle, powerUps: vehicle === "kart" }) }, ["track"]),
+      ],
+    });
+  }
+  return null;
+}
+
 /** Fixture handler for the planning turn: reads landmarks through the real tool path, then plans. */
 export function fixturePlanner(i: FixturePlanInput): FixtureHandler<Plan> {
   return async (io) => {
     await io.callTools([{ name: "inspectWorld", input: { query: "landmarks", near: null, radius: null } }]);
-    return fixturePlan(i);
+    const p = fixturePlan(i);
+    // Dry-run gameplay steps through the strict check tools (the same path a model uses).
+    const checks: Array<{ name: string; input: unknown }> = [];
+    for (const s of p.steps) {
+      const a = JSON.parse(s.argsJson) as Record<string, unknown>;
+      if (s.tool === "attachBehaviour" && typeof a.template === "string") checks.push({ name: "checkBehaviourTemplate", input: { template: a.template, target: a.target ?? "", args: a.args ?? [] } });
+      if (s.tool === "setRules") checks.push({ name: "checkRules", input: a });
+    }
+    if (checks.length) await io.callTools(checks);
+    return p;
   };
 }
 
@@ -223,6 +430,30 @@ export function fixtureRepair(a: { failed: PlanStep; argsJson: string; code: str
       return { ...p, offset: { ...o, x: o.x + sx * (minGap / 2 + 1.5) } };
     });
     return { action: "retry", stepId: a.failed.id, argsJson: JSON.stringify({ ...args, parts }), reason: `moved the parts apart to keep at least ${minGap} m between them` };
+  }
+  if (a.code === "check_reachability" || a.code === "check_trackDriveable") {
+    // Move the unreachable targets of the included placement step to walkable ground near the spawn.
+    const rows = ((a.details as { details?: unknown } | undefined)?.details ?? []) as Array<{ id?: string; reachable?: boolean }>;
+    const bad = rows.filter((r) => r.reachable === false).map((r) => r.id ?? "");
+    const placer = a.plan.steps.find((s) => a.failed.dependsOn.includes(s.id) && s.tool === "placePrefab");
+    if (placer && bad.length) {
+      const t = JSON.parse(placer.argsJson) as { places?: Array<Record<string, unknown>> };
+      if (Array.isArray(t.places)) {
+        const places = t.places.map((p, i) => (bad.some((id) => new RegExp(`-${i + 1}$`).test(id)) ? { at: "landmark:spawn", relation: "near", distance: 8 + 4 * i } : p));
+        return { action: "retry", stepId: placer.id, argsJson: JSON.stringify({ ...t, places }), reason: `moved ${bad.length} chest${bad.length > 1 ? "s" : ""} somewhere players can walk to` };
+      }
+    }
+    // A generated structure (race track) with unreachable checkpoints: pull its loop in (smaller size).
+    const structure = a.plan.steps.find((s) => a.failed.dependsOn.includes(s.id) && s.tool === "generateStructure");
+    if (structure && (bad.length || a.code === "check_trackDriveable") && a.attempt <= 2) {
+      const t = JSON.parse(structure.argsJson) as { params?: Record<string, unknown> };
+      const size = Number(t.params?.size ?? 0);
+      if (size > 20) {
+        const next = Math.max(20, Math.round(size * Math.pow(0.75, a.attempt)));
+        return { action: "retry", stepId: structure.id, argsJson: JSON.stringify({ ...t, params: { ...t.params, size: next } }), reason: `made the track smaller (${next} m) so every checkpoint can be reached on foot` };
+      }
+    }
+    return { action: "skip", stepId: a.failed.id, argsJson: a.argsJson, reason: "some targets could not be confirmed reachable" };
   }
   if (a.code.startsWith("check_entranceUsable")) {
     // The check failed because of what an included step placed: widen its clearance.

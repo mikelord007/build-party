@@ -9,8 +9,8 @@
   },
   "scripts": {
     "build": "pnpm -r --workspace-concurrency=1 run build",
-    "typecheck": "pnpm -r run typecheck",
-    "test": "pnpm -r run test",
+    "typecheck": "pnpm -r --workspace-concurrency=1 run typecheck",
+    "test": "pnpm -r --workspace-concurrency=1 run test",
     "lint": "pnpm -r run lint",
     "dev": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/dev.ts",
     "setup": "pnpm install && pnpm run build && node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/setup.ts",

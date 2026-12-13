@@ -161,6 +161,11 @@ export interface GroundProbe {
   normal: V3;
   /** Gap between the capsule bottom and the ground. */
   distance: number;
+  /**
+   * Signed gap: negative when the feet have sunk below the ground surface (by up to ~6 cm; deeper
+   * sinks start the probe inside the ground and read as `-Infinity`).
+   */
+  signedDistance?: number;
   point: V3;
   friction: number;
   surface: PhysicsSurface;
@@ -404,22 +409,15 @@ export class PhysicsWorld {
       this.iceColliders.push(c);
     };
     if (this.lake) {
-      // Flat 48-gon slab (convex hull) with its top face at the lake level. A Rapier cylinder here
-      // made the character controller report spurious blocking contacts on its top face every
-      // ~1 m (killing sliding momentum); a triangle fan snagged at its centre vertex.
-      const N = 48;
+      // One axis-aligned cuboid whose single flat top face sits at the lake level and covers the
+      // lake disc (radius * 1.05). Box-vs-capsule contacts are exact, so there are no internal
+      // edges or vertices to catch on: the earlier 48-gon convex hull (and a cylinder before it)
+      // produced spurious blocking contacts that stopped sliding characters dead mid-lake. The
+      // square's corners reach ~1.48 * radius from the centre; on generated islands those corners
+      // lie inside the raised bank (terrain above the ice top), so the slab only shows where the
+      // lake is. Characters keep sliding with the KCC retry in {@link moveCapsule}.
       const rad = this.lake.radius * 1.05;
-      const pts = new Float32Array(N * 2 * 3);
-      for (let i = 0; i < N; i++) {
-        const a = (i / N) * Math.PI * 2;
-        const x = Math.cos(a) * rad;
-        const z = Math.sin(a) * rad;
-        pts.set([x, 0, z], i * 6);
-        pts.set([x, -2 * T, z], i * 6 + 3);
-      }
-      const hull = R.ColliderDesc.convexHull(pts);
-      const desc = hull ?? R.ColliderDesc.cylinder(T, rad).setTranslation(0, -T, 0);
-      mk(desc.setTranslation(this.lake.centre[0], this.lake.level + (hull ? 0 : -T), this.lake.centre[1]), LAKE_ICE_ID);
+      mk(R.ColliderDesc.cuboid(rad, T, rad).setTranslation(this.lake.centre[0], this.lake.level - T, this.lake.centre[1]), LAKE_ICE_ID);
     }
     const half = this.hf.size / 2 + 50;
     mk(R.ColliderDesc.cuboid(half, T, half).setTranslation(0, this.seaLevel - T, 0), SEA_ICE_ID);
@@ -852,20 +850,44 @@ export class PhysicsWorld {
     else k.disableSnapToGround();
     const ex = opts.excludeIds;
     const pred = ex && ex.length ? (col: R.Collider) => !ex.includes(this.owners.get(col.handle)?.id ?? "") : undefined;
-    k.computeColliderMovement(c, { x: delta[0] as number, y: delta[1] as number, z: delta[2] as number }, FLAG_EXCLUDE_SENSORS, QUERY_GROUPS, pred);
-    const mv = k.computedMovement();
-    let hitWall = false;
-    let hitCeiling = false;
-    const n = k.numComputedCollisions();
-    for (let i = 0; i < n; i++) {
-      const col = k.computedCollision(i);
-      if (!col) continue;
-      const ny = col.normal1.y;
-      if (ny < -0.5) hitCeiling = true;
-      else if (ny < 0.6) hitWall = true;
+    const dx = delta[0] as number;
+    const dz = delta[2] as number;
+    const contacts = (): { hitWall: boolean; hitCeiling: boolean } => {
+      let hitWall = false;
+      let hitCeiling = false;
+      const n = k.numComputedCollisions();
+      for (let i = 0; i < n; i++) {
+        const col = k.computedCollision(i);
+        if (!col) continue;
+        const ny = col.normal1.y;
+        if (ny < -0.5) hitCeiling = true;
+        else if (ny < 0.6) hitWall = true;
+      }
+      return { hitWall, hitCeiling };
+    };
+    k.computeColliderMovement(c, { x: dx, y: delta[1] as number, z: dz }, FLAG_EXCLUDE_SENSORS, QUERY_GROUPS, pred);
+    let mv = k.computedMovement();
+    let hits = contacts();
+    let grounded = k.computedGrounded();
+    // Rapier KCC quirk: a grounded capsule resting inside its skin offset on a flat face (lake ice,
+    // floors) sometimes has a downward-diagonal move rejected outright: (near) zero horizontal
+    // movement with no wall / ceiling contact at all. Retry the same move without the downward
+    // component (snap-to-ground still keeps the feet down) and keep it only if it is likewise
+    // contact-free and gets further. Real obstacles report a wall contact and are never retried.
+    // Deterministic: depends only on the same query inputs.
+    const wantH = dx * dx + dz * dz;
+    if (opts.snap && opts.snap > 0 && (delta[1] as number) < 0 && wantH > 1e-8 && !hits.hitWall && !hits.hitCeiling && mv.x * mv.x + mv.z * mv.z < wantH * 0.25) {
+      k.computeColliderMovement(c, { x: dx, y: 0, z: dz }, FLAG_EXCLUDE_SENSORS, QUERY_GROUPS, pred);
+      const retry = k.computedMovement();
+      const rh = contacts();
+      if (!rh.hitWall && !rh.hitCeiling && retry.x * retry.x + retry.z * retry.z > mv.x * mv.x + mv.z * mv.z) {
+        mv = retry;
+        hits = rh;
+        grounded = k.computedGrounded();
+      }
     }
     c.setTranslation({ x: 0, y: -1e5, z: 0 });
-    return { movement: [mv.x, mv.y, mv.z], grounded: k.computedGrounded(), hitWall, hitCeiling };
+    return { movement: [mv.x, mv.y, mv.z], grounded, hitWall: hits.hitWall, hitCeiling: hits.hitCeiling };
   }
 
   /** Shape-cast the capsule's bottom sphere straight down to find the ground below the feet. */
@@ -875,13 +897,23 @@ export class PhysicsWorld {
     const origin = { x: feet[0] as number, y: (feet[1] as number) + size.radius + 0.05, z: feet[2] as number };
     const ex = excludeIds;
     const pred = ex && ex.length ? (col: R.Collider) => !ex.includes(this.owners.get(col.handle)?.id ?? "") : undefined;
-    const hit = this.world.castShape(origin, IDENTITY_R, { x: 0, y: -1, z: 0 }, new this.R.Ball(r), 0, maxDistance + 0.05 + (size.radius - r), true, FLAG_EXCLUDE_SENSORS, QUERY_GROUPS, undefined, undefined, pred);
+    const ball = new this.R.Ball(r);
+    const maxToi = maxDistance + 0.05 + (size.radius - r);
+    let hit = this.world.castShape(origin, IDENTITY_R, { x: 0, y: -1, z: 0 }, ball, 0, maxToi, true, FLAG_EXCLUDE_SENSORS, QUERY_GROUPS, undefined, undefined, pred);
+    let lift = 0;
+    if (!hit) {
+      // Parry's ball-vs-cuboid cast occasionally misses a flat face at a few exact standoffs (seen
+      // on the lake ice: ground "flickers" to air for one tick). Retry once from 1 cm higher.
+      lift = 0.01;
+      hit = this.world.castShape({ x: origin.x, y: origin.y + lift, z: origin.z }, IDENTITY_R, { x: 0, y: -1, z: 0 }, ball, 0, maxToi + lift, true, FLAG_EXCLUDE_SENSORS, QUERY_GROUPS, undefined, undefined, pred);
+    }
     if (!hit) return null;
     const o = this.owners.get(hit.collider.handle);
     if (!o) return null;
     const nm: V3 = [hit.normal1.x, hit.normal1.y, hit.normal1.z];
     const point: V3 = [hit.witness1.x, hit.witness1.y, hit.witness1.z];
-    const distance = Math.max(0, hit.time_of_impact - 0.05 - (size.radius - r));
+    const signedDistance = hit.time_of_impact > 0 ? hit.time_of_impact - lift - 0.05 - (size.radius - r) : -Infinity;
+    const distance = Math.max(0, signedDistance);
     let surface: PhysicsSurface;
     let friction: number;
     if (o.surface) {
@@ -891,7 +923,7 @@ export class PhysicsWorld {
       surface = this.terrainSurfaceAt(point[0], point[2]);
       friction = SURFACE_FRICTION[surface];
     }
-    return { id: o.id, kind: o.kind, normal: nm, distance, point, friction, surface, kinematic: this.records.get(o.id)?.kinematic ?? false };
+    return { id: o.id, kind: o.kind, normal: nm, distance, signedDistance, point, friction, surface, kinematic: this.records.get(o.id)?.kinematic ?? false };
   }
 
   /**

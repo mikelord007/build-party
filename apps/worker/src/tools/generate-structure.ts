@@ -4,13 +4,13 @@
  *
  * Steps (resumable): placement -> model -> preview.
  */
-import { type BuiltAsset, build } from "@buildparty/procgen";
+import { type BuiltAsset, build, normaliseRecipe } from "@buildparty/procgen";
 import { type AABBLike, quatRotate, yawDegFromDirection } from "@buildparty/protocol";
 import type { z } from "zod";
 import { GenerateStructureArgs, GenerateStructureResult } from "../contracts.js";
 import type { ToolContext } from "../runtime/context.js";
 import { type EmittedAsset, type EntitiesDoc, type FileRef, emitBuilt, entitiesBytes, entityTree, mapProcgenError, ref } from "./emit.js";
-import { type PlacementOutcome, r4, r4v, resolvePlacement } from "./placement.js";
+import { type PlacementOutcome, applyProposals, r4, r4v, resolvePlacement } from "./placement.js";
 import { placedItems, standardViews, withTerrain, writeViews } from "./preview.js";
 import type { ToolEnv, ToolImpl } from "./types.js";
 
@@ -46,6 +46,19 @@ export function worldAnchors(anchors: Record<string, { position: readonly number
     out[name] = { position: pos, yawDeg: yaw };
   }
   return out;
+}
+
+/**
+ * Castles draw their approach path when placement proposed a ramp: `approachLength` covers the
+ * gap from the drawbridge to the entrance anchor (1.5 m x scale), the ramp and 2 m of run-out.
+ * Other recipes and explicit `approachLength` values are left as given.
+ */
+export function withApproachPath(recipe: Args["recipe"], report: PlacementOutcome["report"] | null): Args["recipe"] {
+  if (recipe.kind !== "castle" || !report?.approach || recipe.params?.["approachLength"] !== undefined) return recipe;
+  const n = normaliseRecipe(recipe);
+  const s = typeof n.params["scale"] === "number" ? (n.params["scale"] as number) : 1;
+  const len = Math.min(300, Math.round((1.5 * s + report.approach.lengthM + 2) * 100) / 100);
+  return { ...recipe, params: { ...(recipe.params ?? {}), approachLength: len } };
 }
 
 export function safeBuild(recipe: Args["recipe"], ctx: Parameters<typeof build>[1]): BuiltAsset {
@@ -87,14 +100,20 @@ async function run(ctx: ToolContext, a: Args, env: ToolEnv): Promise<Result> {
     const lb = probe.stats.bounds;
     const localBounds = { min: r4v([...lb.min] as V3), max: r4v([...lb.max] as V3) };
     if (!a.placement) return { position: [0, 0, 0], rotation: [0, 0, 0, 1], report: null, localBounds };
-    const out = resolvePlacement(a.placement, localBounds, probe.entities[0]?.anchors ?? {}, world);
+    const hint = probe.extras["approachWidth"];
+    const out = resolvePlacement(a.placement, localBounds, probe.entities[0]?.anchors ?? {}, world, { approachWidth: typeof hint === "number" ? hint : undefined });
     return { position: out.position, rotation: out.rotation, report: out.report, localBounds };
   });
   ctx.progress(`Generating ${kind}`, 1, totalSteps);
 
+  // The structure is built (path draped, previews rendered) on the site as it will be once the
+  // proposed terrain edits are applied.
+  const edits = placement.report?.terrainEdits ?? [];
+  const site = world.heightfield && edits.length ? applyProposals(world.heightfield, edits) : world.heightfield;
+  const recipe = withApproachPath(a.recipe, placement.report);
   let built: BuiltAsset | null = null;
   const getBuilt = () => {
-    built ??= safeBuild(a.recipe, { ...baseCtx, position: placement.position, rotation: placement.rotation, ...(world.heightfield ? { terrain: world.heightfield } : {}) });
+    built ??= safeBuild(recipe, { ...baseCtx, position: placement.position, rotation: placement.rotation, ...(site ? { terrain: site } : {}) });
     return built;
   };
 
@@ -138,7 +157,7 @@ async function run(ctx: ToolContext, a: Args, env: ToolEnv): Promise<Result> {
   if (a.preview) {
     const p = a.preview;
     const views = await ctx.step("preview", `Rendering ${kind} preview`, async (w) => {
-      const items = withTerrain(placedItems(getBuilt(), placement.position, placement.rotation), world.heightfield);
+      const items = withTerrain(placedItems(getBuilt(), placement.position, placement.rotation), site);
       return writeViews(w, items, standardViews(p), p.size, "", () => ctx.checkpoint());
     });
     preview = views.find((v) => v.kind === "iso")?.file ?? null;

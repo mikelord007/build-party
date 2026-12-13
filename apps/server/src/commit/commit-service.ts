@@ -41,6 +41,7 @@ import {
   rulesBlob,
 } from "../world/codec.js";
 import type { ServerPrefabs } from "../world/prefabs.js";
+import { builtinBehaviourBlob, type GraphReport, type StateRef, stateBlobRefs, verifyRevisionGraph } from "./graph.js";
 
 // ---------------------------------------------------------------------------------------------
 // Types
@@ -162,16 +163,10 @@ class TokenBucket {
   }
 }
 
-/** Blob hashes an entity references (that may live on the disk). */
-function entityRefs(e: Entity): string[] {
-  const out: string[] = [];
-  if (e.assets.model) out.push(e.assets.model);
-  if (e.assets.recipe) out.push(e.assets.recipe);
-  for (const b of e.behaviours) out.push(b.ref);
-  const s = e.collision.shape;
-  if (s.kind === "heightfieldPatch") out.push(s.heights);
-  if (s.kind === "meshProxy") out.push(s.mesh);
-  return out;
+/** Index of the first change of `p` that mentions `hash` (for the missing-reference error). */
+function changeIndexOf(p: AttributedProposal, hash: string): number {
+  const i = p.changes.findIndex((c) => JSON.stringify(c).includes(hash));
+  return Math.max(0, i);
 }
 
 function touchedIds(applied: AppliedOperation): Set<string> {
@@ -222,6 +217,20 @@ interface DocHashes {
  * untouched; blobs or a manifest written before the failure are unreferenced orphans
  * (reported by `findOrphans` / `reconcile`, never served).
  */
+// --- branching: attribution list merge (dedupe by world + author, stable order, schema-bounded strings).
+function mergeAttribution(a: RevisionManifest["attribution"], b: RevisionManifest["attribution"]): RevisionManifest["attribution"] {
+  const out: RevisionManifest["attribution"] = [];
+  const seen = new Set<string>();
+  for (const x of [...a, ...b]) {
+    const k = `${x.worldId}|${x.authorName}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ worldId: x.worldId, title: x.title.slice(0, 80), authorName: x.authorName.slice(0, 40) });
+  }
+  return out;
+}
+// --- end branching
+
 export class CommitService {
   readonly worldId: string;
   readonly branchId: string;
@@ -236,7 +245,16 @@ export class CommitService {
   private chunks: ChunkTable;
   private docs: DocHashes;
   private known = new Map<string, AssetNode>();
+  /** Hashes untouched entities still reference but that are stored nowhere (warned once). */
+  private unresolvable = new Set<string>();
   private authorship = new Map<string, Contributor>();
+  // --- branching: upstream credit added to the NEXT committed manifest (imports), then carried forward.
+  private pendingAttribution: RevisionManifest["attribution"] = [];
+  /** Credit an upstream world in the next commit (e.g. an imported object's original creator). */
+  addAttribution(entry: RevisionManifest["attribution"][number]): void {
+    this.pendingAttribution = mergeAttribution(this.pendingAttribution, [entry]);
+  }
+  // --- end branching
   private names = new Map<string, string>();
   private log: OperationLog = createOperationLog(5_000);
   private results = new Map<string, StoredCommitResult>();
@@ -500,18 +518,61 @@ export class CommitService {
         }
         extra.push({ kind: a.kind, bytes: a.bytes, hash, mime: a.mime });
       }
-      // Referenced blobs: everything the new state's entities point at that exists (known or new).
+      // Referenced blobs: EVERY blob the new state points at must be in the revision's asset graph
+      // (release export / copy follow only the manifest). Sources, in order: supplied assets,
+      // nodes already known (head manifest + earlier commits), prefab-built blobs, built-in
+      // behaviour descriptors, then blobs already stored on the disk by other paths (orchestrator
+      // `attachBehaviour`, template expansion, asset uploads, earlier revisions after a restart).
       const known = new Map(this.known);
-      for (const x of extra) known.set(x.hash, { hash: x.hash, kind: ASSET_KIND_FOR_BLOB[x.kind] ?? "other", bytes: x.bytes.byteLength, mime: x.mime ?? MIME_FOR_BLOB[x.kind] ?? "application/octet-stream", dependsOn: [] });
-      const createdOrChanged = [...touchedIds(applied)].filter((id) => next.entities[id] !== undefined);
-      for (const id of createdOrChanged) {
-        for (const h of entityRefs(next.entities[id] as Entity)) {
-          if (known.has(h) || !this.prefabs) continue;
-          const b = this.prefabs.blobFor(h);
-          if (!b) continue;
-          extra.push({ kind: b.kind, bytes: b.bytes, hash: h });
-          known.set(h, { hash: h, kind: ASSET_KIND_FOR_BLOB[b.kind] ?? "other", bytes: b.bytes.byteLength, mime: MIME_FOR_BLOB[b.kind] ?? "application/octet-stream", dependsOn: [] });
+      const node = (hash: string, kind: string, bytes: number, mime?: string): AssetNode => ({ hash, kind: ASSET_KIND_FOR_BLOB[kind] ?? "other", bytes, mime: mime ?? MIME_FOR_BLOB[kind] ?? "application/octet-stream", dependsOn: [] });
+      for (const x of extra) known.set(x.hash, node(x.hash, x.kind, x.bytes.byteLength, x.mime));
+      const touched = new Set([...touchedIds(applied)].filter((id) => next.entities[id] !== undefined));
+      const terrainTouched = next.terrain.descriptor !== base.terrain.descriptor;
+      const lookups: StateRef[] = [];
+      const queued = new Set<string>();
+      for (const ref of stateBlobRefs(next)) {
+        const h = ref.hash;
+        if (known.has(h) || queued.has(h)) continue;
+        const isNew = ref.entityId === null ? terrainTouched : touched.has(ref.entityId);
+        if (!isNew && this.unresolvable.has(h)) continue;
+        const pb = this.prefabs?.blobFor(h);
+        if (pb) {
+          extra.push({ kind: pb.kind, bytes: pb.bytes, hash: h });
+          known.set(h, node(h, pb.kind, pb.bytes.byteLength));
+          continue;
         }
+        const bb = ref.field === "behaviours" ? builtinBehaviourBlob(h) : null;
+        if (bb) {
+          extra.push({ kind: "behaviour", bytes: bb, hash: h, mime: "application/json" });
+          known.set(h, node(h, "behaviour", bb.byteLength, "application/json"));
+          continue;
+        }
+        queued.add(h);
+        lookups.push(ref);
+      }
+      const found = await Promise.all(lookups.map((r) => this.disk.statBlob(r.hash, r.kinds).catch(() => null)));
+      const missing: StateRef[] = [];
+      lookups.forEach((r, i) => {
+        const st = found[i];
+        if (st) {
+          known.set(r.hash, node(r.hash, st.kind, st.size));
+          this.unresolvable.delete(r.hash);
+        } else missing.push(r);
+      });
+      const newlyMissing = missing.filter((r) => (r.entityId === null ? terrainTouched : touched.has(r.entityId)));
+      if (newlyMissing.length > 0) {
+        // Refuse rather than publish a revision whose graph cannot carry what it references.
+        return {
+          status: "invalid",
+          operationId: p.operationId,
+          errors: newlyMissing.slice(0, 20).map((r) => ({ code: "missingReference" as const, changeIndex: changeIndexOf(p, r.hash), kind: r.field === "behaviours" ? ("behaviour" as const) : ("path" as const), ref: r.hash })),
+        };
+      }
+      for (const r of missing) {
+        // Legacy: an untouched entity already pointed at a blob that is not stored anywhere.
+        if (this.unresolvable.has(r.hash)) continue;
+        this.unresolvable.add(r.hash);
+        this.logger?.warn("world state references a blob that is not stored; it cannot be part of the revision graph", { worldId: this.worldId, branchId: this.branchId, entityId: r.entityId, field: r.field, hash: r.hash });
       }
       let bytesWritten = 0;
       let blobsWritten = 0;
@@ -530,7 +591,7 @@ export class CommitService {
 
       // 3. immutable manifest + operations file.
       const referenced = new Set<string>();
-      for (const e of Object.values(next.entities)) for (const h of entityRefs(e)) if (known.has(h)) referenced.add(h);
+      for (const r of stateBlobRefs(next)) if (known.has(r.hash)) referenced.add(r.hash);
       const assetNodes: AssetNode[] = [...referenced].sort().map((h) => known.get(h) as AssetNode);
       if (docs.meta) assetNodes.unshift({ hash: docs.meta, kind: "snapshot", bytes: meta?.bytes.byteLength ?? 0, mime: "application/json", dependsOn: [] });
       const authorship = new Map(this.authorship);
@@ -561,7 +622,9 @@ export class CommitService {
         terrain: { descriptor: docs.descriptor as string, heights: docs.heights as string },
         assets: assetNodes,
         generatorSeeds: { terrain: next.terrain.descriptor.seed },
-        attribution: [],
+        // --- branching: upstream credit (forks, remixes, imports) is carried forward, never dropped.
+        attribution: mergeAttribution(this.headManifest?.attribution ?? [], this.pendingAttribution),
+        // --- end branching
         authorship: [...authorship.values()].sort((a, b) => (a.userId < b.userId ? -1 : 1)),
         createdAt: new Date().toISOString(),
         checksums: {},
@@ -616,6 +679,7 @@ export class CommitService {
       this.docs = docs;
       this.known = known;
       this.authorship = authorship;
+      this.pendingAttribution = []; // --- branching
       this.log = appendOperation(this.log, applied);
       this._undo = recordOperation(this._undo, applied);
       this.results.set(applied.operationId, stored);
@@ -673,9 +737,10 @@ export class CommitService {
     const errors: string[] = [];
     const head = this._head;
     if (head.revisionId) {
-      const v = await this.disk.verifyRevision(head.revisionId).catch((e: unknown) => ({ ok: false, errors: [String(e)], manifestHash: undefined }));
+      const v = await this.verifyRevision(head.revisionId).catch((e: unknown) => ({ ok: false, errors: [String(e)], disk: { manifestHash: undefined } }));
       if (!v.ok) errors.push(...v.errors);
-      if (v.manifestHash !== undefined && v.manifestHash !== head.manifestHash) errors.push(`head manifest hash ${v.manifestHash} != database ${head.manifestHash}`);
+      const mh = v.disk.manifestHash;
+      if (mh !== undefined && mh !== head.manifestHash) errors.push(`head manifest hash ${mh} != database ${head.manifestHash}`);
     }
     const known = await this.db.query<{ id: string }>(`SELECT id FROM revisions WHERE world_id = $1 AND branch_id = $2`, [this.worldId, this.branchId]);
     const adopted = new Set(known.rows.map((r) => r.id));
@@ -693,6 +758,14 @@ export class CommitService {
       errors.push(`world.json: ${err instanceof Error ? err.message : String(err)}`);
     }
     return { ok: errors.length === 0, head: head.revision, manifestHash: head.manifestHash, unreferenced, indexSynced, errors };
+  }
+
+  /**
+   * Integrity + graph completeness of a revision of this branch's disk: archil's hash checks plus
+   * "every blob the state references is listed by the manifest" (see `verifyRevisionGraph`).
+   */
+  verifyRevision(revisionId: string): Promise<GraphReport> {
+    return verifyRevisionGraph(this.disk, revisionId);
   }
 
   /** Point `world.json`'s branch head at the database head (the disk index is advisory). */

@@ -235,11 +235,85 @@ export const JobSubmitRequest = z.strictObject({
   costHint: CostCategory.optional(),
   /** Continue an earlier request as part of the same undoable group. */
   groupId: Id.optional(),
+  /**
+   * The user confirmed a high-cost request (many generations / alternatives / expensive asset
+   * generation). Without it such a submit is refused with HTTP 402 `highCostConfirmationRequired`
+   * and `details.estimate` ({@link HighCostEstimate}); show it, then resubmit with this set.
+   */
+  confirmHighCost: z.boolean().optional(),
 });
 export type JobSubmitRequest = z.infer<typeof JobSubmitRequest>;
 
+/** `details` of a `highCostConfirmationRequired` error: what the server expects the request to cost. */
+export const HighCostEstimate = z.strictObject({
+  costCategory: CostCategory,
+  /** Expensive asset generations (text-to-3D models, alternatives) the request is expected to start. */
+  generations: z.number().int().min(0),
+  /** Rough upper estimate in USD (planning + generations). */
+  estimatedUsd: z.number().min(0),
+  /** Thresholds that triggered the confirmation. */
+  thresholdUsd: z.number().min(0),
+  thresholdGenerations: z.number().int().min(0),
+});
+export type HighCostEstimate = z.infer<typeof HighCostEstimate>;
+
+/**
+ * Machine-readable `error.code` values of HTTP API errors (`{ error: { code, message, details? } }`).
+ * Additive: clients must treat unknown codes as generic failures.
+ * - `agentUnavailable` (503): the AI provider is not configured, down, overloaded or failing.
+ *   `details.reason`: `providerNotConfigured` | `providerFailing`, `details.provider`.
+ * - `highCostConfirmationRequired` (402): resubmit with `confirmHighCost: true`; `details.estimate`
+ *   is a {@link HighCostEstimate}.
+ * - `rateLimited` (429): includes agent quotas; `details.reason` names the quota.
+ */
+export const API_ERROR_CODES = [
+  "invalidRequest",
+  "invalidJson",
+  "unsupportedMediaType",
+  "payloadTooLarge",
+  "unauthenticated",
+  "sessionExpired",
+  "forbidden",
+  "notFound",
+  "worldNotFound",
+  "releaseNotFound",
+  "memberNotFound",
+  "inviteNotFound",
+  "inviteExpired",
+  "inviteRevoked",
+  "inviteUsedUp",
+  "recoveryLinkInvalid",
+  "recoveryLinkUsed",
+  "recoveryLinkExpired",
+  "notAnOwner",
+  "ownerCannotBeChanged",
+  "conflict",
+  "originNotAllowed",
+  "csrfOriginRequired",
+  "rateLimited",
+  "guestsDisabled",
+  "storageUnavailable",
+  "worldBusy",
+  "roomUnavailable",
+  "revisionNotFound",
+  "integrityError",
+  "internal",
+  "agentUnavailable",
+  "highCostConfirmationRequired",
+] as const;
+export const ApiErrorCode = z.enum(API_ERROR_CODES);
+export type ApiErrorCode = z.infer<typeof ApiErrorCode>;
+
+/** `JobError.code` used when a job failed because the AI provider was unavailable (retryable unless not configured). */
+export const AGENT_UNAVAILABLE = "agentUnavailable" as const;
+
 export const JobCancelRequest = z.strictObject({ jobId: JobId, reason: z.string().max(200).optional() });
-export const JobRetryRequest = z.strictObject({ jobId: JobId, rebase: z.boolean().optional() });
+export const JobRetryRequest = z.strictObject({
+  jobId: JobId,
+  rebase: z.boolean().optional(),
+  /** Confirms a plan that stopped with JobError code `highCostConfirmationRequired`. */
+  confirmHighCost: z.boolean().optional(),
+});
 
 // ---------------------------------------------------------------------------------------------
 // History, saves, forks, publishing

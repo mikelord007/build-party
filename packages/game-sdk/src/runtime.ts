@@ -233,6 +233,25 @@ export class Runtime {
     this.spawnedWorld -= inst.spawned.size;
     inst.spawned.clear();
     this.instances.delete(inst.key);
+    // Events addressed to the dropped instance (its start, timers) must not reach a new
+    // instance that reuses the key.
+    this.queue = this.queue.filter((e) => e.instance !== inst.key);
+    this.nextQueue = this.nextQueue.filter((e) => e.instance !== inst.key);
+  }
+
+  /**
+   * Round boundary: discard events raised by the previous round that were not delivered yet
+   * (signals, var changes, collected items, interactions, triggers, phase changes...) and
+   * delayed host ops (countdown toasts). Without this an event raised on the last tick before a
+   * return-to-build / restart is delivered to the fresh instances afterwards (e.g. a chest's
+   * "open" signal swings its lid in build mode). Instance `start` and player join / leave events
+   * are kept: they describe the present, not the round that ended.
+   */
+  discardPending(): void {
+    const keep = (e: RtEvent) => e.type === "start" || e.type === "playerJoin" || e.type === "playerLeave";
+    this.queue = this.queue.filter(keep);
+    this.nextQueue = this.nextQueue.filter(keep);
+    this.delayed = [];
   }
 
   /** Despawn everything instances spawned (round reset). */

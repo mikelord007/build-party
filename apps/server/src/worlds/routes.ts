@@ -430,6 +430,9 @@ export function worldRoutes(ctx: AppContext): Router {
       { ttlSec: config.roomTicketTtlSec, nowMs: ctx.now() },
     );
     const reservation = await reserve(ticket, claims, partyId);
+    // --- branching: count plays of a published game (one per ticket issued)
+    await db.query(`UPDATE releases SET play_count = play_count + 1 WHERE id = $1`, [release.id]).catch(() => undefined);
+    // --- end branching
     res.json(
       RoomTicketResponse.parse({
         ticket,

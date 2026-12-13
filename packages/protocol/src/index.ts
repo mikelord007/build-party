@@ -14,5 +14,6 @@ export * from "./jobs.js";
 export * from "./messages.js";
 export * from "./game.js";
 export * from "./api.js";
+export * from "./branching.js"; // branching / saves / forks / imports / alternatives / publishing DTOs
 export * from "./json-schema.js";
 export * from "./world/index.js";

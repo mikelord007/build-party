@@ -10,7 +10,7 @@
  *  - entranceUsable: the approach corridor of an anchor is free of blockers and walkable.
  */
 import { type BuiltAsset, RaceTrackParams, groundSampler, normaliseRecipe, trackGeometry } from "@buildparty/procgen";
-import { type Entity, EntityContent, type TerrainDescriptor, createWorldState, quatFromYawDeg, quatRotate, resolveAnchor, worldTransform } from "@buildparty/protocol";
+import { type Entity, EntityContent, type TerrainDescriptor, type TerrainEditRecord, createWorldState, quatFromYawDeg, quatRotate, resolveAnchor, worldTransform } from "@buildparty/protocol";
 import {
   type CharacterState,
   DEFAULT_CHARACTER_PARAMS,
@@ -18,6 +18,10 @@ import {
   type MountState,
   PhysicsWorld,
   type Heightfield,
+  applyTerrainEdits,
+  buildTerrain,
+  computeLandmarks,
+  slopeAt,
   clampN,
   createCharacterState,
   createMountState,
@@ -80,8 +84,17 @@ function partKey(e: EntityContent, rootId: string): string | null {
   return e.id.startsWith(`${rootId}-`) ? e.id.slice(rootId.length + 1) : null;
 }
 
-/** Apply open/closed poses to hinged parts using their behaviour params (axis, openDeg, closedDeg). */
-export function applyPose(e: EntityContent, pose: "open" | "closed"): EntityContent {
+type PartPose = { position?: number[] };
+
+/**
+ * Apply open/closed poses: hinged parts use their behaviour params (axis, openDeg, closedDeg);
+ * sliding parts (a portcullis) use the recipe's `extras.partPoses[part][pose].position`.
+ */
+export function applyPose(e: EntityContent, pose: "open" | "closed", sliding?: Partial<Record<"open" | "closed", PartPose>>): EntityContent {
+  const slide = sliding?.[pose]?.position;
+  if (Array.isArray(slide) && slide.length === 3 && slide.every((v) => typeof v === "number")) {
+    return { ...e, transform: { ...e.transform, position: [slide[0]!, slide[1]!, slide[2]!] }, tags: [...e.tags.filter((t) => t !== "open" && t !== "closed"), pose].slice(0, 16) };
+  }
   const b = e.behaviours.find((x) => Array.isArray(x.params["axis"]) && (typeof x.params["closedDeg"] === "number" || typeof x.params["openDeg"] === "number"));
   if (!b) return e;
   const axis = b.params["axis"] as number[];
@@ -90,9 +103,54 @@ export function applyPose(e: EntityContent, pose: "open" | "closed"): EntityCont
   return { ...e, transform: { ...e.transform, rotation: rot }, behaviours: e.behaviours.map((x) => (x === b ? { ...x, params: { ...x.params, state: pose } } : x)) };
 }
 
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The scene's terrain: the world's (mount or inline), with `scene.terrain` applied on top of a
+ * mounted world (same descriptor: its edits replay after the world's; different descriptor: it
+ * overrides) and `scene.terrainEdits` replayed last. Null when there is no terrain at all.
+ */
+export function sceneTerrain(world: WorldContext, scene: Pick<Scene, "terrain" | "terrainEdits">): { descriptor: TerrainDescriptor; edits: TerrainEditRecord[]; heightfield: Heightfield; changed: boolean; overridden: boolean } | null {
+  let descriptor: TerrainDescriptor | null = world.heightfield ? world.state.terrain.descriptor : null;
+  let edits: TerrainEditRecord[] = world.heightfield ? [...world.state.terrain.edits] : [];
+  const worldEdits = edits.length;
+  let changed = false;
+  let overridden = false;
+  if (scene.terrain && world.source === "mount") {
+    if (descriptor && sameJson(descriptor, scene.terrain.descriptor)) {
+      // Inline edits already in the world's list (same editId) are not applied twice, so callers
+      // may pass "world edits + pending edits" as well as just the pending ones.
+      const known = new Set(edits.map((e) => e.editId));
+      const base = edits.reduce((m, e) => Math.max(m, e.seq), -1) + 1;
+      const extra = [...scene.terrain.edits].filter((e) => !known.has(e.editId)).sort((a, b) => a.seq - b.seq);
+      edits = [...edits, ...extra.map((e, i) => ({ ...e, editId: `${e.editId}`.slice(0, 50) + `_s${i}`, seq: base + i }))];
+    } else {
+      descriptor = scene.terrain.descriptor;
+      edits = [...scene.terrain.edits];
+      overridden = true;
+    }
+    changed = true;
+  }
+  if (scene.terrainEdits.length) {
+    descriptor ??= FLAT_TERRAIN;
+    const base = edits.reduce((m, e) => Math.max(m, e.seq), -1) + 1;
+    scene.terrainEdits.forEach((c, i) => {
+      const edit = "op" in c ? c.edit : c;
+      edits.push({ editId: `edit_scene${i}`, seq: base + i, revision: 0, operationId: `op_scene${i}`, author: { userId: "usr_worker", via: "agent" }, edit });
+    });
+    changed = true;
+  }
+  if (!descriptor) return null;
+  // Start from the world's heights (a mount's are baked: they include committed edits that the
+  // manifest does not list) and replay only what the scene added; regenerate when overridden.
+  const heightfield = overridden || !world.heightfield ? buildTerrain(descriptor, edits).heightfield : changed ? applyTerrainEdits(world.heightfield, edits.slice(worldEdits)) : world.heightfield;
+  return { descriptor, edits, heightfield, changed, overridden };
+}
+
 async function buildScene(ctx: ToolContext, scene: Scene, env: ToolEnv): Promise<SceneBuild> {
   const world: WorldContext = await env.world(scene.terrain);
-  const hf = world.heightfield;
+  const terr = sceneTerrain(world, scene);
+  const hf = terr?.heightfield ?? null;
   const entities: Entity[] = scene.includeWorld ? Object.values(world.state.entities) : [];
   const meshes = new Map<string, { vertices: Float32Array; indices: Uint32Array }>();
   const recipes: SceneBuild["recipes"] = [];
@@ -107,10 +165,11 @@ async function buildScene(ctx: ToolContext, scene: Scene, env: ToolEnv): Promise
     const built = safeBuild(r.recipe, { ...(r.rootId ? { rootId: r.rootId } : { rootId: `scene${i}_${r.recipe.kind}`.slice(0, 64) }), position, rotation, ...(hf ? { terrain: hf } : {}), limits: ctx.limits, lods: false });
     for (const [h, cm] of Object.entries(built.collisionMeshes)) meshes.set(h, { vertices: cm.positions, indices: cm.indices });
     const ids: string[] = [];
+    const partPoses = (built.extras["partPoses"] ?? {}) as Record<string, Partial<Record<"open" | "closed", PartPose>>>;
     for (const c of built.entities) {
       const key = partKey(c, built.rootId);
       const pose = key ? r.poses[key] : undefined;
-      entities.push(contentToEntity(pose ? applyPose(c, pose) : c));
+      entities.push(contentToEntity(pose ? applyPose(c, pose, key ? partPoses[key] : undefined) : c));
       ids.push(c.id);
     }
     structureIds.set(built.rootId, ids);
@@ -153,18 +212,60 @@ async function buildScene(ctx: ToolContext, scene: Scene, env: ToolEnv): Promise
       );
     }
   }
-  const desc = hf ? world.state.terrain.descriptor : FLAT_TERRAIN;
-  const state = createWorldState({ worldId: "wld_simulate", terrain: desc, environment: hf ? world.state.environment : { ...world.state.environment, waterLevel: desc.seaLevel }, entities });
-  if (hf) state.terrain.edits = [...world.state.terrain.edits];
+  const desc = terr ? terr.descriptor : FLAT_TERRAIN;
+  const overridden = terr?.overridden ?? false;
+  const environment = world.heightfield && !overridden ? world.state.environment : { ...world.state.environment, waterLevel: desc.seaLevel };
+  const state = createWorldState({ worldId: "wld_simulate", terrain: desc, environment, entities });
+  if (terr) state.terrain.edits = terr.edits;
   let pw: PhysicsWorld;
   try {
     pw = await PhysicsWorld.create({ resolveMesh: (h) => meshes.get(h) ?? world.resolveMesh(h) });
     pw.syncFromWorldState(state);
+    if (terr && world.source === "mount" && !overridden && world.features) {
+      // physics regenerates from descriptor + listed edits; use the mount's baked heights instead
+      const lm = computeLandmarks(terr.heightfield, world.features);
+      pw.setTerrain(terr.heightfield, lm.lakeCentre && lm.lakeSurface !== null && lm.lakeRadius !== null ? { centre: [lm.lakeCentre[0], lm.lakeCentre[2]], radius: lm.lakeRadius, level: lm.lakeSurface } : null);
+    }
     pw.flush();
   } catch (e) {
     throw new WorkerError("simulationSetupFailed", `physics setup failed: ${(e as Error).message.slice(0, 200)}`);
   }
   return { pw, state, hf: pw.terrain, recipes, structureIds };
+}
+
+/** What stopped a walker: the thing in front of it, found by a capsule overlap and rays ahead. */
+interface Blocker {
+  id: string;
+  type: string;
+  name: string;
+  via: "overlap" | "ray";
+  /** Distance ahead (m) for rays, 0 for overlaps. */
+  distance: number;
+  /** Surface slope of the hit (degrees from horizontal) for rays. */
+  slopeDeg: number | null;
+}
+
+/** Why a walk ended where it did (always filled; meaningful when not reached). */
+export interface WalkDiagnostics {
+  /** Where the walker ended (stuck / fell / timed out), or arrived. */
+  position: V3;
+  /** Index of the waypoint it was heading for (0-based; the last one is the goal). */
+  waypoint: number;
+  /** Terrain slope under the walker there (degrees), null off the terrain. */
+  slopeDeg: number | null;
+  /** Steepest terrain slope under the walker along its track (degrees). */
+  maxSlopeDeg: number;
+  /** Slope of whatever the walker stands on there (terrain or deck; degrees), null when airborne. */
+  groundSlopeDeg: number | null;
+  /** Target height minus the walker's height at the end (m): large = goal on a ledge / in the air. */
+  heightGap: number;
+  grounded: boolean;
+  sliding: boolean;
+  /** The start capsule was free (not inside geometry or terrain). */
+  startFree: boolean;
+  /** Blocking entity (or `terrain`) ahead of the walker at the end, if any. */
+  blockedBy: Blocker | null;
+  outcome: "arrived" | "stuck" | "fell" | "timeout";
 }
 
 interface WalkResult {
@@ -175,10 +276,40 @@ interface WalkResult {
   distanceLeft: number;
   travelled: number;
   stuck: boolean;
+  diag: WalkDiagnostics;
+}
+
+const slopeDegOfNormal = (n: readonly number[]) => r4((Math.acos(Math.max(-1, Math.min(1, n[1]!))) * 180) / Math.PI);
+
+/** Probe what is in front of a walker at `p` heading along (dx, dz). */
+function blockerAhead(sc: SceneBuild, p: V3, dx: number, dz: number, exclude: readonly string[]): Blocker | null {
+  const pw = sc.pw;
+  const l = Math.hypot(dx, dz) || 1;
+  const ux = dx / l, uz = dz / l;
+  const describe = (id: string, via: Blocker["via"], distance: number, slopeDeg: number | null): Blocker => {
+    const e = sc.state.entities[id];
+    return { id, type: id === "terrain" || !e ? (id === "terrain" ? "terrain" : "static") : e.type, name: e?.name ?? id, via, distance: r4(distance), slopeDeg };
+  };
+  // capsule slightly ahead, lifted by a step so standing ground does not count
+  const ids = pw.overlapShape({ kind: "capsule", radius: CAPSULE.radius + 0.05, halfHeight: CAPSULE.halfHeight }, [p[0] + ux * 0.35, p[1] + DEFAULT_CHARACTER_PARAMS.stepHeight + CAPSULE.halfHeight + CAPSULE.radius + 0.02, p[2] + uz * 0.35], [0, 0, 0, 1], { excludeIds: exclude });
+  if (ids.length) return describe([...ids].sort()[0]!, "overlap", 0, null);
+  let best: Blocker | null = null;
+  for (const h of [0.15, 0.45, 1.0, 1.6]) {
+    const hit = pw.raycast([p[0], p[1] + h, p[2]], [ux, 0, uz], 1.2, { excludeIds: exclude });
+    if (!hit) continue;
+    const slope = slopeDegOfNormal(hit.normal);
+    // a walkable ramp ahead is not a blocker
+    if (slope <= DEFAULT_CHARACTER_PARAMS.maxSlopeDeg) continue;
+    if (!best || hit.distance < best.distance) best = describe(hit.kind === "terrain" ? "terrain" : hit.id, "ray", hit.distance, slope);
+  }
+  return best;
 }
 
 /** Walk a character through waypoints with the game's controller (auto-jump when blocked). */
-async function walk(ctx: ToolContext, pw: PhysicsWorld, start: V3, points: V3[], arrive: number, maxSeconds: number, reach?: number): Promise<WalkResult> {
+async function walk(ctx: ToolContext, sc: SceneBuild, start: V3, points: V3[], arrive: number, maxSeconds: number, reach?: number): Promise<WalkResult> {
+  const pw = sc.pw;
+  const terrainSlope = (p: readonly number[]) => (sc.hf && isInsideTerrain(sc.hf, p[0]!, p[2]!) ? r4(slopeAt(sc.hf, p[0]!, p[2]!)) : null);
+  const startFree = pw.isCapsuleFree(start, CAPSULE);
   let s: CharacterState = createCharacterState(start, points[0] ? yawFromDir(points[0][0] - start[0], points[0][2] - start[2]) : 0);
   let wp = 0;
   let t = 0;
@@ -186,6 +317,25 @@ async function walk(ctx: ToolContext, pw: PhysicsWorld, start: V3, points: V3[],
   let travelled = 0;
   let lastProgress = 0;
   let best = Infinity;
+  let maxSlope = 0;
+  let outcome: WalkDiagnostics["outcome"] = "timeout";
+  const diagnose = (target: V3, kind: WalkDiagnostics["outcome"]): WalkDiagnostics => {
+    const p = s.position;
+    const down = pw.raycast([p[0], p[1] + 0.3, p[2]], [0, -1, 0], 1.0);
+    return {
+      position: r4v([...p] as V3),
+      waypoint: wp,
+      slopeDeg: terrainSlope(p),
+      maxSlopeDeg: r4(maxSlope),
+      groundSlopeDeg: down ? slopeDegOfNormal(down.normal) : null,
+      heightGap: r4(target[1] - p[1]),
+      grounded: s.grounded,
+      sliding: s.sliding,
+      startFree,
+      blockedBy: kind === "arrived" ? null : blockerAhead(sc, [p[0], p[1], p[2]], target[0] - p[0], target[2] - p[2], []),
+      outcome: kind,
+    };
+  };
   const steps = Math.ceil(maxSeconds / DT);
   for (let i = 0; i < steps; i++) {
     if (i % 60 === 0) await ctx.checkpoint();
@@ -195,9 +345,10 @@ async function walk(ctx: ToolContext, pw: PhysicsWorld, start: V3, points: V3[],
     const last = wp === points.length - 1;
     const goal = last ? (reach ?? arrive) : Math.max(arrive, 1.2);
     if (d <= goal && (!last || reach !== undefined || Math.abs(target[1] - s.position[1]) < 2)) {
-      if (last) return { reached: true, seconds: r4(t), minY: r4(minY), final: r4v([...s.position] as V3), distanceLeft: r4(d), travelled: r4(travelled), stuck: false };
+      if (last) return { reached: true, seconds: r4(t), minY: r4(minY), final: r4v([...s.position] as V3), distanceLeft: r4(d), travelled: r4(travelled), stuck: false, diag: diagnose(target, "arrived") };
       wp++;
       best = Infinity;
+      lastProgress = t;
       continue;
     }
     if (d < best - 0.05) {
@@ -210,12 +361,48 @@ async function walk(ctx: ToolContext, pw: PhysicsWorld, start: V3, points: V3[],
     pw.step();
     travelled += Math.hypot(s.position[0] - prev[0], s.position[2] - prev[2]);
     minY = Math.min(minY, s.position[1]);
+    if (s.grounded) maxSlope = Math.max(maxSlope, terrainSlope(s.position) ?? 0);
     t += DT;
-    if (t - lastProgress > 6) break;
-    if (s.position[1] < pw.killPlaneY) break;
+    if (t - lastProgress > 6) {
+      outcome = "stuck";
+      break;
+    }
+    if (s.position[1] < pw.killPlaneY) {
+      outcome = "fell";
+      break;
+    }
   }
   const tg = points[points.length - 1]!;
-  return { reached: false, seconds: r4(t), minY: r4(minY), final: r4v([...s.position] as V3), distanceLeft: r4(Math.hypot(tg[0] - s.position[0], tg[2] - s.position[2])), travelled: r4(travelled), stuck: t - lastProgress > 6 };
+  return { reached: false, seconds: r4(t), minY: r4(minY), final: r4v([...s.position] as V3), distanceLeft: r4(Math.hypot(tg[0] - s.position[0], tg[2] - s.position[2])), travelled: r4(travelled), stuck: outcome === "stuck", diag: diagnose(points[wp] ?? tg, outcome) };
+}
+
+/** Flat walker diagnostics for `metrics` (numbers / strings only). */
+function walkMetrics(w: WalkResult, prefix = ""): Record<string, number | boolean | string | null> {
+  const d = w.diag;
+  return {
+    [`${prefix}endX`]: d.position[0],
+    [`${prefix}endY`]: d.position[1],
+    [`${prefix}endZ`]: d.position[2],
+    [`${prefix}endSlopeDeg`]: d.slopeDeg,
+    [`${prefix}maxSlopeDeg`]: d.maxSlopeDeg,
+    [`${prefix}heightGap`]: d.heightGap,
+    [`${prefix}blockedBy`]: d.blockedBy?.id ?? null,
+    [`${prefix}blockedByType`]: d.blockedBy?.type ?? null,
+    [`${prefix}outcome`]: d.outcome,
+    [`${prefix}startFree`]: d.startFree,
+  };
+}
+
+/** One-line explanation of where and why a walker stopped. */
+function walkWhy(w: WalkResult): string {
+  const d = w.diag;
+  const at = `at (${r4(d.position[0])}, ${r4(d.position[1])}, ${r4(d.position[2])})`;
+  const parts = [`${d.outcome} ${at}`];
+  if (d.slopeDeg !== null) parts.push(`slope ${Math.round(d.slopeDeg)} deg`);
+  if (d.blockedBy) parts.push(`blocked by ${d.blockedBy.id} (${d.blockedBy.type})`);
+  if (Math.abs(d.heightGap) >= 2) parts.push(`goal ${r4(d.heightGap)} m ${d.heightGap > 0 ? "above" : "below"}`);
+  if (!d.startFree) parts.push("start inside geometry");
+  return parts.join(", ");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -224,13 +411,14 @@ async function walk(ctx: ToolContext, pw: PhysicsWorld, start: V3, points: V3[],
 
 async function bridgeClearance(ctx: ToolContext, a: Extract<Args, { test: "bridgeClearance" }>, sc: SceneBuild): Promise<Result> {
   const route = [...a.waypoints, a.to] as V3[];
-  const w = await walk(ctx, sc.pw, a.from as V3, route, a.arriveRadius, a.maxSeconds);
+  const w = await walk(ctx, sc, a.from as V3, route, a.arriveRadius, a.maxSeconds);
   const floor = Math.min(a.from[1], a.to[1]);
   const drop = r4(Math.max(0, floor - w.minY));
   const fell = drop > a.maxDrop;
   const pass = w.reached && !fell;
-  const reason = pass ? `crossed in ${w.seconds}s; lowest point ${drop} m below the route` : fell ? `walker dropped ${drop} m below the route (> ${a.maxDrop}): no continuous deck` : w.stuck ? `walker got stuck ${w.distanceLeft} m short` : `did not arrive within ${a.maxSeconds}s (${w.distanceLeft} m short)`;
-  return { test: "bridgeClearance", pass, reason, metrics: { seconds: w.seconds, maxDrop: drop, minY: w.minY, distanceLeft: w.distanceLeft, travelled: w.travelled, stuck: w.stuck }, details: { final: w.final } };
+  const why = walkWhy(w);
+  const reason = (pass ? `crossed in ${w.seconds}s; lowest point ${drop} m below the route` : fell ? `walker dropped ${drop} m below the route (> ${a.maxDrop}): no continuous deck; ${why}` : w.stuck ? `walker got stuck ${w.distanceLeft} m short: ${why}` : `did not arrive within ${a.maxSeconds}s (${w.distanceLeft} m short): ${why}`).slice(0, 300);
+  return { test: "bridgeClearance", pass, reason, metrics: { seconds: w.seconds, maxDrop: drop, minY: w.minY, distanceLeft: w.distanceLeft, travelled: w.travelled, stuck: w.stuck, ...walkMetrics(w) }, details: { final: w.final, walk: w.diag } };
 }
 
 function targetsOf(a: Extract<Args, { test: "reachability" }>, sc: SceneBuild): { id: string; position: V3 }[] {
@@ -268,6 +456,7 @@ async function reachability(ctx: ToolContext, a: Extract<Args, { test: "reachabi
   };
   const details: unknown[] = [];
   let reachable = 0;
+  let firstFail: WalkResult | null = null;
   for (const tg of targets) {
     await ctx.checkpoint();
     // A* on the grid.
@@ -322,14 +511,16 @@ async function reachability(ctx: ToolContext, a: Extract<Args, { test: "reachabi
       const pts: V3[] = [];
       for (let q = 2; q < found.length; q += 2) pts.push([spawn[0] + found[q]![0] * step, 0, spawn[2] + found[q]![1] * step]);
       pts.push(tg.position);
-      sim = await walk(ctx, pw, [spawn[0], start! + 0.05, spawn[2]], pts, 0.9, a.maxSecondsPerTarget, a.reach);
+      sim = await walk(ctx, sc, [spawn[0], start! + 0.05, spawn[2]], pts, 0.9, a.maxSecondsPerTarget, a.reach);
       ok = sim.reached;
     }
     if (ok) reachable++;
-    details.push({ id: tg.id, position: r4v([...tg.position]), pathFound: found !== null, pathCells: found?.length ?? 0, reachable: ok, ...(sim ? { seconds: sim.seconds, distanceLeft: sim.distanceLeft } : {}) });
+    if (!ok && sim && !firstFail) firstFail = sim;
+    details.push({ id: tg.id, position: r4v([...tg.position]), pathFound: found !== null, pathCells: found?.length ?? 0, reachable: ok, ...(sim ? { seconds: sim.seconds, distanceLeft: sim.distanceLeft, walk: sim.diag } : {}) });
   }
   const pass = reachable === targets.length;
-  return { test: "reachability", pass, reason: pass ? `all ${targets.length} targets reachable from spawn` : `${targets.length - reachable} of ${targets.length} targets unreachable`, metrics: { targets: targets.length, reachable, spawnX: r4(spawn[0]), spawnZ: r4(spawn[2]) }, details };
+  const reason = pass ? `all ${targets.length} targets reachable from spawn` : `${targets.length - reachable} of ${targets.length} targets unreachable${firstFail ? `; first walker ${walkWhy(firstFail)}` : ""}`;
+  return { test: "reachability", pass, reason: reason.slice(0, 300), metrics: { targets: targets.length, reachable, spawnX: r4(spawn[0]), spawnZ: r4(spawn[2]), ...(firstFail ? walkMetrics(firstFail) : {}) }, details };
 }
 
 async function trackDriveable(ctx: ToolContext, a: Extract<Args, { test: "trackDriveable" }>, sc: SceneBuild): Promise<Result> {
@@ -510,24 +701,63 @@ async function entranceUsable(ctx: ToolContext, a: Extract<Args, { test: "entran
   const far: V3 = [an.position[0] + dir[0] * a.length, 0, an.position[2] + dir[1] * a.length];
   const fy = hf(sc, far[0], far[2]);
   far[1] = (fy ?? an.position[1]) + 0.05;
-  const wk = await walk(ctx, pw, far, [[an.position[0], an.position[1], an.position[2]]], 1.5, Math.max(20, a.length / 1.5));
+  const anchorPt: V3 = [an.position[0], an.position[1], an.position[2]];
+  const wk = await walk(ctx, sc, far, [anchorPt], 1.5, Math.max(20, a.length / 1.5));
+  // ... and on through the gate into the structure (its own parts collide).
+  const has = (nm: string) => resolveAnchor(sc.state, id, nm) !== null;
+  const names = a.through === "none" ? [] : a.through === "auto" ? [has("gateInside") ? "gateInside" : "inside", "courtyard"] : a.through;
+  const through: { name: string; position: V3 }[] = [];
+  for (const nm of names) {
+    if (nm === a.anchor) continue;
+    const r = resolveAnchor(sc.state, id, nm);
+    if (r) through.push({ name: nm, position: [r.position[0], r.position[1], r.position[2]] });
+    else if (a.through !== "auto") throw new WorkerError("simulationSetupFailed", `${id} has no anchor '${nm}'`);
+  }
+  let inner: WalkResult | null = null;
+  if (wk.reached && through.length) {
+    const from: V3 = [wk.final[0], wk.final[1] + 0.02, wk.final[2]];
+    const legs = through.map((x) => x.position);
+    const dist = legs.reduce((acc, p, i) => acc + Math.hypot(p[0] - (i ? legs[i - 1]![0] : from[0]), p[2] - (i ? legs[i - 1]![2] : from[2])), 0);
+    inner = await walk(ctx, sc, from, legs, 1.2, Math.max(20, dist / 1.2));
+  }
   const list = [...blockers.entries()].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).slice(0, 20).map(([bid, n]) => {
     const e = sc.state.entities[bid];
     const p = e ? worldTransform(sc.state, bid).position : null;
     return { id: bid, name: e?.name ?? bid, type: e?.type ?? "static", samples: n, position: p ? r4v([...p]) : null };
   });
-  const pass = blocked === 0 && wk.reached;
+  const entered = inner === null ? true : inner.reached;
+  const pass = blocked === 0 && wk.reached && entered;
+  const goal = through.length ? through[through.length - 1]!.name : a.anchor;
   const reason = pass
-    ? `approach corridor (${a.length} m x ${2 * a.halfWidth} m) is clear and walkable`
+    ? `approach corridor (${a.length} m x ${2 * a.halfWidth} m) is clear and walkable${through.length ? `; walked through to the ${goal}` : ""}`
     : blocked > 0
-      ? `${blockers.size} blocker(s) in the approach corridor (${blocked} of ${samples} samples blocked)`
-      : `corridor is clear but the walker could not reach the ${a.anchor} (${wk.distanceLeft} m short)`;
+      ? `${blockers.size} blocker(s) in the approach corridor (${blocked} of ${samples} samples blocked)${wk.reached ? "" : `; walker ${walkWhy(wk)}`}`
+      : !wk.reached
+        ? `corridor is clear but the walker could not reach the ${a.anchor} (${wk.distanceLeft} m short): ${walkWhy(wk)}`
+        : `reached the ${a.anchor} but could not get through to the ${through[inner!.diag.waypoint]?.name ?? goal}: ${walkWhy(inner!)}`;
+  const shown = !wk.reached || inner === null ? wk : inner;
   return {
     test: "entranceUsable",
     pass,
-    reason,
-    metrics: { samples, blockedSamples: blocked, blockers: blockers.size, walked: wk.reached, walkSeconds: wk.seconds, anchorX: r4(an.position[0]), anchorZ: r4(an.position[2]) },
-    details: { corridor: { from: [r4(an.position[0]), r4(an.position[2])], to: [r4(far[0]), r4(far[2])], halfWidth: a.halfWidth }, blockers: list },
+    reason: reason.slice(0, 300),
+    metrics: {
+      samples,
+      blockedSamples: blocked,
+      blockers: blockers.size,
+      walked: wk.reached,
+      walkSeconds: wk.seconds,
+      entered: inner === null ? null : inner.reached,
+      anchorX: r4(an.position[0]),
+      anchorZ: r4(an.position[2]),
+      ...walkMetrics(shown),
+    },
+    details: {
+      corridor: { from: [r4(an.position[0]), r4(an.position[2])], to: [r4(far[0]), r4(far[2])], halfWidth: a.halfWidth },
+      blockers: list,
+      walk: wk.diag,
+      through: through.map((x) => ({ name: x.name, position: r4v([...x.position]) })),
+      ...(inner ? { inner: inner.diag } : {}),
+    },
   };
 }
 

@@ -85,6 +85,11 @@ export class WorldView {
     return new WorldView(this.state, this.selection, steps);
   }
 
+  /** Same selection and step outputs over another state (e.g. the job's provisional state). */
+  withState(state: WorldState): WorldView {
+    return new WorldView(state, this.selection, this.steps);
+  }
+
   groundY(x: number, z: number): number {
     return heightAt(this.terrain.heightfield, x, z);
   }

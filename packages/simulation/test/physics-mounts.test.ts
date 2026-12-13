@@ -36,7 +36,7 @@ function drive(w: PhysicsWorld, def: MountDef, s: MountState, inp: MoveInput, n:
 }
 
 /** Autopilot: steer towards the next waypoint; returns laps completed. */
-function lapAround(w: PhysicsWorld, def: MountDef, s: MountState, pts: [number, number][], maxTicks: number, extra: Partial<MoveInput> = {}) {
+function lapAround(w: PhysicsWorld, def: MountDef, s: MountState, pts: [number, number][], maxTicks: number, extra: Partial<MoveInput> = {}, each?: (s: MountState) => void) {
   let wp = 0;
   let laps = 0;
   for (let i = 0; i < maxTicks && laps < 2; i++) {
@@ -52,6 +52,7 @@ function lapAround(w: PhysicsWorld, def: MountDef, s: MountState, pts: [number, 
     const steer = Math.max(-1, Math.min(1, -err / 25));
     w.step();
     s = stepMount(w, def, s, input({ move: [steer, Math.abs(err) > 60 ? 0.3 : 1], ...extra }), DT);
+    each?.(s);
   }
   return { laps, state: s };
 }
@@ -76,6 +77,49 @@ describe("dragon (flyer)", () => {
     expect(d.position[1]).toBeLessThan(0.2);
     d = drive(w, DRAGON_DEF, d, input({ jump: true }), 1);
     d = drive(w, DRAGON_DEF, d, input({ move: [0, 1], flyUp: true }), 60);
+    expect(d.grounded).toBe(false);
+    expect(d.position[1]).toBeGreaterThan(DRAGON_DEF.minAltitude);
+  });
+
+  it("flyVertical: 0 levels off and holds altitude, +/- climbs / dives, -1 lands; flyHover stops in mid-air", async () => {
+    const w = await flatWorld(0, 1200, 121);
+    let d = createMountState(DRAGON_DEF, [0, 20, 0], 0, true);
+    // Climb with the analog axis.
+    d = drive(w, DRAGON_DEF, d, input({ move: [0, 1], flyVertical: 1 }), 45);
+    expect(d.pitch).toBeGreaterThan(DRAGON_DEF.maxPitchDeg - 1);
+    expect(d.position[1]).toBeGreaterThan(25);
+    // Axis 0 (even with the legacy flyUp still held): auto-levels within ~1 s, then holds altitude.
+    d = drive(w, DRAGON_DEF, d, input({ move: [0, 1], flyUp: true, flyVertical: 0 }), 30);
+    expect(d.pitch).toBe(0);
+    const y0 = d.position[1];
+    let dev = 0;
+    d = drive(w, DRAGON_DEF, d, input({ move: [0.3, 1], flyVertical: 0 }), 300, (s) => (dev = Math.max(dev, Math.abs(s.position[1] - y0))));
+    expect(dev).toBeLessThan(0.01);
+    expect(d.grounded).toBe(false);
+    // Half axis: half pitch.
+    d = drive(w, DRAGON_DEF, d, input({ flyVertical: 0.5 }), 30);
+    expect(d.pitch).toBeCloseTo(DRAGON_DEF.maxPitchDeg * 0.5, 6);
+    expect(d.position[1]).toBeGreaterThan(y0);
+    // Hover: brakes to a standstill and holds position and altitude despite inputs.
+    d = drive(w, DRAGON_DEF, d, input({ move: [1, 1], sprint: true, flyVertical: 1, flyHover: true }), 60);
+    expect(d.speed).toBe(0);
+    expect(d.pitch).toBe(0);
+    const hold = d.position;
+    let hdev = 0;
+    d = drive(w, DRAGON_DEF, d, input({ move: [0, 1], flyVertical: -1, flyHover: true }), 300, (s) => {
+      hdev = Math.max(hdev, Math.hypot(s.position[0] - hold[0], s.position[1] - hold[1], s.position[2] - hold[2]));
+    });
+    expect(hdev).toBeLessThan(0.01);
+    expect(d.grounded).toBe(false);
+    // Release hover and dive with -1: descends, then lands on the ground.
+    const yd = d.position[1];
+    d = drive(w, DRAGON_DEF, d, input({ flyVertical: -1 }), 60);
+    expect(d.position[1]).toBeLessThan(yd - 5);
+    d = drive(w, DRAGON_DEF, d, input({ move: [0, -1], flyVertical: -1 }), 30 * 20);
+    expect(d.grounded).toBe(true);
+    expect(d.position[1]).toBeLessThan(0.2);
+    // Takes off again with flyVertical > 0.5 (no flyUp / jump).
+    d = drive(w, DRAGON_DEF, d, input({ move: [0, 1], flyVertical: 1 }), 60);
     expect(d.grounded).toBe(false);
     expect(d.position[1]).toBeGreaterThan(DRAGON_DEF.minAltitude);
   });
@@ -116,12 +160,26 @@ describe("horse (ground mount)", () => {
 
 describe("arcade vehicle", () => {
   it("laps a waypoint loop, follows terrain and collides with walls", async () => {
-    // Laps on a flat course with a ramp to drive over.
+    // Laps on a flat course with a ramp to drive over. The ramp rises along +Z (the driving
+    // direction of the second leg): its leading edge is buried, its far end ~1.2 m up. (It used to
+    // be tilted about Z, which made its leading face a ~0.9 m wall the kart crawled along for ~40 s
+    // of simulated time.)
     const course = await flatWorld();
-    addBox(course, "ramp", { position: [30, -0.6, 25], half: [6, 1, 6], rotation: quatFromAxisAngleDeg([0, 0, 1], 8) as [number, number, number, number] });
+    addBox(course, "ramp", { position: [30, -0.6, 25], half: [6, 1, 6], rotation: quatFromAxisAngleDeg([1, 0, 0], -8) as [number, number, number, number] });
     const pts: [number, number][] = [[30, 0], [30, 50], [-30, 50], [-30, 0]];
-    const lapRun = lapAround(course, KART_DEF, createMountState(KART_DEF, [0, 0.02, 0], 90), pts, 30 * 90);
+    let rampTop = 0;
+    let worstDip = 0;
+    let fast = false;
+    const lapRun = lapAround(course, KART_DEF, createMountState(KART_DEF, [0, 0.02, 0], 90), pts, 30 * 40, {}, (s) => {
+      rampTop = Math.max(rampTop, s.position[1]);
+      // On flat straights the kart must not hitch: full throttle keeps it near top speed.
+      if (s.speed > 15) fast = true;
+      const onStraight = s.grounded && s.position[1] < 0.1 && Math.abs(s.position[2] - 50) < 3 && Math.abs(s.position[0]) < 15;
+      if (fast && onStraight) worstDip = Math.max(worstDip, 15 - s.speed);
+    });
     expect(lapRun.laps).toBe(2);
+    expect(rampTop).toBeGreaterThan(0.8); // drove up the ramp
+    expect(worstDip).toBeLessThan(1);
     // Terrain following on the generated island (around the flat spawn area).
     const w = await PhysicsWorld.create();
     w.syncFromWorldState(createWorldState({ worldId: "wld_test", terrain: DEFAULT_TERRAIN }));

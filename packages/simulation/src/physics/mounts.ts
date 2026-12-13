@@ -3,11 +3,13 @@
  * (`stepMount(world, def, state, input, dt, ctx) -> state`), deterministic like `stepCharacter`.
  * Steering convention: `move[0]` > 0 steers right (yaw decreases: yaw 90 faces +X, the left of +Z),
  * `move[1]` is throttle, `flyUp`/`jump` pitch up / take off, `flyDown` pitches down / lands,
- * `sprint` boosts. Exclusive rider ownership is enforced by the room; the helpers here refuse a
+ * `sprint` boosts. Flyers also take the analog `flyVertical` (pitch axis, replaces the booleans when
+ * sent; 0 levels off and holds altitude; > 0.5 takes off, < -0.5 lands near the ground) and
+ * `flyHover` (brake to a standstill in mid-air, level, holding altitude). Exclusive rider ownership is enforced by the room; the helpers here refuse a
  * second rider as a safety net.
  */
 import { type CharacterParams, type PhysicsSurface, DEFAULT_CHARACTER_PARAMS, MIN_TRACTION, TRACTION_REFERENCE_FRICTION } from "./tuning.js";
-import { type CharacterState, type MoveInput, cloneCharacterState } from "./character.js";
+import { type CharacterState, type MoveInput, cloneCharacterState, flyVerticalAxis } from "./character.js";
 import { type V3, DEG2RAD, RAD2DEG, approach, clampN, datan2, dcos, dsin, forwardFromYaw, hashNumbers, len2, rightFromYaw, wrapDeg } from "./dmath.js";
 import type { PhysicsWorld } from "./world.js";
 
@@ -33,6 +35,8 @@ export interface FlyerDef {
   groundSpeed: number;
   gravity: number;
   takeoffSpeed: number;
+  /** Speed brake while `flyHover` is held (m/s^2). Default 3 x thrustAccel. */
+  hoverBrake?: number;
 }
 
 export interface GroundMountDef {
@@ -213,7 +217,12 @@ function stepFlyer(world: PhysicsWorld, d: FlyerDef, state: MountState, input: M
   const s = cloneMount(state);
   const ex = ctx.excludeIds;
   const size = { radius: d.radius, halfHeight: 0 };
-  const takeoff = (input.jump && !s.jumpHeld) || input.flyUp;
+  // Same vertical semantics as the character: analog `flyVertical` when sent, else the booleans.
+  const vAxis = flyVerticalAxis(input);
+  const hasAxis = typeof input.flyVertical === "number";
+  const wantDown = hasAxis ? vAxis < -0.5 : input.flyDown;
+  const hover = input.flyHover === true;
+  const takeoff = (input.jump && !s.jumpHeld) || input.flyUp || (input.flyVertical ?? 0) > 0.5;
   s.jumpHeld = input.jump;
   const steer = clampN(input.move[0], -1, 1);
   const throttle = clampN(input.move[1], -1, 1);
@@ -242,16 +251,18 @@ function stepFlyer(world: PhysicsWorld, d: FlyerDef, state: MountState, input: M
     }
   }
 
-  // Thrust.
+  // Thrust. Hover brakes to a standstill (the dragon hangs in the air, flapping).
   const top = input.sprint ? d.boostSpeed : d.maxSpeed;
   const target = throttle > 0 ? d.cruiseSpeed + (top - d.cruiseSpeed) * throttle : throttle < 0 ? d.minSpeed : d.cruiseSpeed;
-  s.speed = clampN(approach(s.speed, target, d.thrustAccel * dt), d.minSpeed * 0.5, d.boostSpeed);
+  if (hover) s.speed = Math.max(0, approach(s.speed, 0, (d.hoverBrake ?? 3 * d.thrustAccel) * dt));
+  else s.speed = clampN(approach(s.speed, target, d.thrustAccel * dt), d.minSpeed * 0.5, d.boostSpeed);
 
   // Altitude band above the ground directly below.
   const ground = groundBelow(world, s.position, ex);
   const alt = s.position[1] - ground;
-  const landing = input.flyDown && throttle <= 0 && alt <= d.minAltitude + 0.75;
-  const pitchIn = (input.flyUp || input.jump ? 1 : 0) - (input.flyDown ? 1 : 0);
+  const landing = !hover && wantDown && throttle <= 0 && alt <= d.minAltitude + 0.75;
+  // Analog pitch: 0 auto-levels (level flight holds altitude), +/-1 climbs / dives at max pitch.
+  const pitchIn = hover ? 0 : vAxis;
   let pitchTarget = pitchIn * d.maxPitchDeg;
   if (!landing && alt < d.minAltitude && pitchTarget < 0) pitchTarget = 0;
   if (alt > d.maxAltitude && pitchTarget > 0) pitchTarget = 0;

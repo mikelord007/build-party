@@ -40,7 +40,8 @@ function revisionDto(r: RevisionRow, worldId: string, branchId: string) {
     manifestHash: r.manifestHash,
     label: r.label,
     author: r.authorId ? { userId: r.authorId, displayName: r.authorName ?? "Someone", colour: r.authorColour } : null,
-    thumbnail: r.thumbnailHash ? { hash: r.thumbnailHash, url: `/api/assets/${worldId}/${branchId}/thumbnail/${r.thumbnailHash}` } : null,
+    // --- branching: revision thumbnails (uploaded or rendered) are served by the branching routes.
+    thumbnail: r.thumbnailHash ? { hash: r.thumbnailHash, url: `/api/worlds/${worldId}/branches/${branchId}/revisions/${r.number}/thumbnail` } : null,
     operationIds: r.operationIds,
     createdAt: r.createdAt.toISOString(),
   };
@@ -205,6 +206,7 @@ export function historyRoutes(ctx: AppContext): Router {
       rooms: rooms.map((room) => ({ roomId: room.roomId, target: room.target, players: room.players.length, tick: room.tick })),
       commitTimings: { recent: timings, mean: { validateMs: avg("validateMs"), blobsMs: avg("blobsMs"), manifestMs: avg("manifestMs"), dbMs: avg("dbMs"), totalMs: avg("totalMs") } },
       storageOperations: s ? s.storage.recorder.tail(40, world.storageDiskId) : [],
+      branching: { url: `/api/worlds/${world.id}/behind/branching?branchId=${encodeURIComponent(branch.id)}` }, // --- branching: ancestry, saves, alternatives, releases
       lease: {
         holder: l?.holder ?? null,
         fencingToken: l ? Number(l.fencingToken) : 0,

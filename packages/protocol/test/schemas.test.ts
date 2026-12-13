@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  rampRegion,
+  terrainRegionBounds,
   AABB,
   ACTIONS,
   AttributedProposal,
@@ -257,6 +259,18 @@ describe("documents", () => {
     expect(TerrainEdit.safeParse({ kind: "paint", region: circle, surface: "sand", falloff: 0 }).success).toBe(true);
     expect(TerrainEdit.safeParse({ kind: "paint", region: circle, surface: "lava", falloff: 0 }).success).toBe(false);
     expect(TerrainEdit.safeParse({ kind: "raise", region: { shape: "polygon", points: [[0, 0], [1, 1]] }, strength: 1, falloff: 0 }).success).toBe(false);
+  });
+
+  it("validates the ramp edit and builds its rectangle region", () => {
+    const region = rampRegion([0, 10, 0], [0, 2, 20], 4, 2, 1);
+    expect(region.shape).toBe("polygon");
+    expect(terrainRegionBounds(region)).toEqual([-4, -3, 4, 22]);
+    const ramp = { kind: "ramp", region, from: [0, 10, 0], to: [0, 2, 20], strength: 1, falloff: 2 };
+    expect(TerrainEdit.safeParse(ramp).success).toBe(true);
+    expect(Change.safeParse({ op: "terrain.edit", edit: ramp }).success).toBe(true);
+    expect(TerrainEdit.safeParse({ ...ramp, from: [0, 10] }).success).toBe(false);
+    expect(TerrainEdit.safeParse({ ...ramp, strength: 0 }).success).toBe(false);
+    expect(TerrainEdit.safeParse({ ...ramp, width: 4 }).success).toBe(false);
   });
 
   const iso = "2026-12-13T10:00:00Z";
