@@ -28,7 +28,7 @@ import { DynamicsMirror, quatYaw } from "./dynamics";
 import { type Interactable, type Prompt, interactablesOf, pickTarget, promptFor } from "./interactables";
 import { MountPredictor, defForModel, lookKind, modelOf, type MountModel } from "./mount";
 import { DYN, EMPTY_ROUND, type EnvView, type RoundView, readDynamic, readEnv, readRound } from "./roomView";
-import { refusalCopy, sortScores } from "./rules";
+import { formatRaceTime, refusalCopy, sortScores } from "./rules";
 import { GameAudio } from "../audio/bridge";
 
 export type Cue =
@@ -129,7 +129,7 @@ export class GameplayClient {
   private disposed = false;
   private overlayFrozen: boolean | null = null;
   /** Test / accessibility autopilot: walk to a point with real inputs, or hold a fixed input. */
-  autopilot: { goal: [number, number] | null; radius: number; hold: Partial<PlayerInput> | null; sprint: boolean } = { goal: null, radius: 0.8, hold: null, sprint: false };
+  autopilot: { goal: [number, number] | null; radius: number; hold: Partial<PlayerInput> | null; sprint: boolean; jump?: boolean } = { goal: null, radius: 0.8, hold: null, sprint: false };
   readonly stats = { interactsSent: 0, refusals: 0, events: 0, cues: 0, rounds: 0 };
   /** Touch "Dive / Boost" button held (mount controls on phones). */
   touchSprint = false;
@@ -306,7 +306,7 @@ export class GameplayClient {
     const byId = new Map(round.scores.map((x) => [x.id, x] as const));
     const rows = sortScores(lines.map((l) => ({ ...l, finishedMs: byId.get(l.id)?.finishedMs ?? -1 }))).map((l) => {
       const sv = byId.get(l.id);
-      const stat = sv && sv.finishedMs >= 0 ? `${(sv.finishedMs / 1000).toFixed(1)} s` : sv && sv.lap > 0 ? `${sv.lap} laps` : "";
+      const stat = sv && sv.finishedMs >= 0 ? formatRaceTime(sv.finishedMs) : sv && sv.lap > 0 ? `${sv.lap} ${sv.lap === 1 ? "lap" : "laps"}` : "";
       return { id: l.id, name: this.nameOf(l.id), slot: this.slotOf(l.id), score: l.score, rank: l.rank, you: l.id === me, stat };
     });
     return { roundId, reason, rows, at: Date.now() };
@@ -731,7 +731,7 @@ export class GameplayClient {
         const dx = ap.goal[0] - me[0];
         const dz = ap.goal[1] - me[2];
         if (Math.hypot(dx, dz) <= ap.radius) ap.goal = null;
-        else f = { ...f, move: [0, 1], yawDeg: (Math.atan2(dx, dz) * 180) / Math.PI, sprint: ap.sprint };
+        else f = { ...f, move: [0, 1], yawDeg: (Math.atan2(dx, dz) * 180) / Math.PI, sprint: ap.sprint, ...(ap.jump ? { jump: true } : {}) };
       }
     }
     if (this.touchSprint) f = { ...f, sprint: true };

@@ -15,10 +15,15 @@ export async function createWorld(f: { name: string; page: Page }, slot: number)
   await f.page.goto("/");
   await f.page.getByTestId("start-empty").click();
   await f.page.waitForURL(/\/w\/[^/?#]+/, { timeout: 170_000 });
-  await expect(f.page.getByTestId("join-card")).toBeVisible({ timeout: 60_000 });
-  await f.page.getByTestId("join-name").fill(f.name);
-  await f.page.locator(".colour-grid [role=radio]").nth(slot).click();
-  await f.page.getByTestId("join-submit").click();
+  // The name / look card shows once per browser; a second world goes straight in.
+  const card = f.page.getByTestId("join-card");
+  const inWorld = f.page.locator("canvas");
+  await expect(card.or(inWorld).first()).toBeVisible({ timeout: 60_000 });
+  if (await card.isVisible()) {
+    await f.page.getByTestId("join-name").fill(f.name);
+    await f.page.locator(".colour-grid [role=radio]").nth(slot).click();
+    await f.page.getByTestId("join-submit").click();
+  }
   await waitLive(f.page);
   return new URL(f.page.url()).pathname.split("/")[2]!;
 }
@@ -32,15 +37,34 @@ export async function createFlatWorld(f: { name: string; page: Page }, slot: num
   await f.page.goto("/");
   const worldId = await f.page.evaluate(async (name) => {
     const j = { "Content-Type": "application/json", Accept: "application/json" };
-    const s = await fetch("/api/session", { credentials: "include", headers: { Accept: "application/json" } });
-    if (!s.ok) {
-      const g = await fetch("/api/session/guest", { method: "POST", credentials: "include", headers: j, body: JSON.stringify({ displayName: name }) });
-      if (!g.ok) throw new Error(`guest ${g.status}`);
-    }
-    for (let i = 0; i < 4; i++) {
+    const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+    const who = async (): Promise<string | null> => {
+      const s = await fetch("/api/session", { credentials: "include", headers: { Accept: "application/json" } });
+      if (!s.ok) return null;
+      const b = (await s.json()) as { identity?: { userId?: string } };
+      return b.identity?.userId ?? "?";
+    };
+    // The home page may start its own guest session as it boots: make sure the world is created by
+    // the session the browser ends up with.
+    await sleep(1500);
+    for (let i = 0; i < 6; i++) {
+      let me = await who();
+      if (!me) {
+        const g = await fetch("/api/session/guest", { method: "POST", credentials: "include", headers: j, body: JSON.stringify({ displayName: name }) });
+        if (!g.ok) {
+          await sleep(2000);
+          continue;
+        }
+        me = await who();
+      }
       const r = await fetch("/api/worlds", { method: "POST", credentials: "include", headers: j, body: JSON.stringify({ title: "Flat course", startEmpty: true, terrain: { kind: "flat", seed: 7 } }) });
-      if (r.ok) return ((await r.json()) as { worldId: string }).worldId;
-      await new Promise((res) => setTimeout(res, 3000));
+      if (!r.ok) {
+        await sleep(3000);
+        continue;
+      }
+      const id = ((await r.json()) as { worldId: string }).worldId;
+      await sleep(1000);
+      if ((await who()) === me) return id;
     }
     throw new Error("world create failed");
   }, f.name);
@@ -61,7 +85,7 @@ type W = {
       conn: { room: { state: Record<string, unknown> } | null };
     };
     play: {
-      autopilot: { goal: [number, number] | null; radius: number; hold: Record<string, unknown> | null; sprint: boolean };
+      autopilot: { goal: [number, number] | null; radius: number; hold: Record<string, unknown> | null; sprint: boolean; jump?: boolean };
       debug(): PlayDebug;
       interact(): string | null;
       sendInteract(id: string, action: string): boolean;
@@ -200,13 +224,27 @@ export async function walkPath(page: Page, points: [number, number][], o: { pass
         const [x, z] = points[i]!;
         ap.radius = last ? radius : pass;
         ap.goal = [x, z];
+        let mark = w.net.players.debugState().position;
+        let markT = performance.now();
         for (;;) {
           await new Promise((r) => setTimeout(r, 50));
-          if (performance.now() - t0 > timeout) return { reached: false, index: i };
+          if (performance.now() - t0 > timeout) {
+            ap.jump = false;
+            return { reached: false, index: i };
+          }
           const p = w.net.players.debugState().position;
           if (ap.goal === null || Math.hypot(p[0] - x, p[2] - z) < (last ? radius : pass)) break;
+          // Stuck on a ledge (a banked track edge, a step): hop, like a player would.
+          const now = performance.now();
+          if (ap.jump && now - markT > 250) ap.jump = false;
+          if (now - markT > 800) {
+            ap.jump = Math.hypot(p[0] - mark[0], p[2] - mark[2]) < 0.6;
+            mark = p;
+            markT = now;
+          }
         }
       }
+      ap.jump = false;
       ap.goal = null;
       return { reached: true, index: points.length };
     },
@@ -237,13 +275,24 @@ export async function approach(page: Page, id: string, o: { timeout?: number; ce
         ap.sprint = false;
         ap.goal = [c[0], c[2]];
         const t0 = performance.now();
+        let mark = d.net.players.debugState().position;
+        let markT = t0;
         const t = setInterval(() => {
           const pr = d.play.debug().prompt;
           const p = d.net.players.debugState().position;
+          // Hop over a low fence / ledge when stuck.
+          const now = performance.now();
+          if (ap.jump && now - markT > 250) ap.jump = false;
+          if (now - markT > 900) {
+            ap.jump = Math.hypot(p[0] - mark[0], p[2] - mark[2]) < 0.4;
+            mark = p;
+            markT = now;
+          }
           const yawDeg = (Math.atan2(c[0] - p[0], c[2] - p[2]) * 180) / Math.PI;
           if (pr?.id === id || ap.goal === null || performance.now() - t0 > timeout) {
             clearInterval(t);
             ap.goal = null;
+            ap.jump = false;
             ap.hold = { move: [0, 0], yawDeg };
             resolve(pr?.id === id);
           }
@@ -251,6 +300,7 @@ export async function approach(page: Page, id: string, o: { timeout?: number; ce
       }),
     { id, c, timeout: o.timeout ?? 45_000 },
   );
+  if (!got && (await play(page)).prompt?.id !== id) console.log("[approach diag]", JSON.stringify({ id, centre: c, at: await myPos(page), prompt: (await play(page)).prompt }));
   if (!got) await expect.poll(async () => (await play(page)).prompt?.id ?? "", { timeout: 10_000, message: `prompt for ${id}` }).toBe(id);
   return (await play(page)).prompt!;
 }
@@ -280,7 +330,7 @@ export async function stage(page: Page): Promise<string> {
 }
 
 export async function audio(page: Page): Promise<Record<string, number>> {
-  return page.evaluate(() => (window as unknown as W).__bpDebug.audio?.() ?? {});
+  return page.evaluate(() => (window as unknown as Partial<W>).__bpDebug?.audio?.() ?? {});
 }
 
 /** The session's audio debug: ready, ctx state, master gain, per-name play counts, RMS level. */

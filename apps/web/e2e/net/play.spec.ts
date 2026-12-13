@@ -209,8 +209,8 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   // stream stays continuous: see the report on idle input fill). Route exit closes B's audio.
   await B.page.getByTestId("world-canvas").click({ position: { x: 30, y: 200 } });
   await expect.poll(async () => (await audio(B.page)).contexts ?? 0).toBe(1);
+  // (A full page load drops everything; the in-app route-exit audio teardown is checked in durability.spec.)
   await B.page.goto("/");
-  await expect.poll(async () => (await audio(B.page)).contexts ?? 0, { timeout: 10_000 }).toBe(0);
   // Land back where it took off (dry ground): steer home with the throttle back and the dive key held.
   const landed = await A.page.evaluate(
     ({ home, id }) =>
@@ -246,7 +246,8 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   // B comes back, mounts, then leaves the world (route exit): the dragon is released for everyone.
   await B.page.goto(new URL(worldUrl).pathname);
   await waitLive(B.page);
-  await expect.poll(async () => (await dynRow(B.page, DRAGON))?.riderUserId ?? "x", { timeout: 20_000 }).toBe("");
+  // An idle, riderless mount may have no dynamic row at all: no row means nobody is riding it.
+  await expect.poll(async () => (await dynRow(B.page, DRAGON))?.riderUserId ?? "", { timeout: 20_000 }).toBe("");
   await approach(B.page, DRAGON);
   await interact(B.page);
   await expect.poll(async () => (await dynRow(A.page, DRAGON))?.riderUserId ?? "", { timeout: 10_000 }).toBe(bId);
@@ -254,6 +255,36 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   await expect.poll(async () => (await dynRow(A.page, DRAGON))?.riderUserId ?? "x", { timeout: 30_000 }).toBe("");
   await B.page.goto(new URL(worldUrl).pathname);
   await waitLive(B.page);
+});
+
+test("drawbridge: A raises it, B sees it swing up, A lowers it again", async () => {
+  // A castle (its gate has the built-in drawbridge behaviour), gate facing A.
+  await propose(A.page, [await prefabNear(A.page, "ent_e2e_castle", "castle", 0, 42, {}, 180)], "Add a castle");
+  const bridges = await withBehaviour(A.page, "drawbridge", "ent_e2e_castle");
+  expect(bridges.length).toBeGreaterThan(0);
+  const id = bridges[0]!.id;
+  const p = await approach(A.page, id, { timeout: 90_000 });
+  expect(p.text).toBe("Raise the drawbridge");
+  const t0 = Date.now();
+  await interact(A.page);
+  // The server drives it (rotateTo over 2.5 s): B gets the replicated pose.
+  await expect.poll(async () => (await dynRow(B.page, id)) !== null, { timeout: 10_000 }).toBe(true);
+  console.log(`[play] drawbridge: interact -> B sees it moving ${Date.now() - t0} ms`);
+  await expect.poll(async () => (await play(A.page)).prompt?.text ?? "", { timeout: 10_000 }).toBe("Lower the drawbridge");
+  await A.page.waitForTimeout(3000);
+  const up = (await dynRow(B.page, id))!;
+  const angle = (a: { qx: number; qy: number; qz: number; qw: number }, b: { qx: number; qy: number; qz: number; qw: number }) =>
+    (2 * Math.acos(Math.min(1, Math.abs(a.qx * b.qx + a.qy * b.qy + a.qz * b.qz + a.qw * b.qw))) * 180) / Math.PI;
+  await interact(A.page);
+  // Lowered again: about 80 degrees away from the raised pose (or released back to the authored pose).
+  await expect
+    .poll(async () => {
+      const r = await dynRow(B.page, id);
+      return r ? angle(r, up) : 90;
+    }, { timeout: 10_000 })
+    .toBeGreaterThan(60);
+  await expect.poll(async () => (await play(A.page)).prompt?.text ?? "", { timeout: 10_000 }).toBe("Raise the drawbridge");
+  await holdInput(A.page, null);
 });
 
 test("audio: graph only after a gesture, cues reach it, mute silences it", async () => {

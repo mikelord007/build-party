@@ -130,6 +130,8 @@ test("race: grid, countdown lights, gates in order (wrong gate hint), laps, fini
     console.log("[race diag]", JSON.stringify({ bStart, at: await myPos(B.page), travel, centre: [cx, cz], gates: cps.map((c) => [c.index, c.position]), refusals: d.refusals, hint: d.hint, scores: d.round.scores, next: d.nextGate }));
     throw e;
   }
+  // B steps off the track into the infield (parked in a gate, B would block A's run through it).
+  await walkTo(B.page, cx, cz, { radius: 3, timeout: 30_000 }).catch(() => undefined);
   await holdInput(B.page, { move: [0, 0] });
 
   // A runs both laps, gate by gate, following the next-gate marker the client derives.
@@ -154,7 +156,13 @@ test("race: grid, countdown lights, gates in order (wrong gate hint), laps, fini
       throw e;
     }
     console.log(`[play] race gate ${gate.index} passed at ${Math.round((Date.now() - raceT0) / 100) / 10} s`);
-    if (!shot && i === 2) {
+    if (!shot && i === 1) {
+      // Face the next gate (camera follows) so the shot shows the course ahead.
+      const nd = await play(A.page);
+      const ng = nd.checkpoints.find((c) => c.index === nd.nextGate);
+      const me = await myPos(A.page);
+      if (ng) await holdInput(A.page, { move: [0, 0], yawDeg: (Math.atan2(ng.position[0] - me[0], ng.position[2] - me[2]) * 180) / Math.PI });
+      await A.page.waitForTimeout(900);
       await A.page.screenshot({ path: path.join(DOCS_SCREENS, "play-race.png") });
       shot = true;
     }
@@ -169,13 +177,17 @@ test("race: grid, countdown lights, gates in order (wrong gate hint), laps, fini
   void bId;
 });
 
-test("smoke: farm, carousel, villager, obstacle course", async () => {
+test("smoke: farm, carousel, villager, obstacle course", async ({ browser }) => {
+  if (!A) await setup(browser); // when run on its own (-g smoke)
   await holdInput(A.page, null);
+  // Clear the track first so the new things sit on the ground, not on the old deck height.
+  if (await A.page.evaluate(() => !!(window as unknown as { __bpDebug: { net: { world: { worldState: { entities: Record<string, unknown> } } } } }).__bpDebug.net.world.worldState.entities["ent_e2e_track"]))
+    await propose(A.page, [{ op: "delete", id: "ent_e2e_track", cascade: true }], "Remove the track");
+  await A.page.waitForTimeout(1000);
   await propose(
     A.page,
     [
-      { op: "delete", id: "ent_e2e_track", cascade: true },
-      await prefabNear(A.page, "ent_e2e_farm", "farm", -22, 0),
+      await prefabNear(A.page, "ent_e2e_farm", "farm", 0, 24),
       await prefabNear(A.page, "ent_e2e_carousel", "carousel", 20, -14),
       await prefabNear(A.page, "ent_e2e_villager", "npc-villager", -8, -12, {}, 0),
       await prefabNear(A.page, "ent_e2e_ocp", "checkpoint-gate", 0, -20, { index: 1 }),
@@ -225,11 +237,21 @@ test("smoke: farm, carousel, villager, obstacle course", async () => {
   await expect(A.page.getByTestId("objective-rule")).toContainText("Reach the finish");
   const gates = (await play(A.page)).checkpoints.sort((a, b) => a.index - b.index);
   expect(gates.length).toBeGreaterThanOrEqual(1);
-  for (const g of [...gates.filter((x) => !x.finish), ...gates.filter((x) => x.finish)]) await walkTo(A.page, g.position[0], g.position[2], { radius: 0.7, timeout: 60_000 });
-  await expect.poll(async () => (await play(A.page)).round.scores.find((s) => s.id === aId)?.finishedMs ?? -1, { timeout: 20_000 }).toBeGreaterThan(0);
+  for (const g of [...gates.filter((x) => !x.finish), ...gates.filter((x) => x.finish)]) {
+    const r = await walkPath(A.page, [[g.position[0], g.position[2]]], { radius: 0.7, timeout: 60_000 });
+    if (!r.reached) console.log("[smoke] walk stopped short", JSON.stringify({ g, at: await myPos(A.page) }));
+  }
+  try {
+    await expect.poll(async () => (await play(A.page)).round.scores.find((s) => s.id === aId)?.finishedMs ?? -1, { timeout: 20_000 }).toBeGreaterThan(0);
+  } catch (e) {
+    const d = await play(A.page);
+    console.log("[smoke diag]", JSON.stringify({ at: await myPos(A.page), gates, refusals: d.refusals, round: { stage: d.round.stage, mode: d.round.mode, scores: d.round.scores }, next: d.nextGate }));
+    throw e;
+  }
 });
 
 test("phone: touch controls, objective and prompt fit a 390 px screen", async ({ browser }) => {
+  if (!A) await setup(browser);
   const link = await createInvite(A.page, "Play");
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
   await ctx.addInitScript(() => localStorage.setItem("bp.settings.v1", JSON.stringify({ controlsSeen: true })));
@@ -255,12 +277,17 @@ test("phone: touch controls, objective and prompt fit a 390 px screen", async ({
     return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1);
   }).length);
   expect(overflow).toBe(0);
+  // Step off the shared spawn point so name tags do not stack in the shot.
+  await holdInput(page, { move: [0.6, 1] });
+  await page.waitForTimeout(1500);
+  await holdInput(page, { move: [0, 0] });
   await page.waitForTimeout(500);
   await page.screenshot({ path: path.join(DOCS_SCREENS, "phone-play.png") });
   await backToLobby();
 });
 
-test("frozen lake: snow freezes it, ice slides further than grass, thaw restores water", async () => {
+test("frozen lake: snow freezes it, ice slides further than grass, thaw restores water", async ({ browser }) => {
+  if (!A) await setup(browser);
   // Lakes live on the generated island: A starts a fresh island world for this one (the others leave).
   await phone?.close();
   phone = null;
@@ -318,6 +345,8 @@ test("frozen lake: snow freezes it, ice slides further than grass, thaw restores
   const ice = await coast();
   console.log(`[play] coast after release: grass ${grass.toFixed(2)} m, ice ${ice.toFixed(2)} m`);
   expect(ice).toBeGreaterThan(grass * 1.5);
+  await A.page.getByTestId("mode-switch").getByText("Play", { exact: true }).click();
+  await A.page.waitForTimeout(600);
   await A.page.screenshot({ path: path.join(DOCS_SCREENS, "frozen-lake.png") });
 
   await A.page.evaluate(() => (window as unknown as { __bpDebug: { net: { setWeather(k: string, i: number): Promise<unknown> } } }).__bpDebug.net.setWeather("clear", 0));

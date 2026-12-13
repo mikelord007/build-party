@@ -36,6 +36,9 @@ import { LiveBehind } from "../agent/behind";
 import { TerrainBrush } from "../agent/terrainBrush";
 import { PlayLayer } from "../play/PlayLayer"; // gameplay HUD (src/play)
 import { SoundSettings } from "../audio/SoundSettings"; // gameplay audio (src/audio)
+import { BranchingLayer, branchingMenu } from "../branching/BranchingLayer"; // milestone 6 (src/branching)
+import { NetHistoryPanel } from "../history/HistoryPanel"; // milestone 6 (src/history)
+import { NetPublishDialog } from "../publish/PublishDialog"; // milestone 6 (src/publish)
 
 export interface WorldCtx {
   view: WorldView;
@@ -291,6 +294,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
       )}
       {(hud.touch || matchMedia("(pointer: coarse)").matches) && <TouchControls ctx={ctx} hud={hud} />}
       <PlayLayer ctx={ctx} /> {/* gameplay HUD (src/play) */}
+      <BranchingLayer ctx={ctx} /> {/* milestone 6: saves, fork, import, alternatives (src/branching) */}
       {tip && !gizmo.active && (
         <div className="world-tip" style={{ left: tip.x + 14, top: tip.y + 18 }} role="tooltip" data-testid="hover-tip">
           {tip.label}
@@ -348,7 +352,8 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
           onPublish={() => set((s) => ({ ...s, panel: "publish" }))}
         />
       )}
-      {hud.panel === "publish" && (
+      {hud.panel === "publish" && ctx.session.net && <NetPublishDialog ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} />}
+      {hud.panel === "publish" && !ctx.session.net && (
         <PublishDialog
           initialTitle={ctx.worldName}
           local={!ctx.session.net}
@@ -365,7 +370,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
           }}
         />
       )}
-      {hud.panel === "history" && <WorldHistory ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} />}
+      {hud.panel === "history" && (ctx.session.net ? <NetHistoryPanel ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} /> : <WorldHistory ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} />)}
       {hud.panel === "behind" && <WorldBehind ctx={ctx} lastContext={lastContext} onClose={() => set((s) => ({ ...s, panel: null }))} />}
     </div>
   );
@@ -467,9 +472,10 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
           </div>
           {item("Home", () => navigate("/"))}
           <hr />
-          {item("Save a named version…", needsServer("Named saves"))}
+          {item("Save a named version…", branchingMenu(ctx).save ?? needsServer("Named saves"))}
           {item("History", panel("history"))}
-          {item("Fork World", needsServer("Fork World"))}
+          {item("Fork World", branchingMenu(ctx).fork ?? needsServer("Fork World"))}
+          {branchingMenu(ctx).import && item("Bring to my world…", branchingMenu(ctx).import!)}
           {role === "owner" && item("Publish", panel("publish"))}
           <hr />
           {item("Your look", panel("look"))}

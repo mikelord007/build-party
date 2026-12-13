@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_RULES, type Entity, type GameRules, createWorldState } from "@buildparty/protocol";
-import { headlineOf, objectiveLine, objectiveOf, ordinal, progressOf, refusalCopy, sortScores, formatClock, formatRaceTime } from "./rules";
+import { headlineOf, isRanked, objectiveLine, objectiveOf, ordinal, progressOf, refusalCopy, sortScores, formatClock, formatRaceTime } from "./rules";
 import { type Interactable, distToBox, pickTarget, promptFor } from "./interactables";
 import { DYN, EMPTY_ROUND, readDynamic, readEnv, readRound } from "./roomView";
 import { quatYaw, yawOfQuat } from "./dynamics";
@@ -29,6 +29,9 @@ describe("objectives and rule copy", () => {
     expect(o.goal).toBe("Race 3 laps");
     expect(progressOf(o, score("u", { lap: 1 }), "race")).toBe("Lap 2 of 3");
     expect(progressOf(o, score("u", { lap: 3, finishedMs: 61_000 }), "race")).toBe("Finished");
+    expect(isRanked(o)).toBe(true);
+    // Rides / free play have no winner: no places shown.
+    expect(isRanked(objectiveOf(world({ mode: "ride" })))).toBe(false);
   });
 
   it("ordinals, clocks and refusal copy", () => {

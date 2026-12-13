@@ -21,6 +21,11 @@ export interface Objective {
   per: number;
 }
 
+/** Whether the round has a winner (sandbox / rides modes show no places). */
+export function isRanked(o: Objective): boolean {
+  return !o.rule.startsWith("No winner");
+}
+
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }

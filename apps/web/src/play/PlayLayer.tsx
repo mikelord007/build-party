@@ -12,7 +12,7 @@ import { announce } from "../lib/announcer";
 import { effectiveReducedMotion, settingsStore } from "../lib/settings";
 import { Button, Swatch, Switch, cx, toast } from "../ui/primitives";
 import { type GameplayClient, type PlayState, gameplayOf } from "./client";
-import { type Objective, formatClock, formatRaceTime, headlineOf, modeLabel, objectiveLine, objectiveOf, ordinal, progressOf, sortScores } from "./rules";
+import { type Objective, formatClock, formatRaceTime, headlineOf, isRanked, modeLabel, objectiveLine, objectiveOf, ordinal, progressOf, sortScores } from "./rules";
 import type { ScoreView } from "./roomView";
 import { Vfx } from "./Vfx";
 import "./play.css";
@@ -118,7 +118,7 @@ function PlayLayerInner({ ctx, client }: { ctx: WorldCtx; client: GameplayClient
         </div>
       )}
       {(inRound || stage === "results") && ps.round.mode === "race" && <NextGateMarker client={client} ctx={ctx} />}
-      {ps.round.scores.length > 0 && stage !== "lobby" && <MiniScore client={client} ps={ps} onOpen={() => setFullScore(true)} />}
+      {ps.round.scores.length > 0 && stage !== "lobby" && isRanked(objective) && <MiniScore client={client} ps={ps} onOpen={() => setFullScore(true)} />}
       {fullScore && ps.round.scores.length > 0 && <FullScore client={client} ps={ps} onClose={() => setFullScore(false)} />}
       <RoundPanel client={client} ps={ps} ctx={ctx} canStart={canStart} isOwner={role === "owner"} objective={objective} mode={hud.mode} />
       {ps.riding && <MountBar client={client} ps={ps} touch={hud.touch} />}
@@ -185,7 +185,7 @@ function ObjectiveBanner({ client, ps, objective, me }: { client: GameplayClient
             {progress}
           </span>
         )}
-        {rank && total > 1 && (
+        {rank && total > 1 && isRanked(objective) && (
           <span className="play-objective__rank" data-testid="objective-rank">
             {rank} of {total}
           </span>
