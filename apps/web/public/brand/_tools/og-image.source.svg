@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <title>Build Party. Build worlds together</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F1338"/>
+      <stop offset="0.38" stop-color="#4A2560"/>
+      <stop offset="0.6" stop-color="#B0486C"/>
+      <stop offset="0.72" stop-color="#F0795C"/>
+      <stop offset="0.8" stop-color="#FFB563"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E9786A"/>
+      <stop offset="0.35" stop-color="#8E4374"/>
+      <stop offset="1" stop-color="#2B1A4A"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFE7A8" stop-opacity="0.9"/>
+      <stop offset="0.45" stop-color="#FFB563" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#FFB563" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1A0F30" stop-opacity="0.62"/>
+      <stop offset="0.55" stop-color="#1A0F30" stop-opacity="0.18"/>
+      <stop offset="0.8" stop-color="#1A0F30" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g id="sky">
+    <rect width="1200" height="630" fill="url(#sky)"/>
+    <g id="stars" fill="#FFE9C9">
+      <path d="M150 70l4 4-4 4-4-4z" opacity=".7"/><path d="M420 48l3 3-3 3-3-3z" opacity=".5"/><path d="M640 96l3 3-3 3-3-3z" opacity=".55"/>
+      <path d="M1010 60l4 4-4 4-4-4z" opacity=".6"/><path d="M820 36l3 3-3 3-3-3z" opacity=".45"/><path d="M1120 150l3 3-3 3-3-3z" opacity=".4"/><path d="M300 130l3 3-3 3-3-3z" opacity=".4"/>
+    </g>
+    <circle id="sun-halo" cx="985" cy="330" r="340" fill="url(#halo)"/>
+    <circle id="sun" cx="985" cy="318" r="104" fill="#FFE7A8"/>
+    <g id="clouds" fill="#FF9C7A" opacity=".5">
+      <polygon points="560,300 640,286 742,292 800,304 700,312 600,310"/>
+      <polygon points="980,250 1060,238 1160,246 1200,256 1200,264 1040,262"/>
+    </g>
+  </g>
+  <g id="far-hills">
+    <polygon points="0,470 0,410 90,372 170,398 260,350 350,402 450,384 520,420 600,470" fill="#7B3B6E"/>
+    <polygon points="260,350 350,402 300,470 200,470" fill="#69305F"/>
+    <polygon points="470,470 590,404 680,430 760,470" fill="#8A4374"/>
+  </g>
+  <g id="water">
+    <rect y="470" width="1200" height="160" fill="url(#water)"/>
+    <g id="sun-reflection" fill="#FFE1A0">
+      <rect x="910" y="478" width="150" height="6" rx="3" opacity=".85"/>
+      <rect x="932" y="494" width="118" height="6" rx="3" opacity=".7"/>
+      <rect x="900" y="512" width="150" height="6" rx="3" opacity=".5"/>
+      <rect x="948" y="532" width="96" height="6" rx="3" opacity=".38"/>
+      <rect x="922" y="556" width="130" height="6" rx="3" opacity=".25"/>
+      <rect x="960" y="584" width="70" height="6" rx="3" opacity=".16"/>
+    </g>
+  </g>
+  <g id="castle-island" transform="translate(80 0)">
+    <polygon points="700,474 760,430 840,388 905,352 962,384 1040,420 1120,452 1200,440 1200,474" fill="#3C2157"/>
+    <polygon points="905,352 962,384 1040,420 1120,452 1200,440 1200,474 930,474" fill="#2E1848"/>
+    <polygon points="760,430 840,388 905,352 880,400 800,440" fill="#5A2E6A"/>
+    <g id="castle" fill="#2A1540">
+      <rect x="868" y="300" width="74" height="60"/>
+      <rect x="852" y="272" width="26" height="92"/>
+      <rect x="932" y="282" width="26" height="82"/>
+      <polygon points="848,272 865,236 882,272"/>
+      <polygon points="928,282 945,250 962,282"/>
+      <rect x="872" y="290" width="10" height="10"/><rect x="892" y="290" width="10" height="10"/><rect x="912" y="290" width="10" height="10"/>
+      <rect x="863.500" y="214" width="3" height="24"/>
+    </g>
+    <polygon id="castle-flag" points="867,214 886,220 867,227" fill="#FFC24B"/>
+    <rect id="castle-window" x="899" y="322" width="12" height="18" rx="6" fill="#FFC24B"/>
+    <ellipse cx="950" cy="476" rx="250" ry="5" fill="#241238" opacity=".55"/>
+  </g>
+  <g id="near-shore">
+    <polygon points="0,630 0,560 70,540 170,556 260,584 330,630" fill="#241238"/>
+    <polygon points="1200,630 1200,546 1130,560 1050,592 990,630" fill="#241238"/>
+    <g transform="translate(60 548) scale(1.25)"><rect x="-3" y="-8" width="6" height="12" fill="#2A1638"/><polygon points="0,-62 17,-30 -17,-30" fill="#2A1540"/><polygon points="0,-62 0,-30 -17,-30" fill="#3A1F52"/><polygon points="0,-44 22,-6 -22,-6" fill="#2A1540"/><polygon points="0,-44 0,-6 -22,-6" fill="#3A1F52"/></g>
+    <g transform="translate(128 556) scale(0.9)"><rect x="-3" y="-8" width="6" height="12" fill="#2A1638"/><polygon points="0,-62 17,-30 -17,-30" fill="#2A1540"/><polygon points="0,-62 0,-30 -17,-30" fill="#3A1F52"/><polygon points="0,-44 22,-6 -22,-6" fill="#2A1540"/><polygon points="0,-44 0,-6 -22,-6" fill="#3A1F52"/></g>
+    <g transform="translate(1150 558) scale(1.3)"><rect x="-3" y="-8" width="6" height="12" fill="#2A1638"/><polygon points="0,-62 17,-30 -17,-30" fill="#2A1540"/><polygon points="0,-62 0,-30 -17,-30" fill="#3A1F52"/><polygon points="0,-44 22,-6 -22,-6" fill="#2A1540"/><polygon points="0,-44 0,-6 -22,-6" fill="#3A1F52"/></g>
+    <g transform="translate(1085 580) scale(0.85)"><rect x="-3" y="-8" width="6" height="12" fill="#2A1638"/><polygon points="0,-62 17,-30 -17,-30" fill="#2A1540"/><polygon points="0,-62 0,-30 -17,-30" fill="#3A1F52"/><polygon points="0,-44 22,-6 -22,-6" fill="#2A1540"/><polygon points="0,-44 0,-6 -22,-6" fill="#3A1F52"/></g>
+  </g>
+  <rect id="legibility-shade" width="1200" height="630" fill="url(#shade)"/>
+  <g id="lockup" transform="translate(84 128)">
+    <g id="symbol" transform="translate(-14 -24) scale(1.9)">
+      <g id="rock">
+        <polygon id="rock-keel" points="48,81 39,94 63,88.15" fill="#4D3497" stroke="#4D3497" stroke-width="1" stroke-linejoin="round"/>
+        <polygon id="rock-left" points="13.56,63.78 48,81 39,94" fill="#8263D9" stroke="#8263D9" stroke-width="1" stroke-linejoin="round"/>
+        <polygon id="rock-right" points="48,81 82.44,63.78 63,88.15" fill="#6A4CC2" stroke="#6A4CC2" stroke-width="1" stroke-linejoin="round"/>
+      </g>
+      <g id="piece-b">
+        <polygon id="piece-b-side" points="89,47.5 64.19,59.9 64.19,69.9 89,57.5" fill="#0A7269" stroke="#0A7269" stroke-width="1.6" stroke-linejoin="round"/>
+        <polygon id="piece-b-top" points="48,27 89,47.5 64.19,59.9 45.13,50.37 56.61,44.63 34.68,33.66" fill="#16B8A6" stroke="#16B8A6" stroke-width="1.6" stroke-linejoin="round"/>
+      </g>
+      <g id="piece-a">
+        <polygon id="piece-a-side-left" points="7,47.5 48,68 48,78 7,57.5" fill="#E04E2E" stroke="#E04E2E" stroke-width="1.6" stroke-linejoin="round"/>
+        <polygon id="piece-a-side-right" points="61.33,61.34 48,68 48,78 61.33,71.34" fill="#B93A20" stroke="#B93A20" stroke-width="1.6" stroke-linejoin="round"/>
+        <polygon id="piece-a-top" points="31.81,35.1 50.87,44.63 39.39,50.37 61.33,61.34 48,68 7,47.5" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="1.6" stroke-linejoin="round"/>
+      </g>
+      <g id="pennant">
+        <rect id="pennant-pole" x="53.18" y="9.61" width="4.4" height="27" rx="2.2" fill="#FFC24B"/>
+        <polygon id="pennant-flag" points="59.08,10.11 80.08,18.11 59.08,26.11" fill="#FFC24B" stroke="#FFC24B" stroke-width="1.6" stroke-linejoin="round"/>
+      </g>
+    </g>
+    <g id="wordmark" transform="translate(196 50) scale(1.2)" fill="none" stroke="#FFF6E9" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+      <g id="word-1-build">
+        <path id="w1-1-B" transform="translate(0 0)" d="M0 0V60M0 0H13a15 15 0 0 1 0 30H0M0 30H16a15 15 0 0 1 0 30H0"/>
+        <path id="w1-2-u" transform="translate(50.5 0)" d="M0 20V45a15 15 0 0 0 30 0V20M30 20V60"/>
+        <path id="w1-3-i" transform="translate(101 0)" d="M0 22V60"/>
+        <path id="w1-3-i-dot" transform="translate(101 0)" d="M0 -4.1L7.6 3.5L0 11.1L-7.6 3.5Z" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="2.4"/>
+        <path id="w1-4-l" transform="translate(121.5 0)" d="M0 0V51a9 9 0 0 0 9 9"/>
+        <path id="w1-5-d" transform="translate(150 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 0V60"/>
+      </g>
+      <g id="word-2-party">
+        <path id="w2-1-P" transform="translate(221 0)" d="M0 60V0H13a17 17 0 0 1 0 34H0"/>
+        <path id="w2-2-a" transform="translate(268.5 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 20V60"/>
+        <path id="w2-3-r" transform="translate(322 0)" d="M0 20V60M0 37a17 17 0 0 1 17-17"/>
+        <path id="w2-4-t" transform="translate(353.5 0)" d="M9 5V49a11 11 0 0 0 11 11h2M0 20H21"/>
+        <path id="w2-5-y" transform="translate(393 0)" d="M0 20V43a15 15 0 0 0 30 0V20M30 20V64a14 14 0 0 1-14 14H9"/>
+      </g>
+    </g>
+    <g id="tagline" transform="translate(200 196) scale(0.45)" fill="none" stroke="#FFE2B8" stroke-width="9.459999999999999" stroke-linecap="round" stroke-linejoin="round">
+      <g id="word-1-build">
+        <path id="w1-1-B" transform="translate(0 0)" d="M0 0V60M0 0H13a15 15 0 0 1 0 30H0M0 30H16a15 15 0 0 1 0 30H0"/>
+        <path id="w1-2-u" transform="translate(50.5 0)" d="M0 20V45a15 15 0 0 0 30 0V20M30 20V60"/>
+        <path id="w1-3-i" transform="translate(101 0)" d="M0 22V60"/>
+        <path id="w1-3-i-dot" transform="translate(101 0)" d="M0 -4.1L7.6 3.5L0 11.1L-7.6 3.5Z" fill="#FFC24B" stroke="#FFC24B" stroke-width="2.4"/>
+        <path id="w1-4-l" transform="translate(121.5 0)" d="M0 0V51a9 9 0 0 0 9 9"/>
+        <path id="w1-5-d" transform="translate(150 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 0V60"/>
+      </g>
+      <g id="word-2-worlds">
+        <path id="w2-1-w" transform="translate(221 0)" d="M0 20V47a10 13 0 0 0 20 0V32M20 47a10 13 0 0 0 20 0V20"/>
+        <path id="w2-2-o" transform="translate(278.5 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0"/>
+        <path id="w2-3-r" transform="translate(332 0)" d="M0 20V60M0 37a17 17 0 0 1 17-17"/>
+        <path id="w2-4-l" transform="translate(368.5 0)" d="M0 0V51a9 9 0 0 0 9 9"/>
+        <path id="w2-5-d" transform="translate(397 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 0V60"/>
+        <path id="w2-6-s" transform="translate(450.5 0)" d="M24 29C22 23 18 20 13 20C6 20 2 24 2 30C2 44 25 36 25 50C25 56 20 60 13 60C7 60 3 57 0 51"/>
+      </g>
+      <g id="word-3-together">
+        <path id="w3-1-t" transform="translate(512.5 0)" d="M9 5V49a11 11 0 0 0 11 11h2M0 20H21"/>
+        <path id="w3-2-o" transform="translate(554 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0"/>
+        <path id="w3-3-g" transform="translate(607.5 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 20V64a14 14 0 0 1-14 14H9"/>
+        <path id="w3-4-e" transform="translate(661 0)" d="M0 40H34a17 20 0 1 0-5 14"/>
+        <path id="w3-5-t" transform="translate(713.5 0)" d="M9 5V49a11 11 0 0 0 11 11h2M0 20H21"/>
+        <path id="w3-6-h" transform="translate(755 0)" d="M0 0V60M0 36a15 16 0 0 1 30 0V60"/>
+        <path id="w3-7-e" transform="translate(804.5 0)" d="M0 40H34a17 20 0 1 0-5 14"/>
+        <path id="w3-8-r" transform="translate(858 0)" d="M0 20V60M0 37a17 17 0 0 1 17-17"/>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>Build Party</title>
+  <desc>Simplified Build Party symbol for 16 and 32 pixel use: the two pieces and the rock, no pennant.</desc>
+  <g id="favicon">
+    <g id="rock">
+      <polygon id="rock-keel" points="16,25 13.5,31 21,28.6" fill="#4D3497" stroke="#4D3497" stroke-width="0.5" stroke-linejoin="round"/>
+      <polygon id="rock-left" points="4.16,19 16,25 13.5,31" fill="#8263D9" stroke="#8263D9" stroke-width="0.5" stroke-linejoin="round"/>
+      <polygon id="rock-right" points="16,25 27.84,19 21,28.6" fill="#6A4CC2" stroke="#6A4CC2" stroke-width="0.5" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-b">
+      <polygon id="piece-b-side" points="30.8,11.1 22.14,15.49 22.14,20.69 30.8,16.3" fill="#0A7269" stroke="#0A7269" stroke-width="0.5" stroke-linejoin="round"/>
+      <polygon id="piece-b-top" points="16,3.6 30.8,11.1 22.14,15.49 15.56,12.15 19.7,10.05 11.49,5.89" fill="#16B8A6" stroke="#16B8A6" stroke-width="0.5" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-a">
+      <polygon id="piece-a-side-left" points="1.2,11.1 16,18.6 16,23.8 1.2,16.3" fill="#E04E2E" stroke="#E04E2E" stroke-width="0.5" stroke-linejoin="round"/>
+      <polygon id="piece-a-side-right" points="20.51,16.31 16,18.6 16,23.8 20.51,21.51" fill="#B93A20" stroke="#B93A20" stroke-width="0.5" stroke-linejoin="round"/>
+      <polygon id="piece-a-top" points="9.86,6.71 16.44,10.05 12.3,12.15 20.51,16.31 16,18.6 1.2,11.1" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="0.5" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

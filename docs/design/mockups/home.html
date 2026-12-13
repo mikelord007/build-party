@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Build Party mockup: Home</title>
+<!-- Static layout mockup for docs/design/experience.md section 1. Uses the real tokens. -->
+<link rel="stylesheet" href="../../../apps/web/src/styles/tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  html { background: var(--surface-page); }
+  body { margin: 0; font: var(--weight-regular) var(--text-md)/var(--leading-normal) var(--font-text); color: var(--text-primary); }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  a { color: inherit; text-decoration: none; }
+  .backdrop { position: absolute; inset: 0 0 auto 0; height: 760px; z-index: 0; overflow: hidden; }
+  .backdrop svg { width: 100%; height: 100%; display: block; }
+  .backdrop::after { content: ""; position: absolute; inset: auto 0 0 0; height: 220px; background: linear-gradient(transparent, var(--surface-page)); }
+  .page { position: relative; z-index: 1; max-width: var(--content-max-width); margin: 0 auto; padding: 0 var(--space-6) var(--space-16); }
+  header { display: flex; align-items: center; justify-content: space-between; height: 76px; }
+  header img { height: 44px; display: block; }
+  nav { display: flex; gap: var(--space-2); align-items: center; }
+  nav a { padding: 10px 14px; border-radius: var(--radius-md); font-weight: var(--weight-semibold); text-shadow: var(--text-shadow-world); }
+  .me { width: 40px; height: 40px; border-radius: 50%; background: var(--player-1); color: var(--player-1-on); display: grid; place-items: center; font: var(--weight-bold) var(--text-md)/1 var(--font-display); border: 2px solid var(--bp-cream); }
+
+  .hero { padding: 72px 0 40px; max-width: 760px; margin: 0 auto; text-align: center; }
+  h1 { font: var(--weight-semibold) var(--text-4xl)/var(--leading-tight) var(--font-display); letter-spacing: var(--tracking-tight); margin: 0 0 var(--space-6); text-shadow: 0 2px 18px rgb(20 12 34 / 0.55); }
+  .card { text-align: left; background: var(--surface-glass-strong); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid var(--border-default); border-radius: var(--radius-xl); box-shadow: var(--shadow-4), var(--shadow-inset-highlight); padding: var(--space-5); }
+  .field { min-height: 92px; font-size: var(--text-xl); line-height: var(--leading-snug); color: var(--text-primary); }
+  .field .caret { display: inline-block; width: 2px; height: 1.1em; background: var(--bp-gold-500); vertical-align: -4px; margin-left: 1px; }
+  .actions { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
+  .actions .spacer { flex: 1; font-size: var(--text-sm); color: var(--text-secondary); }
+  .btn { height: var(--control-lg); padding: 0 var(--space-6); border-radius: var(--radius-md); font: var(--weight-semibold) var(--text-lg)/1 var(--font-display); display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .btn-primary { background: var(--action-primary); color: var(--action-primary-text); box-shadow: var(--shadow-button-ledge), var(--shadow-glow-primary); }
+  .btn-quiet { background: var(--action-quiet); color: var(--action-quiet-text); border: 1px solid var(--border-default); }
+  .btn-sm { height: var(--control-sm); padding: 0 var(--space-3); font-size: var(--text-sm); border-radius: var(--radius-sm); box-shadow: var(--shadow-button-ledge); }
+  .btn-secondary { background: var(--action-secondary); color: var(--action-secondary-text); }
+
+  .examples { margin-top: var(--space-5); display: grid; gap: var(--space-2); }
+  .examples p { margin: 0 0 2px; font: var(--weight-bold) var(--text-2xs)/1 var(--font-text); letter-spacing: var(--tracking-caps); text-transform: uppercase; color: var(--text-primary); justify-self: center; padding: 7px 10px; border-radius: var(--radius-pill); background: var(--surface-glass); }
+  .example { display: flex; gap: 10px; align-items: center; text-align: left; padding: 10px 14px; border-radius: var(--radius-md); background: var(--surface-glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid var(--border-subtle); font-size: var(--text-md); color: var(--text-primary); width: 100%; min-height: var(--target-min); }
+  .example svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--bp-gold-500); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .example span:last-child { margin-left: auto; font-size: var(--text-xs); color: var(--text-secondary); white-space: nowrap; }
+
+  section { margin-top: var(--space-12); }
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--space-4); }
+  h2 { font: var(--weight-semibold) var(--text-2xl)/1.2 var(--font-display); margin: 0; }
+  .section-head a { color: var(--text-link); font-weight: var(--weight-semibold); }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-4); }
+  .tile { background: var(--surface-solid); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-2); }
+  .thumb { aspect-ratio: 16 / 10; position: relative; display: block; }
+  .thumb svg { width: 100%; height: 100%; display: block; }
+  .thumb .live { position: absolute; left: 8px; top: 8px; font: var(--weight-bold) var(--text-2xs)/1 var(--font-text); letter-spacing: var(--tracking-caps); text-transform: uppercase; padding: 5px 7px; border-radius: var(--radius-xs); background: rgb(20 12 34 / 0.82); color: var(--text-primary); display: flex; gap: 5px; align-items: center; }
+  .thumb .live i { width: 7px; height: 7px; border-radius: 50%; background: var(--status-success); }
+  .meta { padding: var(--space-3) var(--space-3) var(--space-3); }
+  .meta h3 { margin: 0; font: var(--weight-semibold) var(--text-lg)/1.25 var(--font-display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta p { margin: 2px 0 0; font-size: var(--text-sm); color: var(--text-secondary); }
+  .meta .row { display: flex; gap: 6px; margin-top: var(--space-3); }
+  .faces { display: flex; margin-top: var(--space-3); align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--text-muted); }
+  .faces span { display: flex; }
+  .faces i { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--surface-solid); margin-left: -6px; }
+  .faces i:first-child { margin-left: 0; }
+
+  @media (max-width: 1023px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 599px) {
+    .page { padding: 0 var(--space-4) var(--space-12); }
+    header { height: 60px; } header img { height: 32px; } nav a { display: none; }
+    .hero { padding: 36px 0 24px; }
+    .card { padding: var(--space-4); border-radius: var(--radius-lg); }
+    .field { font-size: var(--text-lg); min-height: 104px; }
+    .actions { flex-wrap: wrap; } .actions .spacer { display: none; }
+    .actions .btn { flex: 1; justify-content: center; padding: 0 var(--space-3); }
+    .example span:last-child { display: none; }
+    .grid { grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+    .grid.scroll { display: flex; overflow-x: auto; margin: 0 calc(-1 * var(--space-4)); padding: 0 var(--space-4) var(--space-2); scroll-snap-type: x mandatory; }
+    .grid.scroll .tile { flex: 0 0 68%; scroll-snap-align: start; }
+    .meta .row .btn { flex: 1; justify-content: center; }
+  }
+</style>
+</head>
+<body>
+<div class="backdrop" aria-hidden="true">
+<svg viewBox="0 0 1440 760" preserveAspectRatio="xMidYMax slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1F1338"/><stop offset=".4" stop-color="#4A2560"/><stop offset=".66" stop-color="#B0486C"/><stop offset=".8" stop-color="#F0795C"/><stop offset=".9" stop-color="#FFB563"/></linearGradient>
+    <radialGradient id="halo"><stop offset="0" stop-color="#FFE7A8" stop-opacity=".85"/><stop offset=".45" stop-color="#FFB563" stop-opacity=".3"/><stop offset="1" stop-color="#FFB563" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1440" height="760" fill="url(#sky)"/>
+  <g fill="#FFE9C9"><path d="M150 70l4 4-4 4-4-4z" opacity=".7"/><path d="M420 48l3 3-3 3-3-3z" opacity=".5"/><path d="M1240 96l3 3-3 3-3-3z" opacity=".55"/><path d="M1010 60l4 4-4 4-4-4z" opacity=".6"/><path d="M820 36l3 3-3 3-3-3z" opacity=".45"/></g>
+  <circle cx="1180" cy="600" r="360" fill="url(#halo)"/><circle cx="1180" cy="590" r="90" fill="#FFE7A8"/>
+  <polygon points="0,700 0,600 130,552 250,588 380,520 520,596 660,566 780,620 900,700" fill="#7B3B6E"/>
+  <polygon points="380,520 520,596 440,700 280,700" fill="#69305F"/>
+  <polygon points="900,700 1040,640 1180,600 1300,640 1440,620 1440,700" fill="#3C2157"/>
+  <g fill="#2A1540"><rect x="1150" y="548" width="60" height="56"/><rect x="1138" y="524" width="22" height="80"/><rect x="1200" y="532" width="22" height="72"/><polygon points="1134,524 1149,494 1164,524"/><polygon points="1196,532 1211,504 1226,532"/></g>
+  <rect y="700" width="1440" height="60" fill="#8E4374"/>
+</svg>
+</div>
+
+<div class="page">
+  <header>
+    <a href="#" aria-label="Build Party home"><img src="../../../apps/web/public/brand/logo-dark.svg" alt=""></a>
+    <nav aria-label="Main"><a href="#discover">Discover</a><a href="#worlds">Your worlds</a><button class="me" aria-label="Account: Maya">M</button></nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <h1>What do you want to play?</h1>
+      <form class="card" aria-label="Create a world">
+        <div class="field" role="textbox" aria-multiline="true" aria-label="Describe your world">Make a low-poly medieval island with a castle on the hill, a village, a forest and a lake at sunset.<span class="caret"></span></div>
+        <div class="actions">
+          <span class="spacer">Your friends can join while it builds.</span>
+          <button type="button" class="btn btn-quiet">Start Empty</button>
+          <button type="button" class="btn btn-primary">Create World</button>
+        </div>
+      </form>
+      <div class="examples">
+        <p>Or start from an idea. Tap one to edit it.</p>
+        <button class="example"><svg viewBox="0 0 18 18"><path d="M3 15V8l3-2V3h2v2h2V3h2v3l3 2v7z"/></svg><span>Make a low-poly medieval island with a castle on the hill, a village, a forest and a lake at sunset.</span><span>In the box</span></button>
+        <button class="example"><svg viewBox="0 0 18 18"><path d="M2 13l4-8 3 5 2-3 5 6z"/></svg><span>A snowy mountain race: sled down from the peak, first to the frozen lake wins.</span><span>Use this</span></button>
+        <button class="example"><svg viewBox="0 0 18 18"><path d="M3 12c2-1 3-5 6-5s3 3 6 2M4 6l2-2M12 4l2 2"/></svg><span>Dragon keep-away: one player rides the dragon, everyone else hides the treasure chests.</span><span>Use this</span></button>
+        <button class="example"><svg viewBox="0 0 18 18"><path d="M2 12h14l-2 3H4zM9 12V3l5 6H9"/></svg><span>Pirate cove with two ships, a rope bridge and a capture-the-flag round.</span><span>Use this</span></button>
+      </div>
+    </div>
+
+    <section id="worlds" aria-labelledby="h-worlds">
+      <div class="section-head"><h2 id="h-worlds">Jump back in</h2><a href="#">All your worlds</a></div>
+      <div class="grid scroll">
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#B0486C"/><rect y="0" width="160" height="40" fill="#4A2560"/><circle cx="118" cy="62" r="16" fill="#FFE7A8"/><polygon points="0,100 0,70 40,50 80,66 120,58 160,72 160,100" fill="#6B8A4A"/><rect x="34" y="34" width="18" height="22" fill="#C9A9B4"/><polygon points="31,34 43,18 55,34" fill="#D9503A"/></svg><span class="live"><i></i>2 building</span></a><div class="meta"><h3>Sunset Keep</h3><p>Edited 5 minutes ago</p><div class="faces"><span><i style="background:var(--player-3)"></i><i style="background:var(--player-5)"></i><i style="background:var(--player-7)"></i></span>Jonas, Priya, Aiko</div></div></article>
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#7CC0F0"/><polygon points="0,100 30,40 60,70 90,24 130,74 160,50 160,100" fill="#F6F4FF"/><polygon points="90,24 130,74 100,100 80,100" fill="#BFD0F0"/><rect y="88" width="160" height="12" fill="#BFE9F5"/></svg></a><div class="meta"><h3>Frostbite Run</h3><p>Edited yesterday</p><div class="faces"><span><i style="background:var(--player-2)"></i></span>Sam</div></div></article>
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#1E1B4A"/><circle cx="36" cy="26" r="10" fill="#E8EEFF"/><rect y="64" width="160" height="36" fill="#0E1238"/><polygon points="60,64 80,36 104,64" fill="#3C2157"/><rect x="74" y="50" width="6" height="8" fill="#FFC24B"/></svg></a><div class="meta"><h3>Lantern Cove</h3><p>Edited 3 days ago</p><div class="faces"><span><i style="background:var(--player-6)"></i><i style="background:var(--player-4)"></i></span>Noor, Ben</div></div></article>
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#FFD9A8"/><rect y="0" width="160" height="36" fill="#E8A0A8"/><polygon points="0,100 0,78 50,60 110,72 160,62 160,100" fill="#F0D08A"/><polygon points="70,66 84,30 98,66" fill="#4FA85A"/><polygon points="96,70 108,40 120,70" fill="#4FA85A"/></svg></a><div class="meta"><h3>Untitled world</h3><p>Edited last week</p><div class="faces">Just you</div></div></article>
+      </div>
+    </section>
+
+    <section id="discover" aria-labelledby="h-discover">
+      <div class="section-head"><h2 id="h-discover">Discover public games</h2><a href="#">See all</a></div>
+      <div class="grid">
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#2F7FD8"/><rect y="60" width="160" height="40" fill="#38C0C8"/><polygon points="20,66 60,40 100,66" fill="#F0D08A"/><rect x="110" y="44" width="30" height="16" fill="#A8683C"/><polygon points="124,44 124,16 144,40" fill="#FFF6E9"/></svg><span class="live"><i></i>12 playing</span></a><div class="meta"><h3>Cannonball Cove</h3><p>by Rosa · remixed 48 times</p><div class="row"><button class="btn btn-primary btn-sm">Play</button><button class="btn btn-quiet btn-sm">Remix</button></div></div></article>
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#3A2E6A"/><polygon points="0,100 40,30 80,100" fill="#6C5C78"/><polygon points="60,100 110,20 160,100" fill="#9A8A9E"/><polygon points="110,20 160,100 120,100" fill="#6C5C78"/><path d="M90 40q12-12 24 0-12 4-24 0z" fill="#FF5A2E"/></svg><span class="live"><i></i>7 playing</span></a><div class="meta"><h3>Dragon Keep-Away</h3><p>by Tomás · remixed 31 times</p><div class="row"><button class="btn btn-primary btn-sm">Play</button><button class="btn btn-quiet btn-sm">Remix</button></div></div></article>
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#D8F0F8"/><polygon points="0,100 0,60 50,44 100,60 160,40 160,100" fill="#86C25A"/><rect x="30" y="30" width="8" height="24" fill="#7A4A30"/><polygon points="34,10 50,36 18,36" fill="#4FA85A"/><rect x="100" y="42" width="26" height="18" fill="#FFC24B"/></svg></a><div class="meta"><h3>Treasure Meadow</h3><p>by Wen · remixed 9 times</p><div class="row"><button class="btn btn-primary btn-sm">Play</button><button class="btn btn-quiet btn-sm">Remix</button></div></div></article>
+        <article class="tile"><a class="thumb" href="#"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect width="160" height="100" fill="#E98A6C"/><rect y="0" width="160" height="30" fill="#B2476E"/><polygon points="0,100 0,70 160,56 160,100" fill="#B07A4E"/><rect x="40" y="52" width="24" height="12" rx="3" fill="#3E7FB8"/><rect x="96" y="46" width="24" height="12" rx="3" fill="#D9503A"/></svg><span class="live"><i></i>3 playing</span></a><div class="meta"><h3>Dusty Derby</h3><p>by Imani · remixed 14 times</p><div class="row"><button class="btn btn-primary btn-sm">Play</button><button class="btn btn-quiet btn-sm">Remix</button></div></div></article>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

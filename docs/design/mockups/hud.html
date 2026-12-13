@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en" data-time-of-day="sunset">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Build Party mockup: in-world HUD, Build mode</title>
+<!-- Static layout mockup for docs/design/experience.md sections 3 and 4.
+     The scene is a flat SVG stand-in for the PlayCanvas view. Uses the real tokens. -->
+<link rel="stylesheet" href="../../../apps/web/src/styles/tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: var(--weight-medium) var(--text-md)/var(--leading-snug) var(--font-text); color: var(--text-primary); background: var(--surface-page); overflow: hidden; --player-self: var(--player-1); }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  .world { position: fixed; inset: 0; z-index: var(--z-world); }
+  .world svg { width: 100%; height: 100%; display: block; }
+
+  .glass { background: var(--surface-glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-2), var(--shadow-inset-highlight); }
+  .hud { position: fixed; z-index: var(--z-hud); display: flex; gap: var(--hud-gap); align-items: center; }
+  .top-left { top: var(--hud-inset); left: var(--hud-inset); }
+  .top-center { top: var(--hud-inset); left: 50%; transform: translateX(-50%); }
+  .top-right { top: var(--hud-inset); right: var(--hud-inset); }
+  .group { display: flex; align-items: center; gap: var(--space-2); height: 48px; padding: 0 var(--space-2); border-radius: var(--radius-lg); }
+  .icon-btn { width: var(--control-md); height: var(--control-md); border-radius: var(--radius-md); display: grid; place-items: center; }
+  .icon-btn:hover { background: var(--action-quiet-hover); }
+  .icon-btn svg { width: var(--icon-md); height: var(--icon-md); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .menu-btn { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 4px; height: var(--control-md); border-radius: var(--radius-md); }
+  .menu-btn img { width: 32px; height: 32px; }
+  .world-name { font: var(--weight-semibold) var(--text-lg)/1 var(--font-display); max-width: 22ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .saved { display: flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--text-secondary); padding-right: var(--space-2); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--status-success); }
+
+  .mode { padding: 4px; gap: 4px; border-radius: var(--radius-pill); }
+  .mode button { height: var(--control-md); padding: 0 var(--space-5); border-radius: var(--radius-pill); font: var(--weight-semibold) var(--text-md)/1 var(--font-display); color: var(--text-secondary); display: flex; align-items: center; gap: 8px; }
+  .mode button[aria-checked="true"] { background: var(--mode-build); color: var(--text-inverse); box-shadow: var(--shadow-button-ledge); }
+  .mode svg { width: 18px; height: 18px; fill: currentColor; }
+
+  .people { display: flex; padding-left: 6px; }
+  .avatar { width: 34px; height: 34px; border-radius: 50%; margin-left: -6px; border: 2px solid var(--bp-dusk-900); display: grid; place-items: center; font: var(--weight-bold) var(--text-sm)/1 var(--font-display); position: relative; }
+  .avatar .busy { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-radius: 50%; background: var(--status-working); border: 2px solid var(--bp-dusk-900); }
+  .btn { height: var(--control-md); padding: 0 var(--space-4); border-radius: var(--radius-md); font: var(--weight-semibold) var(--text-md)/1 var(--font-display); display: inline-flex; align-items: center; gap: 8px; }
+  .btn-primary { background: var(--action-primary); color: var(--action-primary-text); box-shadow: var(--shadow-button-ledge); }
+  .btn-secondary { background: var(--action-secondary); color: var(--action-secondary-text); box-shadow: var(--shadow-button-ledge); }
+  .btn-quiet { background: var(--action-quiet); color: var(--action-quiet-text); }
+  .btn-sm { height: var(--control-sm); padding: 0 var(--space-3); font-size: var(--text-sm); border-radius: var(--radius-sm); }
+
+  .feed { position: fixed; z-index: var(--z-hud); top: calc(var(--hud-inset) + 58px); left: var(--hud-inset); width: 300px; display: grid; gap: 6px; }
+  .feed-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: var(--radius-md); font-size: var(--text-sm); }
+  .feed-row b { font-weight: var(--weight-semibold); }
+  .feed-row .what { color: var(--text-secondary); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .swatch { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; }
+  .swatch svg { width: 12px; height: 12px; }
+  .bar { height: 4px; border-radius: 2px; background: var(--surface-sunken); grid-column: 2 / 4; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 2px; }
+  .state { font-size: var(--text-xs); color: var(--text-secondary); }
+
+  .prompt-wrap { position: fixed; z-index: var(--z-hud); left: 50%; bottom: calc(var(--hud-inset) + 4px); transform: translateX(-50%); width: min(var(--prompt-max-width), calc(100vw - 2 * var(--hud-inset))); }
+  .tabs { display: inline-flex; gap: 2px; margin: 0 0 6px 8px; padding: 3px; border-radius: var(--radius-pill); }
+  .tab { height: 30px; padding: 0 12px; border-radius: var(--radius-pill); font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
+  .tab[aria-selected="true"] { color: var(--text-primary); background: var(--surface-hover); }
+  .tab .count { min-width: 18px; height: 18px; border-radius: 9px; background: var(--bp-gold-500); color: var(--text-inverse); font-size: var(--text-2xs); display: grid; place-items: center; padding: 0 5px; }
+  .prompt { border-radius: var(--radius-xl); padding: 10px 10px 10px 14px; background: var(--surface-glass-strong); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .chip { height: 30px; padding: 0 6px 0 8px; border-radius: var(--radius-sm); background: var(--player-1-soft); border: 1.5px solid var(--player-1); display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+  .chip svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  .chip .x { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; color: var(--text-secondary); }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .field { flex: 1; font-size: var(--text-lg); color: var(--text-secondary); padding: 8px 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .field .caret { display: inline-block; width: 2px; height: 1.1em; background: var(--bp-gold-500); vertical-align: -3px; margin-right: 2px; }
+  .hint { font-size: var(--text-xs); color: var(--text-secondary); margin: 6px 0 0; padding-top: 8px; border-top: 1px solid var(--border-subtle); display: flex; justify-content: space-between; gap: 14px; }
+  kbd { font: var(--weight-semibold) var(--text-2xs)/1 var(--font-mono); padding: 3px 5px; border-radius: 5px; background: var(--action-quiet); border: 1px solid var(--border-default); color: var(--text-primary); }
+
+  .tools { position: fixed; z-index: var(--z-hud); right: var(--hud-inset); bottom: calc(var(--hud-inset) + 4px); display: grid; gap: var(--hud-gap); justify-items: end; }
+  .tools .group { height: auto; padding: 4px; flex-direction: column; gap: 2px; }
+  .tools .icon-btn[aria-pressed="true"] { background: var(--player-1); color: var(--player-1-on); }
+  .tools .horizontal { flex-direction: row; }
+
+  .controls { position: fixed; z-index: var(--z-hud); left: var(--hud-inset); bottom: calc(var(--hud-inset) + 4px); padding: 8px 12px; border-radius: var(--radius-md); font-size: var(--text-xs); color: var(--text-secondary); display: grid; gap: 6px; }
+  .controls span { display: flex; gap: 6px; align-items: center; }
+
+  /* things anchored to world positions */
+  .anchor { position: fixed; z-index: var(--z-world-labels); transform: translate(-50%, -100%); }
+  .name { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 4px; border-radius: var(--radius-pill); background: rgb(20 12 34 / 0.82); font-size: var(--text-sm); font-weight: var(--weight-semibold); white-space: nowrap; }
+  .name i { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; }
+  .name i svg { width: 9px; height: 9px; }
+  .name small { font-size: var(--text-2xs); color: var(--text-secondary); font-weight: var(--weight-medium); }
+  .job { width: 268px; border-radius: var(--radius-lg); padding: 12px; background: var(--surface-glass-strong); transform: translate(0, -50%); }
+  .job h3 { margin: 0 0 2px; font: var(--weight-semibold) var(--text-md)/1.2 var(--font-display); display: flex; gap: 8px; align-items: center; }
+  .job p { margin: 0 0 10px; font-size: var(--text-sm); color: var(--text-secondary); }
+  .job .actions { display: flex; gap: 6px; }
+  .tag { font: var(--weight-bold) var(--text-2xs)/1 var(--font-text); letter-spacing: var(--tracking-caps); text-transform: uppercase; padding: 4px 6px; border-radius: var(--radius-xs); background: var(--status-working-bg); color: var(--status-working); }
+  .marker { font-size: var(--text-xs); font-weight: var(--weight-semibold); padding: 3px 7px; border-radius: var(--radius-sm); white-space: nowrap; }
+
+  @media (max-width: 599px) {
+    .world-name { max-width: 9ch; font-size: var(--text-md); }
+    .saved span, .feed, .controls, .hint, .top-right .btn span, .people .avatar:nth-child(n+3), .hide-compact { display: none; }
+    .top-center { top: auto; bottom: calc(var(--hud-inset) + 150px); }
+    .top-center { left: var(--hud-inset); transform: none; }
+    .mode button { padding: 0 var(--space-4); height: 36px; }
+    .tools { bottom: calc(var(--hud-inset) + 150px); }
+    .tools .group:first-child { flex-direction: row; }
+    .prompt-wrap { bottom: var(--hud-inset); }
+    .field { font-size: var(--text-md); }
+    .job { width: 230px; left: 50% !important; top: 26% !important; transform: translate(-50%, 0); }
+    .anchor.far { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== stand-in for the 3D view ===== -->
+<div class="world" aria-hidden="true">
+<svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2A1B4E"/><stop offset=".3" stop-color="#7C3568"/><stop offset=".47" stop-color="#E0626A"/><stop offset=".56" stop-color="#FFB05C"/></linearGradient>
+    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F08A6C"/><stop offset=".5" stop-color="#7A4A8C"/><stop offset="1" stop-color="#3A2E78"/></linearGradient>
+    <radialGradient id="halo"><stop offset="0" stop-color="#FFE7A8" stop-opacity=".9"/><stop offset=".4" stop-color="#FFB05C" stop-opacity=".35"/><stop offset="1" stop-color="#FFB05C" stop-opacity="0"/></radialGradient>
+    <linearGradient id="fog" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E98A6C" stop-opacity=".55"/><stop offset="1" stop-color="#E98A6C" stop-opacity="0"/></linearGradient>
+    <pattern id="hatch" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><rect width="5" height="14" fill="#F04C12" opacity=".35"/></pattern>
+  </defs>
+  <rect width="1440" height="900" fill="url(#sky)"/>
+  <circle cx="1090" cy="470" r="420" fill="url(#halo)"/>
+  <circle cx="1090" cy="452" r="74" fill="#FFE7A8"/>
+  <polygon points="820,360 930,346 1060,352 1120,364 980,372" fill="#FF9C7A" opacity=".5"/>
+  <polygon points="200,300 320,286 460,294 520,306 360,314" fill="#C8607A" opacity=".45"/>
+  <!-- far hills, fogged -->
+  <polygon points="0,500 0,430 120,392 230,418 340,372 470,424 600,400 720,442 860,414 1000,452 1160,430 1300,410 1440,440 1440,500" fill="#A2527A"/>
+  <polygon points="340,372 470,424 430,500 280,500" fill="#8C4470"/>
+  <!-- lake -->
+  <rect y="492" width="1440" height="130" fill="url(#lake)"/>
+  <g fill="#FFE1A0"><rect x="1020" y="500" width="150" height="5" rx="2.500" opacity=".8"/><rect x="1045" y="516" width="110" height="5" rx="2.500" opacity=".6"/><rect x="1010" y="536" width="150" height="5" rx="2.500" opacity=".4"/><rect x="1060" y="560" width="90" height="5" rx="2.500" opacity=".28"/></g>
+  <!-- hill with castle -->
+  <polygon points="150,540 300,440 420,372 520,340 640,372 760,452 880,540" fill="#6B8A4A"/>
+  <polygon points="520,340 640,372 760,452 880,540 600,540" fill="#4E6A46"/>
+  <polygon points="300,440 420,372 520,340 470,420 380,470" fill="#9AB45A"/>
+  <g id="castle">
+    <rect x="452" y="262" width="136" height="92" fill="#C9A9B4"/><rect x="520" y="262" width="68" height="92" fill="#9A7E98"/>
+    <rect x="424" y="214" width="46" height="146" fill="#D8B8BC"/><rect x="447" y="214" width="23" height="146" fill="#A98CA2"/>
+    <polygon points="416,214 447,150 478,214" fill="#D9503A"/><polygon points="447,150 478,214 447,214" fill="#A83A30"/>
+    <rect x="452" y="246" width="16" height="16" fill="#C9A9B4"/><rect x="484" y="246" width="16" height="16" fill="#C9A9B4"/><rect x="516" y="246" width="16" height="16" fill="#B094A6"/><rect x="548" y="246" width="16" height="16" fill="#9A7E98"/>
+    <rect x="506" y="306" width="28" height="48" rx="14" fill="#4A2E5E"/>
+    <!-- east tower: selected by the local player (Ember) -->
+    <rect x="570" y="204" width="50" height="158" fill="#D8B8BC"/><rect x="595" y="204" width="25" height="158" fill="#A98CA2"/>
+    <polygon points="562,204 595,134 628,204" fill="#D9503A"/><polygon points="595,134 628,204 595,204" fill="#A83A30"/>
+    <rect x="589" y="236" width="12" height="20" rx="6" fill="#FFC24B"/>
+    <path d="M562,204 L595,134 L628,204 L620,204 L620,362 L570,362 L570,204 Z" fill="none" stroke="#F04C12" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M562,204 L595,134 L628,204 L620,204 L620,362 L570,362 L570,204 Z" fill="none" stroke="#FFF6E9" stroke-width="1.5" stroke-linejoin="round"/>
+  </g>
+  <!-- moat and ghost preview of the drawbridge (pending job) -->
+  <polygon points="380,470 470,420 640,372 700,412 560,470 430,520" fill="#2FA8A8" opacity=".0"/>
+  <g id="ghost-drawbridge" opacity=".95">
+    <polygon points="500,356 540,356 600,470 520,470" fill="#B9A6F0" opacity=".42"/>
+    <polygon points="500,356 540,356 600,470 520,470" fill="none" stroke="#B9A6F0" stroke-width="3" stroke-dasharray="10 7" stroke-linejoin="round"/>
+    <line x1="500" y1="356" x2="494" y2="306" stroke="#B9A6F0" stroke-width="3" stroke-dasharray="6 6"/><line x1="540" y1="356" x2="546" y2="306" stroke="#B9A6F0" stroke-width="3" stroke-dasharray="6 6"/>
+  </g>
+  <rect y="430" width="1440" height="120" fill="url(#fog)"/>
+  <!-- near ground -->
+  <polygon points="0,900 0,600 240,560 520,548 820,560 1100,590 1440,570 1440,900" fill="#86B25A"/>
+  <polygon points="820,560 1100,590 1440,570 1440,900 900,900" fill="#6E9A50"/>
+  <polygon points="0,600 240,560 520,548 400,640 120,700 0,720" fill="#A6C860"/>
+  <!-- Mint's painted work area -->
+  <polygon points="930,640 1180,620 1300,700 1010,740" fill="#74F2BE" opacity=".22"/>
+  <polygon points="930,640 1180,620 1300,700 1010,740" fill="none" stroke="#74F2BE" stroke-width="3" stroke-dasharray="2 9" stroke-linecap="round"/>
+  <!-- trees -->
+  <g id="trees">
+    <g transform="translate(1010 650)"><rect x="-6" y="-14" width="12" height="26" fill="#7A4A30"/><polygon points="0,-120 34,-58 -34,-58" fill="#3E8A52"/><polygon points="0,-120 0,-58 -34,-58" fill="#6CB85E"/><polygon points="0,-86 44,-12 -44,-12" fill="#3E8A52"/><polygon points="0,-86 0,-12 -44,-12" fill="#6CB85E"/></g>
+    <g transform="translate(1120 672) scale(1.25)"><rect x="-6" y="-14" width="12" height="26" fill="#7A4A30"/><polygon points="0,-120 34,-58 -34,-58" fill="#3E8A52"/><polygon points="0,-120 0,-58 -34,-58" fill="#6CB85E"/><polygon points="0,-86 44,-12 -44,-12" fill="#3E8A52"/><polygon points="0,-86 0,-12 -44,-12" fill="#6CB85E"/></g>
+    <g transform="translate(1235 660) scale(.9)"><rect x="-6" y="-14" width="12" height="26" fill="#7A4A30"/><polygon points="0,-104 40,-40 0,-8 -40,-40" fill="#D8742E"/><polygon points="0,-104 0,-8 -40,-40" fill="#F0984A"/></g>
+    <g transform="translate(150 640) scale(1.1)"><rect x="-6" y="-14" width="12" height="26" fill="#7A4A30"/><polygon points="0,-104 40,-40 0,-8 -40,-40" fill="#3E8A52"/><polygon points="0,-104 0,-8 -40,-40" fill="#6CB85E"/></g>
+  </g>
+  <!-- ground marker placed by the local player -->
+  <g transform="translate(560 500)"><ellipse rx="34" ry="12" fill="none" stroke="#F04C12" stroke-width="4"/><ellipse rx="34" ry="12" fill="#F04C12" opacity=".25"/><path d="M0,0 V-46" stroke="#F04C12" stroke-width="4" stroke-linecap="round"/><polygon points="2,-46 26,-38 2,-30" fill="#F04C12"/></g>
+  <!-- avatars: chunky capsule bodies, colour on the body, cream face -->
+  <g id="avatar-local" transform="translate(690 706)">
+    <ellipse cy="64" rx="44" ry="12" fill="#2B1A3F" opacity=".3"/>
+    <rect x="-34" y="-34" width="68" height="96" rx="26" fill="#F04C12"/><rect x="0" y="-34" width="34" height="96" rx="0" fill="#C83C0C" opacity=".0"/>
+    <path d="M0,-34 h8 a26,26 0 0 1 26,26 v44 a26,26 0 0 1 -26,26 h-8 z" fill="#C43C0C"/>
+    <rect x="-22" y="-22" width="44" height="30" rx="12" fill="#FFF0DC"/>
+    <polygon points="0,-92 30,-36 -30,-36" fill="#FBC82A"/><polygon points="0,-92 30,-36 0,-36" fill="#D8A416"/><circle cy="-94" r="8" fill="#FFF6E9"/>
+  </g>
+  <g id="avatar-mint" transform="translate(1085 700) scale(.72)">
+    <ellipse cy="64" rx="44" ry="12" fill="#2B1A3F" opacity=".3"/>
+    <rect x="-34" y="-34" width="68" height="96" rx="12" fill="#74F2BE"/><path d="M0,-34 h22 a12,12 0 0 1 12,12 v72 a12,12 0 0 1 -12,12 h-22 z" fill="#4FC89A"/>
+    <rect x="-22" y="-22" width="44" height="30" rx="8" fill="#FFF0DC"/><circle cx="-9" cy="-8" r="4" fill="#2B1A3F"/><circle cx="9" cy="-8" r="4" fill="#2B1A3F"/>
+    <rect x="-30" y="-52" width="60" height="20" rx="6" fill="#2B1A3F"/><rect x="-40" y="-36" width="80" height="8" rx="4" fill="#2B1A3F"/>
+  </g>
+  <g id="avatar-sky" transform="translate(330 610) scale(.5)">
+    <ellipse cy="64" rx="44" ry="12" fill="#2B1A3F" opacity=".3"/>
+    <polygon points="-36,62 -24,-34 24,-34 36,62" fill="#2FB4F8"/><polygon points="0,62 0,-34 24,-34 36,62" fill="#1E90CC"/>
+    <rect x="-20" y="-22" width="40" height="28" rx="10" fill="#FFF0DC"/><circle cx="-8" cy="-8" r="4" fill="#2B1A3F"/><circle cx="8" cy="-8" r="4" fill="#2B1A3F"/>
+    <polygon points="-26,-34 -26,-58 -13,-46 0,-60 13,-46 26,-58 26,-34" fill="#FBC82A"/>
+  </g>
+  <!-- Sky's pointing ray -->
+  <path d="M338,600 Q420,470 470,420" fill="none" stroke="#2FB4F8" stroke-width="3" stroke-dasharray="3 9" stroke-linecap="round"/>
+  <circle cx="470" cy="420" r="9" fill="none" stroke="#2FB4F8" stroke-width="3"/><circle cx="470" cy="420" r="3" fill="#2FB4F8"/>
+</svg>
+</div>
+
+<!-- ===== labels anchored to world points ===== -->
+<div class="anchor" style="left:48%;top:65%"><span class="name"><i style="background:var(--player-1)"><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="var(--player-1-on)"/></svg></i>Maya <small>you</small></span></div>
+<div class="anchor" style="left:75.300%;top:70%"><span class="name"><i style="background:var(--player-3)"><svg viewBox="0 0 10 10"><rect x="1.500" y="1.500" width="7" height="7" fill="var(--player-3-on)"/></svg></i>Jonas</span></div>
+<div class="anchor far" style="left:23%;top:62%"><span class="name"><i style="background:var(--player-5)"><svg viewBox="0 0 10 10"><polygon points="5,0.500 6.300,3.600 9.700,3.900 7.100,6.100 7.900,9.500 5,7.700 2.100,9.500 2.900,6.100 0.300,3.900 3.700,3.600" fill="var(--player-5-on)"/></svg></i>Priya</span></div>
+<div class="anchor far" style="left:32.600%;top:44.500%"><span class="marker" style="background:var(--player-5);color:var(--player-5-on)">Priya is pointing here</span></div>
+<div class="anchor far" style="left:79%;top:67.500%;transform:translate(-50%,0)"><span class="marker" style="background:var(--player-3);color:var(--player-3-on)">Jonas's agent: planting a forest</span></div>
+<div class="anchor" style="left:41.300%;top:13.500%"><span class="marker" style="background:var(--player-1);color:var(--player-1-on)">East tower</span></div>
+
+<div class="anchor job glass" style="left:45%;top:43%" role="group" aria-label="Preview ready: drawbridge">
+  <h3><span class="tag">Preview</span>Drawbridge</h3>
+  <p>Wooden bridge with chains, lowered over the moat. 412 triangles.</p>
+  <div class="actions">
+    <button class="btn btn-primary btn-sm">Apply</button>
+    <button class="btn btn-quiet btn-sm">Adjust</button>
+    <button class="btn btn-quiet btn-sm">Cancel</button>
+  </div>
+</div>
+
+<!-- ===== HUD ===== -->
+<div class="hud top-left">
+  <div class="group glass">
+    <button class="menu-btn" aria-label="Build Party menu"><img src="../../../apps/web/public/brand/symbol.svg" alt=""><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 4.500l3 3 3-3"/></svg></button>
+    <span class="world-name">Sunset Keep</span>
+    <span class="saved"><i class="dot"></i><span>Saved</span></span>
+  </div>
+</div>
+
+<div class="hud top-center">
+  <div class="group glass mode" role="radiogroup" aria-label="Mode">
+    <button role="radio" aria-checked="true"><svg viewBox="0 0 18 18"><path d="M3 15l2-6 6-6 4 4-6 6z"/></svg>Build</button>
+    <button role="radio" aria-checked="false"><svg viewBox="0 0 18 18"><path d="M5 3l10 6-10 6z"/></svg>Play</button>
+  </div>
+</div>
+
+<div class="hud top-right">
+  <div class="group glass">
+    <div class="people" role="list" aria-label="4 people here">
+      <span class="avatar" style="background:var(--player-1);color:var(--player-1-on)">M</span>
+      <span class="avatar" style="background:var(--player-3);color:var(--player-3-on)">J<i class="busy"></i></span>
+      <span class="avatar" style="background:var(--player-5);color:var(--player-5-on)">P</span>
+      <span class="avatar" style="background:var(--player-7);color:var(--player-7-on)">A</span>
+    </div>
+    <button class="btn btn-primary"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2M5 5l3-3 3 3M3 9v4h10V9"/></svg><span>Share</span></button>
+    <button class="icon-btn hide-compact" aria-label="Mute sound"><svg viewBox="0 0 20 20"><path d="M3 8v4h3l4 3V5L6 8zM13.500 7.500a3.500 3.500 0 0 1 0 5M15.500 5a7 7 0 0 1 0 10"/></svg></button>
+    <button class="icon-btn hide-compact" aria-label="Settings"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.500"/><path d="M10 2.500v2M10 15.500v2M2.500 10h2M15.500 10h2M4.700 4.700l1.400 1.400M13.900 13.900l1.400 1.400M4.700 15.300l1.400-1.400M13.900 6.100l1.400-1.400"/></svg></button>
+  </div>
+</div>
+
+<div class="feed" role="log" aria-label="Activity">
+  <div class="feed-row glass"><span class="swatch" style="background:var(--player-3)"><svg viewBox="0 0 10 10"><rect x="1.500" y="1.500" width="7" height="7" fill="var(--player-3-on)"/></svg></span><span><b>Jonas's agent</b><span class="what">Planting a forest by the lake</span></span><span class="state">62%</span><span class="bar"><i style="width:62%;background:var(--player-3)"></i></span></div>
+  <div class="feed-row glass"><span class="swatch" style="background:var(--player-1)"><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="var(--player-1-on)"/></svg></span><span><b>Your agent</b><span class="what">Drawbridge preview is ready</span></span><span class="state">Review</span></div>
+  <div class="feed-row glass"><span class="swatch" style="background:var(--player-7)"><svg viewBox="0 0 10 10"><path d="M5 9L1 5a2.300 2.300 0 0 1 4-2 2.300 2.300 0 0 1 4 2z" fill="var(--player-7-on)"/></svg></span><span><b>Aiko</b><span class="what">Moved "Market stall" to the village</span></span><span class="state">1m</span></div>
+</div>
+
+<div class="controls glass">
+  <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
+  <span><kbd>Space</kbd> Jump <kbd>E</kbd> Interact</span>
+  <span><kbd>Enter</kbd> Talk to your agent</span>
+</div>
+
+<div class="tools">
+  <div class="group glass" role="toolbar" aria-label="Targeting tools">
+    <button class="icon-btn" aria-pressed="true" aria-label="Select (1)"><svg viewBox="0 0 20 20"><path d="M5 3l10 6-4.500 1.500L9 15z"/></svg></button>
+    <button class="icon-btn" aria-label="Mark a spot (2)"><svg viewBox="0 0 20 20"><path d="M6 17V3l9 3.500-9 3.500"/></svg></button>
+    <button class="icon-btn" aria-label="Paint an area (3)"><svg viewBox="0 0 20 20"><path d="M3 14l3-8 8-3 3 8-8 6z" stroke-dasharray="2 3"/></svg></button>
+    <button class="icon-btn" aria-label="Select a group (4)"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="2" stroke-dasharray="3 3"/></svg></button>
+  </div>
+  <div class="group glass horizontal">
+    <button class="icon-btn" aria-label="Undo"><svg viewBox="0 0 20 20"><path d="M7 5L3 9l4 4M3 9h8a5 5 0 0 1 0 10H9" transform="translate(0 -3)"/></svg></button>
+    <button class="icon-btn" aria-label="Redo"><svg viewBox="0 0 20 20"><path d="M13 5l4 4-4 4M17 9H9a5 5 0 0 0 0 10h2" transform="translate(0 -3)"/></svg></button>
+  </div>
+</div>
+
+<div class="prompt-wrap">
+  <div class="tabs glass" role="tablist" aria-label="Conversation">
+    <button class="tab" role="tab" aria-selected="true">My agent</button>
+    <button class="tab" role="tab" aria-selected="false">Team chat <span class="count">2</span></button>
+    <button class="tab" role="tab" aria-selected="false">Progress</button>
+  </div>
+  <div class="prompt glass">
+    <div class="chips">
+      <span class="chip"><svg viewBox="0 0 14 14"><path d="M3 12V5l4-3 4 3v7z"/></svg>East tower<button class="x" aria-label="Remove target East tower">×</button></span>
+      <span class="chip"><svg viewBox="0 0 14 14"><path d="M4 13V2l7 2.500L4 7"/></svg>Spot by the moat<button class="x" aria-label="Remove target Spot by the moat">×</button></span>
+    </div>
+    <div class="row">
+      <div class="field"><span class="caret"></span>Put a drawbridge right here, facing the village</div>
+      <button class="btn btn-primary">Build it</button>
+    </div>
+    <div class="hint"><span>Only you and your agent see this</span><span><kbd>Esc</kbd> back to walking</span></div>
+  </div>
+</div>
+
+</body>
+</html>

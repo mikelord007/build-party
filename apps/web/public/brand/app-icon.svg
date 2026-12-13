@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Build Party</title>
+  <desc>Build Party app icon: the Snap Island symbol floating in a dusk sky.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A1A4A"/>
+      <stop offset="0.62" stop-color="#5A2A5E"/>
+      <stop offset="1" stop-color="#C24E4A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.98" r="0.62">
+      <stop offset="0" stop-color="#FFB25E" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#FFB25E" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g id="background">
+    <rect id="sky-fill" width="512" height="512" fill="url(#sky)"/>
+    <rect id="sun-glow" width="512" height="512" fill="url(#glow)"/>
+  </g>
+  <g id="symbol">
+    <g id="rock">
+      <polygon id="rock-keel" points="256,386 220,446 316,419" fill="#4D3497" stroke="#4D3497" stroke-width="5" stroke-linejoin="round"/>
+      <polygon id="rock-left" points="116.68,316.34 256,386 220,446" fill="#8263D9" stroke="#8263D9" stroke-width="5" stroke-linejoin="round"/>
+      <polygon id="rock-right" points="256,386 395.32,316.34 316,419" fill="#6A4CC2" stroke="#6A4CC2" stroke-width="5" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-b">
+      <polygon id="piece-b-side" points="418,253 319.99,302.01 319.99,342.01 418,293" fill="#0A7269" stroke="#0A7269" stroke-width="5" stroke-linejoin="round"/>
+      <polygon id="piece-b-top" points="256,172 418,253 319.99,302.01 244.66,264.34 290.02,241.66 203.35,198.33" fill="#16B8A6" stroke="#16B8A6" stroke-width="5" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-a">
+      <polygon id="piece-a-side-left" points="94,253 256,334 256,374 94,293" fill="#E04E2E" stroke="#E04E2E" stroke-width="5" stroke-linejoin="round"/>
+      <polygon id="piece-a-side-right" points="308.65,307.68 256,334 256,374 308.65,347.68" fill="#B93A20" stroke="#B93A20" stroke-width="5" stroke-linejoin="round"/>
+      <polygon id="piece-a-top" points="192.01,204 267.34,241.66 221.98,264.34 308.65,307.68 256,334 94,253" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="5" stroke-linejoin="round"/>
+    </g>
+    <g id="pennant">
+      <rect id="pennant-pole" x="276.66" y="110.02" width="17" height="97" rx="8.5" fill="#FFC24B"/>
+      <polygon id="pennant-flag" points="295.16,110.52 375.16,141.52 295.16,172.52" fill="#FFC24B" stroke="#FFC24B" stroke-width="5" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>
