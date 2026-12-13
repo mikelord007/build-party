@@ -12,7 +12,7 @@
  *   (there are no dynamic bodies, so an extra step has no side effects).
  */
 import type * as R from "@dimforge/rapier3d-compat";
-import { type Entity, type Environment, type WorldState, worldTransform } from "@buildparty/protocol";
+import { type Entity, type Environment, type WorldState, isPendingEntity, lakeFrozenOverride, worldTransform } from "@buildparty/protocol";
 import { type Heightfield, type WaterBody, buildTerrain, heightAt, isInsideTerrain, surfaceAt as terrainSurfaceAt } from "../terrain.js";
 import { type V3, DEG2RAD, dcos, dsin, qrot } from "./dmath.js";
 import { type Rapier, getRapier, initPhysics } from "./rapier.js";
@@ -61,7 +61,7 @@ export interface PhysicsWorldOptions {
   resolveMesh?: (hash: string) => MeshData | null;
   /** Resolve a `heightfieldPatch` content hash to a height grid; null = not loaded yet. */
   resolveHeightPatch?: (hash: string) => HeightPatchData | null;
-  /** Pending / ghost entities get no collider. Default: tagged `ghost` or `pending`. */
+  /** Pending / ghost entities get no collider. Default: protocol `isPendingEntity` (`pending: true` or a `ghost` / `pending` tag). */
   isGhost?: (e: Entity) => boolean;
   /** Entity types that never collide (default: group, light, marker, spawn). */
   nonCollidingTypes?: readonly string[];
@@ -101,6 +101,22 @@ interface EntityRecord {
   target: Pose | null;
   pending: boolean;
   sensor: boolean;
+  /** Pose from the authored world state (what {@link PhysicsWorld.releaseKinematic} returns to). */
+  authored: Pose;
+  /** Gameplay drives this collider: authored-state syncs update `authored` but never the live pose. */
+  driven: boolean;
+  /** Created by gameplay (not in the authored world state): {@link PhysicsWorld.syncFromWorldState} never removes it. */
+  runtime: boolean;
+}
+
+/**
+ * Transient environment layered over the authored one (round effects such as "freeze the lake"
+ * or "make it snow"): fields present here win over the authored environment until cleared.
+ */
+export interface EnvironmentOverlay {
+  weather?: Environment["weather"];
+  waterLevel?: number;
+  lakeFrozen?: boolean | "auto";
 }
 
 export interface RaycastHit {
@@ -176,7 +192,7 @@ export interface RegisteredCharacter<S extends { position: V3; velocity: V3; tel
 const IDENTITY_Q: Q4 = [0, 0, 0, 1];
 
 function defaultGhost(e: Entity): boolean {
-  return e.tags.includes("ghost") || e.tags.includes("pending");
+  return isPendingEntity(e);
 }
 
 function poseOf(t: TransformInput): Pose {
@@ -209,6 +225,10 @@ export class PhysicsWorld {
   private frozen = false;
   private iceColliders: R.Collider[] = [];
   private spawn: V3 = [0, 0, 0];
+  /** Last authored environment seen by {@link syncFromWorldState} and the transient overlay on top. */
+  private authoredEnv: Pick<Environment, "waterLevel" | "weather" | "lakeFrozen"> | null = null;
+  private overlay: EnvironmentOverlay | null = null;
+  private readonly suppressed = new Set<string>();
 
   /** Optional character registry (room convenience; the step function does not need it). */
   readonly characters = new Map<string, RegisteredCharacter>();
@@ -307,6 +327,50 @@ export class PhysicsWorld {
    */
   setEnvironment(env: Pick<Environment, "waterLevel" | "weather">, frozenOverride?: boolean | null): { froze: boolean; thawed: boolean; relocated: string[] } {
     if (frozenOverride !== undefined) this.frozenOverride = frozenOverride;
+    return this.applyEnvironment(env);
+  }
+
+  /**
+   * Apply an authored environment (incl. its `lakeFrozen` setting) with the transient
+   * {@link EnvironmentOverlay} on top. {@link syncFromWorldState} calls this; rooms do not need a
+   * separate `setFrozen` call any more.
+   */
+  setAuthoredEnvironment(env: Pick<Environment, "waterLevel" | "weather" | "lakeFrozen">): { froze: boolean; thawed: boolean; relocated: string[] } {
+    this.authoredEnv = { waterLevel: env.waterLevel, weather: env.weather, ...(env.lakeFrozen !== undefined ? { lakeFrozen: env.lakeFrozen } : {}) };
+    return this.applyLayeredEnvironment();
+  }
+
+  /**
+   * Set (or clear with null) the transient overlay: round effects that change the weather, water
+   * level or lake ice without touching the authored world. Thawing relocates registered characters.
+   */
+  setEnvironmentOverlay(overlay: EnvironmentOverlay | null): { froze: boolean; thawed: boolean; relocated: string[] } {
+    this.overlay = overlay && Object.keys(overlay).length > 0 ? { ...overlay } : null;
+    return this.applyLayeredEnvironment();
+  }
+
+  get environmentOverlay(): EnvironmentOverlay | null {
+    return this.overlay ? { ...this.overlay } : null;
+  }
+
+  /** The environment in effect (authored + overlay). */
+  get effectiveEnvironment(): { waterLevel: number; weather: Environment["weather"]; lakeFrozen: boolean | "auto" } {
+    const a = this.authoredEnv ?? { waterLevel: this.seaLevel, weather: this.weather ?? { kind: "clear" as const, intensity: 0 } };
+    const o = this.overlay ?? {};
+    return {
+      waterLevel: o.waterLevel ?? a.waterLevel,
+      weather: o.weather ?? a.weather,
+      lakeFrozen: o.lakeFrozen ?? ("lakeFrozen" in a && a.lakeFrozen !== undefined ? a.lakeFrozen : "auto"),
+    };
+  }
+
+  private applyLayeredEnvironment(): { froze: boolean; thawed: boolean; relocated: string[] } {
+    const eff = this.effectiveEnvironment;
+    this.frozenOverride = lakeFrozenOverride({ lakeFrozen: eff.lakeFrozen });
+    return this.applyEnvironment({ waterLevel: eff.waterLevel, weather: eff.weather });
+  }
+
+  private applyEnvironment(env: Pick<Environment, "waterLevel" | "weather">): { froze: boolean; thawed: boolean; relocated: string[] } {
     const key = `${env.waterLevel}|${env.weather.kind}|${env.weather.intensity}|${this.frozenOverride}`;
     this.weather = env.weather;
     if (key === this.envKey) return { froze: false, thawed: false, relocated: [] };
@@ -339,7 +403,24 @@ export class PhysicsWorld {
       this.owners.set(c.handle, { id, kind: "ice", sensor: false, friction: ICE_FRICTION, surface: "ice" });
       this.iceColliders.push(c);
     };
-    if (this.lake) mk(R.ColliderDesc.cylinder(T, this.lake.radius * 1.05).setTranslation(this.lake.centre[0], this.lake.level - T, this.lake.centre[1]), LAKE_ICE_ID);
+    if (this.lake) {
+      // Flat 48-gon slab (convex hull) with its top face at the lake level. A Rapier cylinder here
+      // made the character controller report spurious blocking contacts on its top face every
+      // ~1 m (killing sliding momentum); a triangle fan snagged at its centre vertex.
+      const N = 48;
+      const rad = this.lake.radius * 1.05;
+      const pts = new Float32Array(N * 2 * 3);
+      for (let i = 0; i < N; i++) {
+        const a = (i / N) * Math.PI * 2;
+        const x = Math.cos(a) * rad;
+        const z = Math.sin(a) * rad;
+        pts.set([x, 0, z], i * 6);
+        pts.set([x, -2 * T, z], i * 6 + 3);
+      }
+      const hull = R.ColliderDesc.convexHull(pts);
+      const desc = hull ?? R.ColliderDesc.cylinder(T, rad).setTranslation(0, -T, 0);
+      mk(desc.setTranslation(this.lake.centre[0], this.lake.level + (hull ? 0 : -T), this.lake.centre[1]), LAKE_ICE_ID);
+    }
     const half = this.hf.size / 2 + 50;
     mk(R.ColliderDesc.cuboid(half, T, half).setTranslation(0, this.seaLevel - T, 0), SEA_ICE_ID);
     this.dirty = true;
@@ -420,16 +501,19 @@ export class PhysicsWorld {
    * the collision description is unchanged; otherwise the collider is rebuilt. Ghost / pending /
    * non-colliding entities are removed. Kinematic records receive the pose as their next target.
    */
-  upsertEntity(entity: Entity, wt: TransformInput, opts: { kinematic?: boolean; sig?: string } = {}): "added" | "updated" | "moved" | "removed" | "unchanged" {
+  upsertEntity(entity: Entity, wt: TransformInput, opts: { kinematic?: boolean; sig?: string; runtime?: boolean } = {}): "added" | "updated" | "moved" | "removed" | "unchanged" {
     if (!this.collides(entity)) return this.removeEntity(entity.id) ? "removed" : "unchanged";
     const scale: V3 = wt.scale ? [Math.abs(wt.scale[0]), Math.abs(wt.scale[1]), Math.abs(wt.scale[2])] : [1, 1, 1];
     const shapeKey = JSON.stringify([entity.collision, entity.bounds, scale]);
     const existing = this.records.get(entity.id);
-    const kinematic = opts.kinematic ?? existing?.kinematic ?? false;
+    const kinematic = (opts.kinematic ?? existing?.kinematic ?? false) || (existing?.driven ?? false);
     const pose = poseOf(wt);
     if (existing && existing.shapeKey === shapeKey && existing.kinematic === kinematic && !existing.pending) {
       existing.sig = opts.sig ?? existing.sig;
-      if (kinematic) {
+      existing.authored = pose;
+      if (existing.driven) {
+        // Gameplay owns the live pose; the authored pose is only remembered for release / reset.
+      } else if (kinematic) {
         existing.target = pose;
       } else {
         existing.pose = pose;
@@ -441,12 +525,49 @@ export class PhysicsWorld {
       }
       return "moved";
     }
-    const built = this.buildCollider(entity, scale, pose);
+    // A driven collider whose shape changed is rebuilt where gameplay currently holds it.
+    const live = existing?.driven ? existing.pose : pose;
+    const built = this.buildCollider(entity, scale, live);
     if (!built) return this.removeEntity(entity.id) ? "removed" : "unchanged";
     if (existing) this.dropRecord(existing);
-    this.records.set(entity.id, { ...built, id: entity.id, sig: opts.sig ?? "", shapeKey, kinematic, pose, prevPose: pose, target: null });
+    this.records.set(entity.id, {
+      ...built,
+      id: entity.id,
+      sig: opts.sig ?? "",
+      shapeKey,
+      kinematic,
+      pose: live,
+      prevPose: live,
+      target: null,
+      authored: pose,
+      driven: existing?.driven ?? false,
+      runtime: opts.runtime ?? existing?.runtime ?? false,
+    });
+    if (this.suppressed.has(entity.id)) built.collider.setEnabled(false);
     this.dirty = true;
     return existing ? "updated" : "added";
+  }
+
+  /**
+   * Switch an entity's collider off (or back on) without forgetting it: round-scoped removal
+   * (a collected chest, a hidden wall) never deletes the authored entity, and authored-state syncs
+   * keep the suppression. Works before the collider exists (applied when it is built).
+   */
+  setSuppressed(id: string, suppressed: boolean): void {
+    if (suppressed) this.suppressed.add(id);
+    else this.suppressed.delete(id);
+    const r = this.records.get(id);
+    if (r) {
+      r.collider.setEnabled(!suppressed);
+      this.dirty = true;
+    }
+  }
+  isSuppressed(id: string): boolean {
+    return this.suppressed.has(id);
+  }
+  /** Re-enable every suppressed collider (round reset). */
+  clearSuppressed(): void {
+    for (const id of [...this.suppressed]) this.setSuppressed(id, false);
   }
 
   /** Remove an entity's collider. Returns false when it had none. */
@@ -558,8 +679,39 @@ export class PhysicsWorld {
     const r = this.records.get(id);
     if (!r) return false;
     r.kinematic = true;
+    r.driven = true;
     r.target = poseOf(t);
     return true;
+  }
+
+  /**
+   * Stop driving a collider: it returns to its authored pose at the next {@link step} (and stays a
+   * mover only when the entity is authored `collision.kinematic`).
+   */
+  releaseKinematic(id: string, opts: { keepKinematic?: boolean } = {}): boolean {
+    const r = this.records.get(id);
+    if (!r || !r.driven) return false;
+    r.driven = false;
+    r.target = r.authored;
+    if (opts.keepKinematic === false) r.kinematic = false;
+    return true;
+  }
+
+  /** Is gameplay currently driving this collider (via {@link setKinematicTarget})? */
+  isDriven(id: string): boolean {
+    return this.records.get(id)?.driven ?? false;
+  }
+
+  /** Pose of the entity in the authored world state (null when it has no collider). */
+  getAuthoredPose(id: string): Pose | null {
+    const r = this.records.get(id);
+    return r ? r.authored : null;
+  }
+
+  /** Pose at the previous step (for interpolation / velocity of movers). */
+  getPreviousPose(id: string): Pose | null {
+    const r = this.records.get(id);
+    return r ? r.prevPose : null;
   }
 
   /**
@@ -586,7 +738,8 @@ export class PhysicsWorld {
       const p = worldTransform(state, sp).position;
       this.spawn = [p[0], p[1], p[2]];
     }
-    const env = this.setEnvironment(state.environment);
+    // Authored environment incl. `lakeFrozen` (true / false / "auto"), with any transient overlay on top.
+    const env = this.setAuthoredEnvironment(state.environment);
     res.thawed = env.thawed;
     res.relocated.push(...env.relocated);
 
@@ -609,14 +762,15 @@ export class PhysicsWorld {
       }
       const rec = this.records.get(id);
       if (rec && rec.sig === sig && !rec.pending) continue;
-      const r = this.upsertEntity(e, worldTransform(state, id), { sig });
+      // `collision.kinematic` entities are movers from the start (characters ride them).
+      const r = this.upsertEntity(e, worldTransform(state, id), { sig, kinematic: e.collision.kinematic === true });
       if (r === "added") res.added.push(id);
       else if (r === "updated") res.updated.push(id);
       else if (r === "moved") res.moved.push(id);
       else if (r === "removed") res.removed.push(id);
     }
     for (const id of [...this.records.keys()].sort()) {
-      if (!seen.has(id)) {
+      if (!seen.has(id) && !this.records.get(id)?.runtime) {
         this.removeEntity(id);
         res.removed.push(id);
       }

@@ -96,6 +96,9 @@ importers:
       '@buildparty/simulation':
         specifier: workspace:*
         version: link:../../packages/simulation
+      '@colyseus/sdk':
+        specifier: 0.18.10
+        version: 0.18.10(@colyseus/core@0.18.30)(typescript@5.9.3)(zod@4.6.7)
       '@fontsource/figtree':
         specifier: ^5.3.1
         version: 5.3.1

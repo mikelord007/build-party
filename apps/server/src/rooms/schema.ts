@@ -10,7 +10,7 @@ import { schema, type SchemaType, t } from "@colyseus/schema";
  */
 
 /** Character flag bits in `Player.flags`. */
-export const PLAYER_FLAGS = { grounded: 1, flying: 2, swimming: 4, wading: 8, sliding: 16, mounted: 32 } as const;
+export const PLAYER_FLAGS = { grounded: 1, flying: 2, swimming: 4, wading: 8, sliding: 16, mounted: 32, canFly: 64 } as const;
 
 export const PlayerState = schema(
   {
@@ -40,6 +40,8 @@ export const PlayerState = schema(
     /** Last `player.input.seq` the server simulated (client reconciliation). */
     lastSeq: t.uint32(),
     connected: t.boolean().default(true),
+    /** Gameplay team id ("" = none). */
+    team: t.string(),
   },
   "Player",
 );
@@ -57,6 +59,21 @@ export const DynamicObjectState = schema(
     qy: t.float32(),
     qz: t.float32(),
     qw: t.float32(),
+    /** Velocity (m/s) for client extrapolation. */
+    vx: t.float32(),
+    vy: t.float32(),
+    vz: t.float32(),
+    /** Animation clip ("" = idle / default). */
+    anim: t.string(),
+    /** Session id of the rider's playing seat ("" = none) and the rider's user id. */
+    riderId: t.string(),
+    riderUserId: t.string(),
+    /** DYNAMIC_FLAGS bit set (@buildparty/simulation). */
+    flags: t.uint8(),
+    /** Bumps on teleport (snap instead of interpolating). */
+    teleports: t.uint16(),
+    /** Round-scoped spawned objects: `prefab|canonicalParamsJson`; "" for authored entities. */
+    prefab: t.string(),
   },
   "DynamicObject",
 );
@@ -75,7 +92,21 @@ export const EnvironmentSummary = schema(
   "EnvironmentSummary",
 );
 
-export const ScoreState = schema({ id: t.string(), kind: t.string(), score: t.int32() }, "Score");
+export const ScoreState = schema(
+  {
+    id: t.string(),
+    /** "user" | "team" */
+    kind: t.string(),
+    score: t.int32(),
+    /** 1-based standing with deterministic tie-breaks (0 = unranked). */
+    rank: t.uint16(),
+    /** Race progress: completed laps, last checkpoint index (-1 none), finish time in ms (-1 not finished). */
+    lap: t.int16(),
+    checkpoint: t.int16().default(-1),
+    finishedMs: t.int32().default(-1),
+  },
+  "Score",
+);
 
 export const RoundSummary = schema(
   {
@@ -85,6 +116,16 @@ export const RoundSummary = schema(
     mode: t.string(),
     remainingMs: t.int32().default(-1),
     scores: t.map(ScoreState),
+    /** SDK stage: "lobby" | "countdown" | "active" | "results". */
+    stage: t.string().default("lobby"),
+    /** Epoch ms the active stage starts (countdown end), 0 = n/a. */
+    startsAt: t.float64(),
+    /** Winner id (user or team) once decided, "" = none. */
+    winner: t.string(),
+    /** Host lock: only the owner may start / end / return. */
+    hostLocked: t.boolean(),
+    /** Unsafe rule changes waiting for the next round. */
+    queuedChanges: t.uint8(),
   },
   "RoundSummary",
 );

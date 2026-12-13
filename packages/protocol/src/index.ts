@@ -12,6 +12,7 @@ export * from "./operation.js";
 export * from "./manifests.js";
 export * from "./jobs.js";
 export * from "./messages.js";
+export * from "./game.js";
 export * from "./api.js";
 export * from "./json-schema.js";
 export * from "./world/index.js";

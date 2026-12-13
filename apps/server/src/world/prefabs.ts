@@ -9,7 +9,7 @@ import { canonicalJson, utf8Encode, type EntityContent, type Params, type Prefab
  */
 export class ServerPrefabs {
   private readonly cache = new Map<string, PrefabTemplate | null>();
-  private readonly blobs = new Map<string, { kind: "model" | "recipe"; bytes: Uint8Array }>();
+  private readonly blobs = new Map<string, { kind: "model" | "recipe" | "collision"; bytes: Uint8Array }>();
 
   constructor(private readonly opts: { withModel?: boolean; maxCached?: number } = {}) {}
 
@@ -23,6 +23,8 @@ export class ServerPrefabs {
         const built = build(recipe, { lods: false });
         const recipeBytes = utf8Encode(canonicalJson(built.recipe));
         if (contentHashSync(recipeBytes) === built.recipeHash) this.remember(built.recipeHash, "recipe", recipeBytes);
+        // meshProxy colliders (BPCM v1): stored next to the revision so rooms / clients can load them.
+        for (const m of Object.values(built.collisionMeshes ?? {})) this.remember(contentHashSync(m.bytes), "collision", m.bytes);
         let model: string | undefined;
         if (this.opts.withModel ?? true) {
           const glb = builtToGlb(built);
@@ -39,13 +41,13 @@ export class ServerPrefabs {
     return tpl;
   };
 
-  private remember(hash: string, kind: "model" | "recipe", bytes: Uint8Array): void {
+  private remember(hash: string, kind: "model" | "recipe" | "collision", bytes: Uint8Array): void {
     if (this.blobs.size >= 2_000) this.blobs.delete(this.blobs.keys().next().value as string);
     this.blobs.set(hash, { kind, bytes });
   }
 
   /** Bytes of a model GLB / recipe document produced by {@link resolve}, if this process built it. */
-  blobFor(hash: string): { kind: "model" | "recipe"; bytes: Uint8Array } | undefined {
+  blobFor(hash: string): { kind: "model" | "recipe" | "collision"; bytes: Uint8Array } | undefined {
     return this.blobs.get(hash);
   }
 }

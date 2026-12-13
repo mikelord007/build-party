@@ -35,11 +35,26 @@ bumping `generator.version` in the protocol's `TerrainDescriptor`.
   `obstaclesFromWorld`, `relativePosition` (behind / in front of / left of / right of, viewer or object frame),
   `snapToGround`, `footprintHeightRange`, `isWalkable`, `isUnderwater`, `findSafeSpawn`.
 
-## Not here yet: character movement / physics
+- `physics` – Rapier 0.21 (WASM, `initPhysics()` once) fixed-step world shared by client prediction and the
+  room server:
+  - `PhysicsWorld`: heightfield + entity colliders (`syncFromWorldState` honours `pending` entities, which
+    never collide, `collision.kinematic`, and `environment.lakeFrozen` true / false / `"auto"`), lake / sea ice
+    (a flat polygon slab, snag-free), queries (`raycast`, `overlapShape`, `isCapsuleFree`, `canReach`,
+    `closestWalkablePoint`, `liquidLevelAt`, `safeSpawn`, kill plane).
+  - Character controller `stepCharacter` (walk / sprint / jump / fly / swim / wade, slopes, steps, ice traction,
+    moving-platform carry, depenetration), mounts / vehicles (`stepMount`, `DRAGON_DEF`, `HORSE_DEF`, `KART_DEF`,
+    safe `dismount`), NPC steering (`seek`, `followPath`, `orbit`, `followEntity`, `stepNpc`), `TriggerTracker`.
+  - Kinematic movers: `setKinematicTarget` / `releaseKinematic` / `isDriven` / `getAuthoredPose` — driven
+    colliders keep their gameplay pose across authored syncs and carry or push characters; tween helpers in
+    `movers` (`hingePose`, `periodicPose`, `poseAt`, `tweenDone`).
+  - Gameplay overlay hooks: `setEnvironmentOverlay` (transient weather / lake ice layered over the authored
+    environment; thawing relocates registered characters to safe ground), `setSuppressed(id)` (collected /
+    removed-for-the-round entities stop colliding, never deleted), `upsertEntity(..., { runtime: true })`
+    (gameplay-spawned colliders that authored syncs keep).
+  - `dynamic`: `DynamicRegistry` of gameplay objects (NPCs, mounts, vehicles, spawned pickups) with compact
+    packed state (`packDynamic` / `unpackDynamic`, `hashDynamic`) and `DynamicInterpolator` for clients.
 
-Character movement, collision response and vehicles are intentionally **not** implemented. A separate
-probe is choosing between Rapier and a custom solver. Collision-shape *types* live in the protocol
-(`Collision`, `CollisionShape`); the solver will consume them and the heightfield from this package.
+Gameplay rules (behaviours, rounds) live in `@buildparty/game-sdk`, which drives these hooks.
 
 ## Scripts
 

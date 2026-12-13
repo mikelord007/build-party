@@ -9,6 +9,7 @@ import { AppliedOperation, ConflictReport, ResolutionChoice, ValidationError } f
 import { AABB, Colour, EpochMs, RevisionNumber, Role, Vec3 } from "./primitives.js";
 import { AssetKind } from "./manifests.js";
 import { WorldState } from "./world/state.js";
+import { GameDiagnostics, GameEvents, GameInventory, GameVisibility, RoundReturnRequest } from "./game.js";
 
 const Axis = z.number().min(-1).max(1);
 
@@ -81,7 +82,15 @@ export const ReserveAcquire = z.strictObject({
 export const ReserveRenew = z.strictObject({ reservationId: Id, ttlMs: z.number().int().min(250).max(10_000) });
 export const ReserveRelease = z.strictObject({ reservationId: Id });
 
-export const RoundStartRequest = z.strictObject({ mode: GameMode.optional(), countdownSec: z.number().int().min(0).max(30).optional() });
+export const RoundStartRequest = z.strictObject({
+  mode: GameMode.optional(),
+  countdownSec: z.number().int().min(0).max(30).optional(),
+  /**
+   * Restart an ACTIVE round (applies rule / behaviour changes queued during it). Without it a
+   * start request while a round runs is refused; after results it is a rematch.
+   */
+  restart: z.boolean().optional(),
+});
 export const RoundEndRequest = z.strictObject({ reason: z.literal("host").optional() });
 export const WorldResyncRequest = z.strictObject({ knownRevision: RevisionNumber.nullable() });
 
@@ -100,6 +109,7 @@ export const ClientMessages = {
   "reserve.release": ReserveRelease,
   "round.start": RoundStartRequest,
   "round.end": RoundEndRequest,
+  "round.return": RoundReturnRequest,
   "world.resync": WorldResyncRequest,
 } as const;
 export type ClientMessageType = keyof typeof ClientMessages;
@@ -218,7 +228,7 @@ export type WorldSnapshot = z.infer<typeof WorldSnapshot>;
 /** The receiving client's role changed while connected (takes effect immediately). */
 export const RoleUpdate = z.strictObject({ role: Role });
 
-export const SERVER_NOTICE_CODES = ["leaseLost", "shuttingDown", "rateLimited", "removed", "resyncRequired", "kicked"] as const;
+export const SERVER_NOTICE_CODES = ["leaseLost", "shuttingDown", "rateLimited", "removed", "resyncRequired", "kicked", "refused"] as const;
 export const ServerNotice = z.strictObject({
   code: z.enum(SERVER_NOTICE_CODES),
   message: z.string().max(280),
@@ -254,6 +264,10 @@ export const ServerMessages = {
   "world.snapshot": WorldSnapshot,
   "role.update": RoleUpdate,
   "server.notice": ServerNotice,
+  "game.event": GameEvents,
+  "game.visibility": GameVisibility,
+  "game.inventory": GameInventory,
+  "game.diagnostics": GameDiagnostics,
 } as const;
 export type ServerMessageType = keyof typeof ServerMessages;
 export type ServerMessagePayload<T extends ServerMessageType> = z.infer<(typeof ServerMessages)[T]>;
@@ -280,6 +294,7 @@ export const CLIENT_MESSAGE_MAX_BYTES: Readonly<Record<ClientMessageType, number
   "reserve.release": 256,
   "round.start": 256,
   "round.end": 256,
+  "round.return": 64,
   "world.resync": 256,
 };
 
@@ -299,6 +314,10 @@ export const SERVER_MESSAGE_MAX_BYTES: Readonly<Record<ServerMessageType, number
   "world.snapshot": 16 * 1024 * 1024,
   "role.update": 256,
   "server.notice": 1024,
+  "game.event": 64 * 1024,
+  "game.visibility": 128 * 1024,
+  "game.inventory": 8 * 1024,
+  "game.diagnostics": 128 * 1024,
 };
 
 export interface RateLimit {
@@ -323,6 +342,7 @@ export const CLIENT_RATE_LIMITS: Readonly<Record<ClientMessageType, RateLimit>> 
   "reserve.release": { tokensPerSec: 10, burst: 20 },
   "round.start": { tokensPerSec: 0.2, burst: 2 },
   "round.end": { tokensPerSec: 0.2, burst: 2 },
+  "round.return": { tokensPerSec: 0.2, burst: 2 },
   "world.resync": { tokensPerSec: 0.5, burst: 3 },
 };
 

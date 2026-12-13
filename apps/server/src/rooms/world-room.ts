@@ -11,9 +11,7 @@ import {
   createId,
   flightGrantFor,
   getEntity,
-  isLakeFrozen,
   isPendingEntity,
-  lakeFrozenOverride,
   type Proposal,
   parseClientMessage,
   planRedo,
@@ -30,14 +28,18 @@ import {
   canFly,
   createCharacterState,
   DEFAULT_CHARACTER_PARAMS,
-  INTERACTION_REACH,
+  type DynamicObject,
   InputValidator,
   KCC_OFFSET,
+  type MoveInput,
   PhysicsWorld,
   respawnCharacter,
   stepCharacter,
+  teleportCharacter,
   TriggerTracker,
 } from "@buildparty/simulation";
+import type { WorldDisk } from "@buildparty/archil";
+import { SdkGameplay, seedFromString } from "../gameplay/sdk-gameplay.js";
 import { type Client, Room, ServerError } from "@colyseus/core";
 import { verifyRoomTicket, type ServerRoomTicketClaims } from "../auth/room-ticket.js";
 import type { OpResult, StoredCommitResult } from "../commit/commit-service.js";
@@ -46,10 +48,11 @@ import type { BranchEvent, BranchHost } from "../commit/registry.js";
 import type { RoomInfo, TickStats } from "../services.js";
 import { loadWorldState } from "../world/codec.js";
 import type { WorldBusEvent } from "./bus.js";
-import { type GameplayHost, StubGameplay } from "./gameplay.js";
+import type { GameplayHost, RoundRecord, RoundView } from "./gameplay.js";
+import { CollisionMeshCache } from "./collision-meshes.js";
 import { ReservationBook, type Reservation } from "./reservations.js";
 import { LEASE_UNAVAILABLE_CODE, type LiveRoom, ROOM_CLOSE, type RoomRuntime, roomRuntime } from "./runtime.js";
-import { EnvironmentSummary, JobSummaryState, PLAYER_FLAGS, PlayerState, ReservationState, RoomState, ScoreState } from "./schema.js";
+import { DynamicObjectState, EnvironmentSummary, JobSummaryState, PLAYER_FLAGS, PlayerState, ReservationState, RoomState, RoundSummary, ScoreState } from "./schema.js";
 
 type InputMsg = { seq: number; dt: number; move: [number, number]; yawDeg: number; jump: boolean; sprint: boolean; flyUp: boolean; flyDown: boolean; interact: boolean };
 
@@ -124,7 +127,10 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   /** Release rooms: the immutable published state. */
   private releaseState: WorldState | null = null;
   private releaseSnapshot: Omit<WorldSnapshot, "state"> | null = null;
+  /** Release rooms: the world disk the release was loaded from (behaviour blobs). */
+  private releaseDisk: WorldDisk | null = null;
   private physics!: PhysicsWorld;
+  private meshes!: CollisionMeshCache;
   private triggers = new TriggerTracker();
   private gameplay!: GameplayHost;
   private reservations = new ReservationBook();
@@ -183,12 +189,20 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       state = loaded.state;
       this.releaseState = state;
       this.releaseSnapshot = loaded.snapshot;
+      this.releaseDisk = loaded.disk;
     }
 
+    // meshProxy colliders (e.g. race-track surface / barriers) load from the world disk; until then
+    // the physics world uses bounds boxes, and re-syncs once a mesh arrives.
+    this.meshes = new CollisionMeshCache(
+      () => this.host?.service.disk ?? this.releaseDisk,
+      () => this.resyncPhysics(),
+      (err) => this.rt.logger.warn("collision mesh load failed", { err, roomId: this.roomId }),
+    );
     try {
-      this.physics = await PhysicsWorld.create({ isGhost: isPendingEntity, timestep: 1 / cfg.tickHz });
+      this.physics = await PhysicsWorld.create({ isGhost: isPendingEntity, timestep: 1 / cfg.tickHz, resolveMesh: this.meshes.resolve });
+      // Honours pending entities, collision.kinematic and environment.lakeFrozen (true/false/auto).
       this.physics.syncFromWorldState(state);
-      this.physics.setFrozen(lakeFrozenOverride(state.environment));
       this.physics.flush();
     } catch (err) {
       if (this.host) await services.registry.release(this.host).catch(() => undefined);
@@ -204,24 +218,29 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     this.state = s;
     this.writeRevision();
     this.writeEnvironment(state);
-    this.gameplay = new StubGameplay({
-      now: () => Date.now(),
-      broadcast: (type, payload) => this.broadcast(type, payload),
-      playerIds: () => [...new Set([...this.seats.values()].map((x) => x.userId))],
-      setRound: (r) => {
-        const round = this.state.round;
-        round.roundId = r.roundId;
-        round.phase = r.phase;
-        round.mode = r.mode;
-        round.remainingMs = r.remainingMs;
-        for (const k of [...round.scores.keys()]) if (!r.scores.has(k)) round.scores.delete(k);
-        for (const [id, v] of r.scores) {
-          const cur = round.scores.get(id) ?? new ScoreState();
-          cur.id = id;
-          cur.kind = v.kind;
-          cur.score = v.score;
-          if (!round.scores.has(id)) round.scores.set(id, cur);
-        }
+    // --- gameplay (game-sdk) ---
+    this.gameplay = new SdkGameplay({
+      state,
+      physics: this.physics,
+      tickHz: cfg.tickHz,
+      seed: seedFromString(options.roomKey),
+      loadBehaviour: async (ref) => {
+        const disk = this.host?.service.disk ?? this.releaseDisk;
+        if (!disk) return null;
+        return disk.getBlob(ref, "behaviour").catch(() => null);
+      },
+      onError: (err) => this.rt.logger.warn("behaviour load failed", { err, roomId: this.roomId }),
+      api: {
+        now: () => Date.now(),
+        broadcast: (type, payload) => this.broadcast(type, payload),
+        sendToUser: (userId, type, payload) => this.sendToUser(userId, type, payload),
+        sendToBuilders: (type, payload) => {
+          for (const s of this.seats.values()) if (s.connected && can(s.role, "edit")) s.client.send(type, payload);
+        },
+        setRound: (r) => this.writeRound(r),
+        setDynamic: (list) => this.writeDynamic(list),
+        environmentChanged: () => this.writeEnvironment(this.world),
+        recordRound: (r) => void this.recordRound(r),
       },
     });
 
@@ -232,7 +251,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     this.rt.rooms.set(this.roomId, this);
   }
 
-  private async loadRelease(o: CreateOptions): Promise<{ state: WorldState; snapshot: Omit<WorldSnapshot, "state"> }> {
+  private async loadRelease(o: CreateOptions): Promise<{ state: WorldState; snapshot: Omit<WorldSnapshot, "state">; disk: WorldDisk }> {
     const db = this.rt.db;
     const r = await db.query<{ revisionId: string; worldId: string; diskId: string; manifestHash: string; revision: number }>(
       `SELECT r.revision_id AS "revisionId", r.world_id AS "worldId", w.storage_disk_id AS "diskId", v.manifest_hash AS "manifestHash", r.revision
@@ -249,6 +268,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     const { state } = await loadWorldState(disk, manifest);
     return {
       state,
+      disk,
       snapshot: {
         revision: row.revision,
         revisionId: row.revisionId,
@@ -314,13 +334,18 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     p.teleports = 0;
     p.lastSeq = 0;
     p.connected = true;
+    this.gameplay.addPlayer(seat.userId, seat.role, spawn);
     this.writePlayer(p, seat);
     this.state.players.set(client.sessionId, p);
     // Sent just after the join handshake so SDK clients have registered their handlers (messages
     // for unregistered types are dropped client-side). A client can always ask again with
     // `world.resync { knownRevision: null }`.
     this.clock.setTimeout(() => {
-      if (seat.sentRevision === -1 && seat.connected && this.seats.get(seat.sessionId) === seat) this.sendSnapshot(seat);
+      if (seat.sentRevision === -1 && seat.connected && this.seats.get(seat.sessionId) === seat) {
+        this.sendSnapshot(seat);
+        // Late joiners: round stage + scores are in synced state; personal views come as messages.
+        this.gameplay.sendJoinViews(seat.userId, can(seat.role, "edit"));
+      }
     }, 50);
   }
 
@@ -357,6 +382,8 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     seat.connected = false;
     const p = this.state.players.get(client.sessionId);
     if (p) p.connected = false;
+    // A dropped rider is released safely (never stranded mid-air) unless another seat plays on.
+    if (!this.primarySeat(seat.userId)) this.gameplay.setConnected(seat.userId, false);
     this.dropRevision.set(client.sessionId, seat.sentRevision);
     await this.allowReconnection(client, this.rt.config.reconnectGraceSec).catch(() => undefined);
   }
@@ -370,6 +397,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     seat.lastInputAt = Date.now();
     const p = this.state.players.get(client.sessionId);
     if (p) p.connected = true;
+    this.gameplay.setConnected(seat.userId, true);
     // Catch up on authored changes missed while disconnected (ordered deltas, or a snapshot).
     const from = this.dropRevision.get(client.sessionId) ?? seat.sentRevision;
     this.dropRevision.delete(client.sessionId);
@@ -383,12 +411,12 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     this.seats.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
     this.physics?.removeCharacter(client.sessionId);
-    this.triggers.remove(client.sessionId);
     if (seat) {
       if (![...this.seats.values()].some((s) => s.userId === seat.userId)) {
         for (const r of this.reservations.releaseAll(seat.userId)) this.state.reservations.delete(r.reservationId);
+        this.triggers.remove(seat.userId);
         this.gameplay.onPlayerRemoved(seat.userId);
-      }
+      } else if (!this.primarySeat(seat.userId)) this.gameplay.setConnected(seat.userId, false);
     }
   }
 
@@ -411,6 +439,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     const host = this.host;
     this.host = null;
     if (host) await this.rt.services.registry.release(host).catch((err: unknown) => this.rt.logger.warn("branch release failed", { err }));
+    this.gameplay?.dispose();
     this.physics?.dispose();
   }
 
@@ -425,12 +454,18 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     const now = Date.now();
     const nowSec = now / 1000;
     const world = this.world;
+    // Gameplay movers / unridden NPCs first, so the physics step re-poses their colliders.
+    this.gameplay.beforePhysics();
     this.physics.step();
     const lead = this.rt.config.maxInputLeadSec;
     for (const seat of this.seats.values()) {
       if (!seat.connected) continue;
       seat.budget = Math.min(seat.budget + dt, lead + dt);
-      const ctx = { canFly: canFly(world.rules, flightGrantFor(world.rules, seat.userId)), excludeIds: [] as string[] };
+      const ruleFly = canFly(world.rules, flightGrantFor(world.rules, seat.userId));
+      const primary = this.primarySeat(seat.userId) === seat;
+      const ctx = { canFly: ruleFly, excludeIds: [] as string[] };
+      const step = (c: CharacterState, input: MoveInput, stepDt: number): CharacterState =>
+        primary ? this.gameplay.stepPlayer(seat.userId, c, input, stepDt, ruleFly) : stepCharacter(this.physics, c, input, stepDt, ctx);
       let processed = 0;
       while (seat.queue.length > 0 && processed < 8) {
         const inp = seat.queue[0] as InputMsg;
@@ -442,24 +477,33 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
           continue;
         }
         seat.budget -= inp.dt;
-        seat.char = stepCharacter(this.physics, seat.char, v.input, inp.dt, ctx);
+        seat.char = step(seat.char, v.input, inp.dt);
         seat.lastInputAt = now;
         processed += 1;
       }
       if (processed === 0 && now - seat.lastInputAt > 150 && seat.budget >= dt) {
-        // No input: keep simulating (gravity, platforms, sliding) so idle players settle.
-        seat.char = stepCharacter(this.physics, seat.char, { ...NEUTRAL, yawDeg: seat.char.yaw }, dt, ctx);
+        // No input: keep simulating (gravity, platforms, sliding, mounts) so idle players settle.
+        seat.char = step(seat.char, { ...NEUTRAL, yawDeg: seat.char.yaw }, dt);
         seat.budget -= dt;
+      } else if (processed === 0 && primary) {
+        // Server-side overrides (teleport, respawn, seat) still apply between inputs.
+        const o = this.gameplay.takeOverride(seat.userId);
+        if (o) seat.char = o;
       }
       if (seat.char.position[1] < this.physics.killPlaneY) seat.char = respawnCharacter(this.physics, seat.char);
       this.physics.setCharacter(seat.sessionId, seat.char);
     }
-    // Triggers (characters only: no server-simulated movers yet).
+    // Triggers: gameplay subjects are users (one primary seat each).
     const subjects = [...this.seats.values()]
-      .filter((s) => s.connected)
-      .map((s) => ({ id: s.sessionId, position: s.char.position, shape: { kind: "capsule" as const, radius: DEFAULT_CHARACTER_PARAMS.radius, halfHeight: DEFAULT_CHARACTER_PARAMS.halfHeight } }));
+      .filter((s) => s.connected && this.primarySeat(s.userId) === s)
+      .map((s) => ({ id: s.userId, position: s.char.position, shape: { kind: "capsule" as const, radius: DEFAULT_CHARACTER_PARAMS.radius, halfHeight: DEFAULT_CHARACTER_PARAMS.halfHeight } }));
     for (const ev of this.triggers.update(this.physics, subjects)) this.gameplay.onTrigger(ev);
     this.gameplay.tick(dt, world);
+    // Characters relocated by the physics world during gameplay (e.g. ice thawed under them).
+    for (const seat of this.seats.values()) {
+      const reg = this.physics.getCharacter(seat.sessionId) as CharacterState | undefined;
+      if (reg && reg !== seat.char && reg.teleports > seat.char.teleports) seat.char = reg;
+    }
     for (const r of this.reservations.expire(now)) {
       this.state.reservations.delete(r.reservationId);
       this.sendToUser(r.holder, "reserve.state", { reservationId: r.reservationId, status: "expired", holder: r.holder });
@@ -489,7 +533,9 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       (c.swimming ? PLAYER_FLAGS.swimming : 0) |
       (c.wading ? PLAYER_FLAGS.wading : 0) |
       (c.sliding ? PLAYER_FLAGS.sliding : 0) |
-      (c.mountId ? PLAYER_FLAGS.mounted : 0);
+      (c.mountId ? PLAYER_FLAGS.mounted : 0) |
+      (this.gameplay.canFly(seat.userId, canFly(this.world.rules, flightGrantFor(this.world.rules, seat.userId))) ? PLAYER_FLAGS.canFly : 0);
+    p.team = this.gameplay.teamOf(seat.userId);
     p.surface = c.surface;
     p.mountId = c.mountId ?? "";
     p.teleports = c.teleports & 0xffff;
@@ -506,14 +552,88 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
 
   private writeEnvironment(w: WorldState): void {
     const e = this.state.environment ?? new EnvironmentSummary();
+    // Effective environment: authored values with the round's gameplay overlay (snow, ice) on top.
+    const eff = this.physics.effectiveEnvironment;
     e.timeOfDay = w.environment.timeOfDay;
-    e.weather = w.environment.weather.kind;
-    e.weatherIntensity = w.environment.weather.intensity;
+    e.weather = eff.weather.kind;
+    e.weatherIntensity = eff.weather.intensity;
     e.waterLevel = w.environment.waterLevel;
-    e.lakeFrozen = isLakeFrozen(w.environment);
+    e.lakeFrozen = this.physics.isFrozen;
     e.flightAllowed = w.rules.flightAllowed;
     e.mode = w.rules.mode;
     if (!this.state.environment) this.state.environment = e;
+  }
+
+  /** First connected seat of a user: the one that plays (gameplay is keyed by user). */
+  private primarySeat(userId: string): Seat | null {
+    for (const s of this.seats.values()) if (s.userId === userId && s.connected && !s.kicked) return s;
+    return null;
+  }
+
+  private writeRound(r: RoundView): void {
+    if (!this.state.round) this.state.round = new RoundSummary();
+    const round = this.state.round;
+    round.roundId = r.roundId;
+    round.phase = r.phase;
+    round.stage = r.stage;
+    round.mode = r.mode;
+    round.remainingMs = r.remainingMs;
+    round.startsAt = r.startsAt;
+    round.winner = r.winner;
+    round.hostLocked = r.hostLocked;
+    round.queuedChanges = Math.min(255, r.queuedChanges);
+    const keep = new Set(r.scores.map((s) => s.id));
+    for (const k of [...round.scores.keys()]) if (!keep.has(k)) round.scores.delete(k);
+    for (const v of r.scores) {
+      const cur = round.scores.get(v.id) ?? new ScoreState();
+      cur.id = v.id;
+      cur.kind = v.kind;
+      cur.score = v.score;
+      cur.rank = v.rank;
+      cur.lap = v.lap;
+      cur.checkpoint = v.checkpoint;
+      cur.finishedMs = v.finishedMs;
+      if (!round.scores.has(v.id)) round.scores.set(v.id, cur);
+    }
+  }
+
+  private writeDynamic(list: readonly DynamicObject[]): void {
+    const seen = new Set<string>();
+    for (const o of list) {
+      seen.add(o.id);
+      const d = this.state.dynamic.get(o.id) ?? new DynamicObjectState();
+      d.id = o.id;
+      d.kind = o.kind;
+      d.x = o.position[0];
+      d.y = o.position[1];
+      d.z = o.position[2];
+      d.qx = o.rotation[0];
+      d.qy = o.rotation[1];
+      d.qz = o.rotation[2];
+      d.qw = o.rotation[3];
+      d.vx = o.velocity[0];
+      d.vy = o.velocity[1];
+      d.vz = o.velocity[2];
+      d.anim = o.anim;
+      d.riderId = o.riderId ? (this.primarySeat(o.riderId)?.sessionId ?? "") : "";
+      d.riderUserId = o.riderId ?? "";
+      d.flags = o.flags & 0xff;
+      d.teleports = o.teleports & 0xffff;
+      d.prefab = o.prefab;
+      if (!this.state.dynamic.has(o.id)) this.state.dynamic.set(o.id, d);
+    }
+    for (const k of [...this.state.dynamic.keys()]) if (!seen.has(k)) this.state.dynamic.delete(k);
+  }
+
+  /** Durable summary of a finished round (audit trail; never per frame). Best effort. */
+  private async recordRound(r: RoundRecord): Promise<void> {
+    await this.rt.db
+      .query(`INSERT INTO audit_log (actor_user_id, action, world_id, target_type, target_id, details) VALUES (NULL, 'round.finished', $1, 'round', $2, $3)`, [
+        this.opts.worldId,
+        r.roundId,
+        JSON.stringify({ mode: r.mode, reason: r.reason, winner: r.winner, durationMs: r.durationMs, target: this.opts.target, results: r.results.slice(0, 64) }),
+      ])
+      .catch((err: unknown) => this.rt.logger.warn("round summary not recorded", { err, roomId: this.roomId }));
   }
 
   /** Tick statistics (mean / p95 / max of the simulation callback). */
@@ -595,15 +715,50 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     const w = this.world;
     this.writeRevision();
     this.writeEnvironment(w);
+    // Honours pending/kinematic entities, lakeFrozen and the gameplay overlay (suppressed / runtime).
     const sync = this.physics.syncFromWorldState(w);
-    const frozen = this.physics.setFrozen(lakeFrozenOverride(w.environment));
     // Characters pushed out of new geometry / relocated after a thaw: adopt the physics result.
-    for (const id of new Set([...sync.relocated, ...frozen.relocated])) {
+    for (const id of new Set(sync.relocated)) {
       const seat = this.seats.get(id);
       const c = this.physics.getCharacter(id) as CharacterState | undefined;
       if (seat && c) seat.char = c;
     }
+    // Gameplay decides: apply now (safe edit) or queue until the next round (unsafe rule change).
+    this.gameplay.worldChanged(w);
+    this.writeEnvironment(w);
     for (const seat of this.seats.values()) if (seat.connected) this.deliver(seat, result);
+  }
+
+  /** Rebuild colliders after an async resource (collision mesh) arrived; adopt any relocations. */
+  private resyncPhysics(): void {
+    if (this.closing || !this.physics) return;
+    const sync = this.physics.syncFromWorldState(this.world);
+    this.physics.flush();
+    for (const id of new Set(sync.relocated)) {
+      const seat = this.seats.get(id);
+      const c = this.physics.getCharacter(id) as CharacterState | undefined;
+      if (seat && c) seat.char = c;
+    }
+  }
+
+  /** Test seams: gameplay host, collision-mesh loader, and placing a character (spawn / teleport). */
+  get gameplayHost(): GameplayHost {
+    return this.gameplay;
+  }
+  get physicsWorld(): PhysicsWorld {
+    return this.physics;
+  }
+  async settle(): Promise<void> {
+    await this.meshes.idle();
+    await (this.gameplay as SdkGameplay).idle?.();
+  }
+  placeCharacter(sessionId: string, position: readonly number[], yawDeg?: number): boolean {
+    const seat = this.seats.get(sessionId);
+    if (!seat) return false;
+    seat.char = teleportCharacter(seat.char, [position[0] as number, position[1] as number, position[2] as number], yawDeg);
+    seat.queue = [];
+    this.physics.setCharacter(seat.sessionId, seat.char);
+    return true;
   }
 
   /** Send one committed operation to a client, keeping its stream gap-free and in order. */
@@ -679,6 +834,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       }
       if (s.role === e.role) continue;
       s.role = e.role;
+      this.gameplay.setRole(s.userId, e.role);
       const p = this.state.players.get(s.sessionId);
       if (p) p.role = e.role;
       if (s.connected) s.client.send("role.update", { role: e.role });
@@ -801,13 +957,16 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         return;
       }
       case "round.start":
-      case "round.end": {
-        if (!can(seat.role, "startRound")) {
-          seat.client.send("server.notice", { code: "kicked", message: "Only builders can start or end rounds." });
-          return;
-        }
-        const r = type === "round.start" ? this.gameplay.startRound(seat.userId, payload as { mode?: never; countdownSec?: number }, this.world) : this.gameplay.endRound(seat.userId);
-        if (!r.ok) seat.client.send("server.notice", { code: "resyncRequired", message: (r.reason ?? "Round request refused.").slice(0, 280) });
+      case "round.end":
+      case "round.return": {
+        // Permission (role, host lock, rule-allowed starters) is decided by the game session.
+        const r =
+          type === "round.start"
+            ? this.gameplay.startRound(seat.userId, payload as { countdownSec?: number; restart?: boolean })
+            : type === "round.end"
+              ? this.gameplay.endRound(seat.userId)
+              : this.gameplay.returnToBuild(seat.userId);
+        if (!r.ok) seat.client.send("server.notice", { code: "refused", message: (r.reason ?? "Round request refused.").slice(0, 280) });
         return;
       }
       case "world.resync": {
@@ -819,14 +978,12 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   }
 
   private onInteract(seat: Seat, msg: { targetId: string; action: string; seq: number }): void {
-    const w = this.world;
-    const e = getEntity(w, msg.targetId);
-    if (!e) return;
-    const target = worldTransform(w, msg.targetId).position;
+    // Only the user's playing seat interacts; reach / cooldown / ownership are validated by gameplay
+    // (targets may be authored entities or round-scoped runtime objects such as replacement chests).
+    if (this.primarySeat(seat.userId) !== seat) return;
     const c = seat.char.position;
     const eye: [number, number, number] = [c[0], c[1] + DEFAULT_CHARACTER_PARAMS.halfHeight * 2 + DEFAULT_CHARACTER_PARAMS.radius, c[2]];
-    if (!this.physics.canReach(eye, [target[0], target[1], target[2]], INTERACTION_REACH, msg.targetId)) return;
-    this.gameplay.onInteract(seat.userId, msg as never, w);
+    this.gameplay.interact(seat.userId, msg.targetId, eye);
   }
 
   private onResync(seat: Seat, known: number | null): void {

@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { type BlobKind, contentHash, IntegrityError, type WorldDisk } from "@buildparty/archil";
+import { type BlobKind, contentHash, IntegrityError, WorldDisk } from "@buildparty/archil";
 import {
   type AppliedOperation,
   applyProposal,
@@ -231,6 +231,8 @@ export class CommitService {
   private readonly prefabs: ServerPrefabs | undefined;
   private _state: WorldState;
   private _head: { revision: number; revisionId: string | null; manifestHash: string | null };
+  /** Manifest of the head revision: its refs are known to exist on disk, so writeRevision skips re-checking them. */
+  private headManifest: RevisionManifest | null = null;
   private chunks: ChunkTable;
   private docs: DocHashes;
   private known = new Map<string, AssetNode>();
@@ -300,6 +302,7 @@ export class CommitService {
       heights: manifest.terrain.heights,
       meta: manifest.snapshots.meta ?? null,
     });
+    svc.headManifest = manifest;
     for (const a of manifest.assets) svc.known.set(a.hash, a);
     for (const c of manifest.authorship) {
       svc.authorship.set(c.userId, c);
@@ -572,7 +575,8 @@ export class CommitService {
         toRevision: applied.revision,
         operations: [applied],
       };
-      const written = await this.disk.writeRevision(manifest, ops, { updateIndex: false });
+      const knownHashes = this.headManifest ? WorldDisk.manifestRefs(this.headManifest).map((r) => r.hash) : [];
+      const written = await this.disk.writeRevision(manifest, ops, { updateIndex: false, knownHashes });
       const t3 = performance.now();
 
       // 4. CAS head + fencing + operation + outbox in one transaction.
@@ -607,6 +611,7 @@ export class CommitService {
       for (const r2 of applied.records) if (r2.op === "delete") for (const e of r2.entities) this.rememberDeleted(e);
       this._state = next;
       this._head = { revision: applied.revision, revisionId, manifestHash: written.manifestHash };
+      this.headManifest = manifest;
       this.chunks = chunks;
       this.docs = docs;
       this.known = known;
