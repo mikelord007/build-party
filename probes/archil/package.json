@@ -1,0 +1,24 @@
+{
+  "name": "archil-probe",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "smoke": "node --import tsx smoke.ts",
+    "typecheck": "tsc --noEmit",
+    "test:contract": "node --import tsx --test contract/local.test.ts contract/archil.test.ts"
+  },
+  "dependencies": {
+    "disk": "1.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "node": "22.24.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "description": "Archil (disk SDK) capability probe and cloud smoke test for Build Party — standalone npm project, not part of the pnpm workspace"
+}
