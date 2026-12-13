@@ -1,0 +1,142 @@
+import { z } from "zod";
+import { ContentHash, Id, JobId, OperationId, UserId } from "./ids.js";
+import { RevisionNumber, Vec2XZ } from "./primitives.js";
+
+export const SURFACE_TYPES = ["grass", "sand", "rock", "snow", "water", "ice", "dirt"] as const;
+export const SurfaceType = z.enum(SURFACE_TYPES);
+export type SurfaceType = z.infer<typeof SurfaceType>;
+
+/**
+ * Island generator recipe parameters. All optional: missing values take the generator's
+ * documented defaults for `generator.version` (see @buildparty/simulation `DEFAULT_ISLAND_PARAMS`).
+ * Distances in metres unless noted.
+ */
+export const IslandParams = z.strictObject({
+  /** Island radius as a fraction of half the terrain size. */
+  islandRadius: z.number().min(0.1).max(1).optional(),
+  /** Width of the sandy beach band (m). */
+  beachWidth: z.number().min(0).max(100).optional(),
+  /** Height of the gentle plains above sea level (m). */
+  plainsHeight: z.number().min(0.5).max(50).optional(),
+  /** Hill peak height above sea level (m). */
+  hillHeight: z.number().min(0).max(200).optional(),
+  /** Hill footprint radius (m). */
+  hillRadius: z.number().min(5).max(500).optional(),
+  /** Lake basin radius (m); 0 disables the lake. */
+  lakeRadius: z.number().min(0).max(300).optional(),
+  /** Lake depth below the lake surface (m). */
+  lakeDepth: z.number().min(0).max(50).optional(),
+  /** Seabed depth below sea level (m). */
+  seabedDepth: z.number().min(1).max(200).optional(),
+  /** Amplitude of rolling noise on the plains (m). */
+  roughness: z.number().min(0).max(20).optional(),
+  /** Feature size of the rolling noise (m). */
+  noiseScale: z.number().min(4).max(1000).optional(),
+  octaves: z.number().int().min(1).max(8).optional(),
+  /** Floating-island variant: altitude of the plateau and depth of the void below (m). */
+  floatAltitude: z.number().min(0).max(500).optional(),
+});
+export type IslandParams = z.infer<typeof IslandParams>;
+
+export const TerrainGenerator = z.strictObject({
+  kind: z.enum(["island", "flat", "floatingIsland"]),
+  /** Generator algorithm version; bump when output for the same params would change. */
+  version: z.literal(1),
+  params: IslandParams,
+});
+export type TerrainGenerator = z.infer<typeof TerrainGenerator>;
+
+/**
+ * Heightfield description. The grid is square, centred on the world origin, covering
+ * x, z in [-sizeMetres/2, +sizeMetres/2] with `resolution` samples per side
+ * (sample (i, j) sits at x = -size/2 + i * size/(resolution-1), z likewise; index = j * resolution + i).
+ */
+export const TerrainDescriptor = z.strictObject({
+  schemaVersion: z.literal(1),
+  sizeMetres: z.number().min(16).max(4096),
+  resolution: z.number().int().min(2).max(2049),
+  /** Unsigned 32-bit seed. */
+  seed: z.number().int().min(0).max(0xffffffff),
+  generator: TerrainGenerator,
+  /** Hash of the baked, encoded height grid (generator output + all edits), if baked. */
+  baked: ContentHash.nullable(),
+  seaLevel: z.number().min(-1000).max(1000),
+});
+export type TerrainDescriptor = z.infer<typeof TerrainDescriptor>;
+
+export const TerrainRegion = z.discriminatedUnion("shape", [
+  z.strictObject({ shape: z.literal("circle"), centre: Vec2XZ, radius: z.number().gt(0).max(1000) }),
+  /** Simple polygon on the XZ plane (winding irrelevant), 3..64 vertices. */
+  z.strictObject({ shape: z.literal("polygon"), points: z.array(Vec2XZ).min(3).max(64) }),
+]);
+export type TerrainRegion = z.infer<typeof TerrainRegion>;
+
+const Falloff = z.number().min(0).max(500);
+
+/**
+ * Region edit. `falloff` is the width (m) of the soft edge, measured inward from the region
+ * boundary: weight is 1 deeper than `falloff` inside the region and eases to 0 at the boundary.
+ */
+export const TerrainEdit = z.discriminatedUnion("kind", [
+  /** Raise by `strength` metres at full weight. */
+  z.strictObject({ kind: z.literal("raise"), region: TerrainRegion, strength: z.number().gt(0).max(100), falloff: Falloff }),
+  /** Lower by `strength` metres at full weight. */
+  z.strictObject({ kind: z.literal("lower"), region: TerrainRegion, strength: z.number().gt(0).max(100), falloff: Falloff }),
+  /**
+   * Blend towards `targetHeight` (or, if omitted, the mean height of the region's full-weight core)
+   * by `strength` in (0, 1].
+   */
+  z.strictObject({
+    kind: z.literal("flatten"),
+    region: TerrainRegion,
+    strength: z.number().gt(0).max(1),
+    falloff: Falloff,
+    targetHeight: z.number().min(-1000).max(1000).optional(),
+  }),
+  /** Blend towards the 3x3 neighbourhood mean by `strength` in (0, 1]. */
+  z.strictObject({ kind: z.literal("smooth"), region: TerrainRegion, strength: z.number().gt(0).max(1), falloff: Falloff }),
+  /** Paint a surface type where weight >= 0.5. */
+  z.strictObject({ kind: z.literal("paint"), region: TerrainRegion, surface: SurfaceType, falloff: Falloff }),
+]);
+export type TerrainEdit = z.infer<typeof TerrainEdit>;
+
+/** An applied terrain edit in the world's ordered edit list (replayed on top of the generator output). */
+export const TerrainEditRecord = z.strictObject({
+  editId: Id,
+  /** Ordering key; edits replay in ascending `seq`. */
+  seq: z.number().int().min(0),
+  revision: RevisionNumber,
+  operationId: OperationId,
+  author: z.strictObject({ userId: UserId, via: z.enum(["manual", "agent"]), jobId: JobId.optional() }),
+  edit: TerrainEdit,
+});
+export type TerrainEditRecord = z.infer<typeof TerrainEditRecord>;
+
+/** XZ bounding rectangle of a region `[minX, minZ, maxX, maxZ]`. */
+export function terrainRegionBounds(region: TerrainRegion): [number, number, number, number] {
+  if (region.shape === "circle") {
+    const [x, z] = region.centre;
+    return [x - region.radius, z - region.radius, x + region.radius, z + region.radius];
+  }
+  let minX = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxZ = -Infinity;
+  for (const [x, z] of region.points) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return [minX, minZ, maxX, maxZ];
+}
+
+export const DEFAULT_TERRAIN: TerrainDescriptor = {
+  schemaVersion: 1,
+  sizeMetres: 512,
+  resolution: 257,
+  seed: 1,
+  generator: { kind: "island", version: 1, params: {} },
+  baked: null,
+  seaLevel: 0,
+};

@@ -1,0 +1,294 @@
+import { z } from "zod";
+import { utf8ByteLength } from "./canonical.js";
+import { ClientProposal } from "./change.js";
+import { GameMode } from "./environment.js";
+import { EntityId, Id, JobId, NameKey, OperationId, UserId } from "./ids.js";
+import { JobError, JobStatus, JobStep, Ray } from "./jobs.js";
+import { DEFAULT_LIMITS } from "./limits.js";
+import { AppliedOperation, ConflictReport, ResolutionChoice, ValidationError } from "./operation.js";
+import { AABB, EpochMs, RevisionNumber, Vec3 } from "./primitives.js";
+import { WorldState } from "./world/state.js";
+
+const Axis = z.number().min(-1).max(1);
+
+// ---------------------------------------------------------------------------------------------
+// Client -> server
+// ---------------------------------------------------------------------------------------------
+
+/** Per-tick player input (sent at the client tick rate). */
+export const PlayerInput = z.strictObject({
+  seq: z.number().int().min(0),
+  /** Seconds this input covers. */
+  dt: z.number().gt(0).max(0.25),
+  /** Move axes in the player's facing frame: x = strafe right, z = forward. */
+  move: z.tuple([Axis, Axis]),
+  yawDeg: z.number().min(-360).max(360),
+  jump: z.boolean(),
+  sprint: z.boolean(),
+  flyUp: z.boolean(),
+  flyDown: z.boolean(),
+  interact: z.boolean(),
+});
+export type PlayerInput = z.infer<typeof PlayerInput>;
+
+export const PlayerInteract = z.strictObject({
+  targetId: EntityId,
+  action: z.enum(["use", "mount", "dismount", "collect", "talk", "open"]),
+  seq: z.number().int().min(0),
+});
+export type PlayerInteract = z.infer<typeof PlayerInteract>;
+
+/** Transient pointing / selection presence (never persisted). */
+export const PresencePoint = z.strictObject({
+  ray: Ray.nullable(),
+  hit: Vec3.nullable(),
+  selection: z.array(EntityId).max(64),
+  workArea: AABB.nullable(),
+});
+export type PresencePoint = z.infer<typeof PresencePoint>;
+
+export const EditResolve = z.strictObject({
+  /** Operation that came back as `edit.conflict`. */
+  operationId: OperationId,
+  choice: ResolutionChoice,
+  /** Required when choice is `retarget`. */
+  retargetId: EntityId.optional(),
+  /** Fresh operation id for the re-submitted proposal (idempotency). */
+  newOperationId: OperationId.optional(),
+});
+export type EditResolve = z.infer<typeof EditResolve>;
+
+/** Undo / redo the sender's most recent entry; `operationId` is the id the compensating op will get. */
+export const EditUndoRedo = z.strictObject({ operationId: OperationId });
+export type EditUndoRedo = z.infer<typeof EditUndoRedo>;
+
+export const ChatTeamSend = z.strictObject({ text: z.string().trim().min(1).max(280) });
+
+export const ReservationTarget = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("entities"), ids: z.array(EntityId).min(1).max(64) }),
+  z.strictObject({ kind: z.literal("region"), region: AABB }),
+]);
+export type ReservationTarget = z.infer<typeof ReservationTarget>;
+
+/** Short, renewable soft lock for a drag or a terrain brush stroke. */
+export const ReserveAcquire = z.strictObject({
+  reservationId: Id,
+  purpose: z.enum(["drag", "terrain", "agent"]),
+  target: ReservationTarget,
+  ttlMs: z.number().int().min(250).max(10_000),
+});
+export const ReserveRenew = z.strictObject({ reservationId: Id, ttlMs: z.number().int().min(250).max(10_000) });
+export const ReserveRelease = z.strictObject({ reservationId: Id });
+
+export const RoundStartRequest = z.strictObject({ mode: GameMode.optional(), countdownSec: z.number().int().min(0).max(30).optional() });
+export const RoundEndRequest = z.strictObject({ reason: z.literal("host").optional() });
+export const WorldResyncRequest = z.strictObject({ knownRevision: RevisionNumber.nullable() });
+
+/** Client -> server message map (type -> payload schema). */
+export const ClientMessages = {
+  "player.input": PlayerInput,
+  "player.interact": PlayerInteract,
+  "presence.point": PresencePoint,
+  "edit.propose": ClientProposal,
+  "edit.resolve": EditResolve,
+  "edit.undo": EditUndoRedo,
+  "edit.redo": EditUndoRedo,
+  "chat.team": ChatTeamSend,
+  "reserve.acquire": ReserveAcquire,
+  "reserve.renew": ReserveRenew,
+  "reserve.release": ReserveRelease,
+  "round.start": RoundStartRequest,
+  "round.end": RoundEndRequest,
+  "world.resync": WorldResyncRequest,
+} as const;
+export type ClientMessageType = keyof typeof ClientMessages;
+export type ClientMessagePayload<T extends ClientMessageType> = z.infer<(typeof ClientMessages)[T]>;
+
+// ---------------------------------------------------------------------------------------------
+// Server -> client
+// ---------------------------------------------------------------------------------------------
+
+export const PresencePointBroadcast = z.strictObject({ ...PresencePoint.shape, userId: UserId });
+
+export const EditCommitted = z.strictObject({ operation: AppliedOperation });
+export const EditRejected = z.strictObject({ operationId: OperationId, errors: z.array(ValidationError) });
+export const EditConflict = z.strictObject({
+  operationId: OperationId,
+  report: ConflictReport,
+  /** Resolutions the UI may offer (retarget only for deleted targets). */
+  choices: z.array(ResolutionChoice).min(1),
+});
+
+export const JobProgress = z.strictObject({
+  jobId: JobId,
+  creatorId: UserId,
+  status: JobStatus,
+  progress: z.number().min(0).max(1),
+  steps: z.array(JobStep),
+  error: JobError.optional(),
+  operationIds: z.array(OperationId),
+});
+
+/** Score line for a user or a team. */
+const ScoreLine = z.strictObject({ id: z.string().min(1).max(64), kind: z.enum(["user", "team"]), score: z.number().int() });
+
+export const RoundStart = z.strictObject({
+  roundId: Id,
+  mode: GameMode,
+  startsAt: EpochMs,
+  durationSec: z.number().int().min(10).max(3600).nullable(),
+  teams: z.array(z.strictObject({ teamId: NameKey, members: z.array(UserId) })),
+});
+export const RoundEnd = z.strictObject({
+  roundId: Id,
+  endedAt: EpochMs,
+  reason: z.enum(["timeUp", "winCondition", "host", "abandoned"]),
+  results: z.array(z.strictObject({ ...ScoreLine.shape, rank: z.number().int().min(1) })),
+});
+export const RoundState = z.strictObject({
+  roundId: Id,
+  phase: z.enum(["countdown", "running", "ended"]),
+  remainingMs: z.number().int().min(0).nullable(),
+  scores: z.array(ScoreLine),
+});
+
+export const WorldResync = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("snapshot"), state: WorldState }),
+  z.strictObject({ mode: z.literal("operations"), fromRevision: RevisionNumber, toRevision: RevisionNumber, operations: z.array(AppliedOperation) }),
+]);
+
+export const ChatTeamBroadcast = z.strictObject({ from: UserId, teamId: NameKey, text: z.string().min(1).max(280), at: EpochMs });
+
+export const ReserveState = z.strictObject({
+  reservationId: Id,
+  status: z.enum(["granted", "denied", "renewed", "expired", "released"]),
+  holder: UserId,
+  expiresAt: EpochMs.optional(),
+  /** The reservation that blocked a denied request. */
+  conflictWith: Id.optional(),
+});
+
+/** Server -> client message map (type -> payload schema). */
+export const ServerMessages = {
+  "presence.point": PresencePointBroadcast,
+  "edit.committed": EditCommitted,
+  "edit.rejected": EditRejected,
+  "edit.conflict": EditConflict,
+  "job.progress": JobProgress,
+  "round.start": RoundStart,
+  "round.end": RoundEnd,
+  "round.state": RoundState,
+  "world.resync": WorldResync,
+  "chat.team": ChatTeamBroadcast,
+  "reserve.state": ReserveState,
+} as const;
+export type ServerMessageType = keyof typeof ServerMessages;
+export type ServerMessagePayload<T extends ServerMessageType> = z.infer<(typeof ServerMessages)[T]>;
+
+// ---------------------------------------------------------------------------------------------
+// Size and rate limits (data, enforced by the server; asserted by tests)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Max encoded payload bytes per client message type, measured as UTF-8 bytes of `JSON.stringify(payload)`
+ * (msgpack encodings are no larger for these payloads).
+ */
+export const CLIENT_MESSAGE_MAX_BYTES: Readonly<Record<ClientMessageType, number>> = {
+  "player.input": 256,
+  "player.interact": 256,
+  "presence.point": 4 * 1024,
+  "edit.propose": DEFAULT_LIMITS.maxProposalBytes,
+  "edit.resolve": 512,
+  "edit.undo": 256,
+  "edit.redo": 256,
+  "chat.team": 1024,
+  "reserve.acquire": 4 * 1024,
+  "reserve.renew": 256,
+  "reserve.release": 256,
+  "round.start": 256,
+  "round.end": 256,
+  "world.resync": 256,
+};
+
+/** Max encoded bytes per server message type (snapshots are chunked by the transport above this). */
+export const SERVER_MESSAGE_MAX_BYTES: Readonly<Record<ServerMessageType, number>> = {
+  "presence.point": 4 * 1024,
+  "edit.committed": 512 * 1024,
+  "edit.rejected": 64 * 1024,
+  "edit.conflict": 128 * 1024,
+  "job.progress": 16 * 1024,
+  "round.start": 16 * 1024,
+  "round.end": 32 * 1024,
+  "round.state": 16 * 1024,
+  "world.resync": 16 * 1024 * 1024,
+  "chat.team": 1024,
+  "reserve.state": 512,
+};
+
+export interface RateLimit {
+  /** Sustained refill rate. */
+  readonly tokensPerSec: number;
+  /** Bucket size (max burst). */
+  readonly burst: number;
+}
+
+/** Token-bucket limits per client message type, per connection. */
+export const CLIENT_RATE_LIMITS: Readonly<Record<ClientMessageType, RateLimit>> = {
+  "player.input": { tokensPerSec: 60, burst: 90 },
+  "player.interact": { tokensPerSec: 5, burst: 10 },
+  "presence.point": { tokensPerSec: 15, burst: 20 },
+  "edit.propose": { tokensPerSec: 10, burst: 30 },
+  "edit.resolve": { tokensPerSec: 2, burst: 5 },
+  "edit.undo": { tokensPerSec: 5, burst: 10 },
+  "edit.redo": { tokensPerSec: 5, burst: 10 },
+  "chat.team": { tokensPerSec: 1, burst: 5 },
+  "reserve.acquire": { tokensPerSec: 10, burst: 20 },
+  "reserve.renew": { tokensPerSec: 10, burst: 20 },
+  "reserve.release": { tokensPerSec: 10, burst: 20 },
+  "round.start": { tokensPerSec: 0.2, burst: 2 },
+  "round.end": { tokensPerSec: 0.2, burst: 2 },
+  "world.resync": { tokensPerSec: 0.5, burst: 3 },
+};
+
+/** UTF-8 bytes of `JSON.stringify(payload)`; Infinity for unserialisable payloads. */
+export function encodedSize(payload: unknown): number {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(payload);
+  } catch {
+    return Infinity;
+  }
+  return json === undefined ? Infinity : utf8ByteLength(json);
+}
+
+export type MessageParseResult<T> =
+  | { ok: true; payload: T }
+  | { ok: false; error: "unknownType" }
+  | { ok: false; error: "tooLarge"; bytes: number; limit: number }
+  | { ok: false; error: "invalid"; issues: z.core.$ZodIssue[] };
+
+function isClientType(type: string): type is ClientMessageType {
+  return Object.prototype.hasOwnProperty.call(ClientMessages, type);
+}
+
+/** Size-check then strictly parse a client message. Use on every inbound message. */
+export function parseClientMessage<T extends ClientMessageType>(type: T, payload: unknown): MessageParseResult<ClientMessagePayload<T>>;
+export function parseClientMessage(type: string, payload: unknown): MessageParseResult<unknown>;
+export function parseClientMessage(type: string, payload: unknown): MessageParseResult<unknown> {
+  if (!isClientType(type)) return { ok: false, error: "unknownType" };
+  const limit = CLIENT_MESSAGE_MAX_BYTES[type];
+  const bytes = encodedSize(payload);
+  if (bytes > limit) return { ok: false, error: "tooLarge", bytes, limit };
+  const r = (ClientMessages[type] as z.ZodType).safeParse(payload);
+  return r.success ? { ok: true, payload: r.data } : { ok: false, error: "invalid", issues: r.error.issues };
+}
+
+/** Strictly parse a server message (clients validate what they receive, too). */
+export function parseServerMessage<T extends ServerMessageType>(type: T, payload: unknown): MessageParseResult<ServerMessagePayload<T>>;
+export function parseServerMessage(type: string, payload: unknown): MessageParseResult<unknown>;
+export function parseServerMessage(type: string, payload: unknown): MessageParseResult<unknown> {
+  if (!Object.prototype.hasOwnProperty.call(ServerMessages, type)) return { ok: false, error: "unknownType" };
+  const t = type as ServerMessageType;
+  const r = (ServerMessages[t] as z.ZodType).safeParse(payload);
+  return r.success ? { ok: true, payload: r.data } : { ok: false, error: "invalid", issues: r.error.issues };
+}
