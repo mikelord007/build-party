@@ -28,10 +28,17 @@
     "test": "vitest run",
     "db:migrate": "tsx --conditions=@buildparty/source src/cli/db.ts migrate",
     "db:seed": "tsx --conditions=@buildparty/source src/cli/db.ts seed",
-    "db:reset": "tsx --conditions=@buildparty/source src/cli/db.ts reset"
+    "db:reset": "tsx --conditions=@buildparty/source src/cli/db.ts reset",
+    "smoke": "tsx --conditions=@buildparty/source scripts/smoke-two-clients.ts"
   },
   "dependencies": {
+    "@buildparty/archil": "workspace:*",
+    "@buildparty/procgen": "workspace:*",
     "@buildparty/protocol": "workspace:*",
+    "@buildparty/simulation": "workspace:*",
+    "@colyseus/core": "0.18.30",
+    "@colyseus/schema": "5.0.53",
+    "@colyseus/ws-transport": "0.18.5",
     "embedded-postgres": "18.7.0-beta.19",
     "express": "^5.3.0",
     "helmet": "^9.0.0",
@@ -39,6 +46,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@colyseus/sdk": "0.18.10",
     "@types/express": "^5.0.6",
     "@types/node": "^22.15.0",
     "@types/pg": "^8.23.1",

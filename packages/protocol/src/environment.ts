@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EntityId, Id, NameKey } from "./ids.js";
+import { EntityId, Id, NameKey, UserId } from "./ids.js";
 import { Colour, Unit } from "./primitives.js";
 
 export const WEATHER_KINDS = ["clear", "rain", "snow", "fog"] as const;
@@ -35,6 +35,11 @@ export const Environment = z.strictObject({
   /** Sea / global water surface height (m). */
   waterLevel: z.number().min(-1000).max(1000),
   ambientAudio: z.strictObject({ track: Id.nullable(), volume: Unit }),
+  /**
+   * Whether the island lake is frozen (walkable ice). `"auto"` (the default when absent) freezes it
+   * while the weather is snow at intensity >= 0.5 (the simulation's rule); `true`/`false` force it.
+   */
+  lakeFrozen: z.union([z.boolean(), z.literal("auto")]).optional(),
 });
 export type Environment = z.infer<typeof Environment>;
 
@@ -99,6 +104,15 @@ export const GameRules = z.strictObject({
   checkpointOrder: z.array(EntityId).max(128),
   laps: z.number().int().min(1).max(99),
   flightAllowed: z.boolean(),
+  /**
+   * Per-player flight grants (userId -> allowed). A grant overrides `flightAllowed` for that player:
+   * `true` lets them fly in a no-flight world, `false` grounds them in a flight world. Absent = no
+   * overrides. Set one player with `rules.set` field `flightGrants.<userId>` (null removes).
+   */
+  flightGrants: z
+    .record(UserId, z.boolean())
+    .refine((r) => Object.keys(r).length <= 256, { message: "at most 256 flight grants" })
+    .optional(),
   /** When true only the owner may start rounds or change rules during play. */
   hostLock: z.boolean(),
 });
@@ -119,3 +133,21 @@ export const DEFAULT_RULES: GameRules = {
   flightAllowed: true,
   hostLock: false,
 };
+
+/** Resolve whether the lake is frozen (`"auto"`/absent = snow at intensity >= 0.5). */
+export function isLakeFrozen(env: Pick<Environment, "lakeFrozen" | "weather">): boolean {
+  const v = env.lakeFrozen ?? "auto";
+  return v === "auto" ? env.weather.kind === "snow" && env.weather.intensity >= 0.5 : v;
+}
+
+/** `lakeFrozen` as a physics override: true/false force, null = weather rule. */
+export function lakeFrozenOverride(env: Pick<Environment, "lakeFrozen">): boolean | null {
+  const v = env.lakeFrozen ?? "auto";
+  return v === "auto" ? null : v;
+}
+
+/** The per-player flight grant for `userId`, or null when there is no override (use `flightAllowed`). */
+export function flightGrantFor(rules: Pick<GameRules, "flightGrants">, userId: string): boolean | null {
+  const g = rules.flightGrants;
+  return g !== undefined && Object.prototype.hasOwnProperty.call(g, userId) ? (g[userId] as boolean) : null;
+}

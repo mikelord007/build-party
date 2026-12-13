@@ -53,7 +53,14 @@ export const Contributor = z.strictObject({
 });
 export type Contributor = z.infer<typeof Contributor>;
 
-/** Immutable description of one published revision on the world disk. */
+/**
+ * Immutable description of one published revision on the world disk.
+ *
+ * Disk layout (relative to the world disk root): `revisions/<revisionId>/manifest.json` and
+ * `operations.json`; content-addressed blobs at `<dir>/<hash>.<ext>` (e.g. `objects/<hash>.json`,
+ * `terrain/<hash>.bin`, `models/<hash>.glb`) where `<hash>` is the BARE 64-char lowercase hex
+ * digest — the `sha256:` prefix of {@link ContentHash} is NOT part of disk keys or URLs.
+ */
 export const RevisionManifest = z.strictObject({
   schemaVersion: SchemaVersion,
   kind: z.literal("revision"),
@@ -65,10 +72,20 @@ export const RevisionManifest = z.strictObject({
   /** Operations folded into this revision since the parent, in apply order. */
   operationIds: z.array(OperationId),
   snapshots: z.strictObject({
-    /** Canonical JSON of the entity map (or chunk list) by hash. */
+    /**
+     * Entity snapshot chunks: canonical JSON objects (`{ schemaVersion, kind: "entityChunk", bucket,
+     * entities: Entity[] }`, sorted by id) by hash. The server uses a fixed number of buckets keyed by
+     * a stable hash of the entity id, so an edit rewrites only the chunks of the entities it touched.
+     */
     entities: z.array(z.strictObject({ hash: ContentHash, count: z.number().int().min(0) })),
     environment: ContentHash,
     rules: ContentHash,
+    /**
+     * World bookkeeping needed to rebuild `WorldState` exactly: terrain edit records and the
+     * environment / rules field stamps (`{ schemaVersion, kind: "worldMeta", terrainEdits, stamps }`).
+     * Absent = no edits, no stamps. Also listed in `assets` (kind `snapshot`).
+     */
+    meta: ContentHash.optional(),
   }),
   terrain: z.strictObject({
     descriptor: ContentHash,
@@ -167,3 +184,45 @@ export const Checkpoint = z.strictObject({
   createdAt: IsoTimestamp,
 });
 export type Checkpoint = z.infer<typeof Checkpoint>;
+
+/**
+ * `saves/<checkpointId>.json` on a world disk: a named save plus the storage checkpoint backing it.
+ * Field-compatible with `@buildparty/archil` `SaveRecord`.
+ */
+export const SaveRecord = z.strictObject({
+  schemaVersion: SchemaVersion,
+  kind: z.literal("save"),
+  checkpoint: Checkpoint,
+  /** Hash of `revisions/<revisionId>/manifest.json` at save time. */
+  manifestHash: ContentHash,
+  provider: z.strictObject({
+    provider: z.enum(["local", "archil"]),
+    diskId: z.string().min(1).max(200),
+    branch: z.string().min(1).max(200).nullable(),
+    checkpointName: z.string().min(1).max(200),
+    createdAt: IsoTimestamp,
+    timings: z
+      .strictObject({
+        totalMs: z.number().min(0),
+        steps: z.array(z.strictObject({ step: z.string().max(100), ms: z.number().min(0), ok: z.boolean() })).max(64),
+      })
+      .optional(),
+  }),
+});
+export type SaveRecord = z.infer<typeof SaveRecord>;
+
+/**
+ * `branch.json` at the root of a storage branch created from a save. Field-compatible with
+ * `@buildparty/archil` `BranchMarker`.
+ */
+export const BranchMarker = z.strictObject({
+  schemaVersion: SchemaVersion,
+  kind: z.literal("branch"),
+  branch: z.string().min(1).max(200),
+  fromCheckpoint: z.string().min(1).max(200),
+  fromBranch: z.string().min(1).max(200).nullable(),
+  revisionId: RevisionId,
+  manifestHash: ContentHash,
+  createdAt: IsoTimestamp,
+});
+export type BranchMarker = z.infer<typeof BranchMarker>;

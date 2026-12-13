@@ -17,6 +17,10 @@ const DisplayName = z.string().trim().min(1).max(40);
 export const CreateWorldRequest = z.strictObject({
   title: Title,
   description: z.string().max(500).optional(),
+  /** The prompt the world was created from (private to members; never broadcast). */
+  prompt: z.string().trim().min(1).max(2000).optional(),
+  /** "Start Empty": skip the generated starter content (terrain + spawn point are still created). */
+  startEmpty: z.boolean().optional(),
   terrain: z
     .strictObject({
       kind: z.enum(["island", "flat", "floatingIsland"]),
@@ -36,6 +40,60 @@ export type CreateWorldResponse = z.infer<typeof CreateWorldResponse>;
 
 export const GuestSessionRequest = z.strictObject({ displayName: DisplayName, avatarColour: Colour.optional() });
 export type GuestSessionRequest = z.infer<typeof GuestSessionRequest>;
+
+/** The eight player colours, in order (apps/web/src/styles/tokens.css `--player-1` .. `--player-8`). */
+export const PLAYER_COLOURS = ["#F04C12", "#FBC82A", "#74F2BE", "#0A7C80", "#2FB4F8", "#9866F3", "#F27BB6", "#7F4708"] as const;
+export type PlayerColourValue = (typeof PLAYER_COLOURS)[number];
+/** A colour from {@link PLAYER_COLOURS} (exact uppercase hex). */
+export const PlayerColour = Colour.refine((c) => (PLAYER_COLOURS as readonly string[]).includes(c), {
+  message: "colour must be one of the eight player colours",
+});
+
+/** Avatar allow-lists; the first value of each list is the default. */
+export const AVATAR_OPTIONS = {
+  body: ["bean", "block", "cone", "orb"],
+  hat: ["none", "partyHat", "hardHat", "crown", "wizardHat", "bucketHat", "antlers", "headphones"],
+  face: ["dots", "sleepy", "wide", "visor"],
+} as const;
+export const AvatarOptions = z.strictObject({
+  body: z.enum(AVATAR_OPTIONS.body),
+  hat: z.enum(AVATAR_OPTIONS.hat),
+  face: z.enum(AVATAR_OPTIONS.face),
+});
+export type AvatarOptions = z.infer<typeof AvatarOptions>;
+export const DEFAULT_AVATAR: AvatarOptions = { body: "bean", hat: "none", face: "dots" };
+
+/** Avatar as carried in tickets / room state: tolerant of options added later (max 20 chars each). */
+export const AvatarDisplay = z.strictObject({ body: z.string().max(20), hat: z.string().max(20), face: z.string().max(20) });
+export type AvatarDisplay = z.infer<typeof AvatarDisplay>;
+
+/** `POST /api/auth/guest` body: guest session with optional player colour and avatar. */
+export const GuestCreateRequest = GuestSessionRequest.extend({ avatarColour: PlayerColour.optional(), avatar: AvatarOptions.optional() });
+export type GuestCreateRequest = z.infer<typeof GuestCreateRequest>;
+
+/** `PATCH /api/me/profile` body (at least one field). */
+export const ProfileUpdateRequest = z
+  .strictObject({ displayName: DisplayName.optional(), avatarColour: PlayerColour.optional(), avatar: AvatarOptions.optional() })
+  .refine((b) => b.displayName !== undefined || b.avatarColour !== undefined || b.avatar !== undefined, { message: "nothing to update" });
+export type ProfileUpdateRequest = z.infer<typeof ProfileUpdateRequest>;
+
+/** `POST /api/session/recover` body: a one-time recovery link token. */
+export const RecoveryRedeemRequest = z.strictObject({ token: z.string().min(16).max(256) });
+export type RecoveryRedeemRequest = z.infer<typeof RecoveryRedeemRequest>;
+
+/** `PATCH /api/worlds/:worldId/members/:userId` body. */
+export const MemberRoleChangeRequest = z.strictObject({ role: InvitableRole });
+export type MemberRoleChangeRequest = z.infer<typeof MemberRoleChangeRequest>;
+
+/** `POST /api/worlds/:worldId/transfer-ownership` body. */
+export const TransferOwnershipRequest = z.strictObject({ userId: UserId });
+export type TransferOwnershipRequest = z.infer<typeof TransferOwnershipRequest>;
+
+/** `PATCH /api/worlds/:worldId` body (at least one field). */
+export const WorldUpdateRequest = z
+  .strictObject({ title: Title.optional(), description: z.string().max(500).optional(), visibility: Visibility.optional() })
+  .refine((b) => b.title !== undefined || b.description !== undefined || b.visibility !== undefined, { message: "nothing to update" });
+export type WorldUpdateRequest = z.infer<typeof WorldUpdateRequest>;
 
 export const SessionIdentity = z.strictObject({
   userId: UserId,
@@ -76,6 +134,13 @@ export const InviteRedeemRequest = z.strictObject({ token: z.string().min(16).ma
 export const InviteRedeemResponse = z.strictObject({ worldId: WorldId, role: Role });
 export const InviteRevokeRequest = z.strictObject({ inviteId: InviteId });
 
+/** What a room ticket opens: the editable draft branch, or a published release (never the original world). */
+export const RoomTicketTarget = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("draft") }),
+  z.strictObject({ kind: z.literal("release"), releaseId: ReleaseId }),
+]);
+export type RoomTicketTarget = z.infer<typeof RoomTicketTarget>;
+
 /** Claims inside a signed, short-lived room join ticket (minted by the API, verified by the room). */
 export const RoomTicketClaims = z.strictObject({
   /** userId */
@@ -89,8 +154,69 @@ export const RoomTicketClaims = z.strictObject({
   exp: z.number().int().min(0),
   /** Unique ticket id (replay protection). */
   jti: Id,
+  /** Session the ticket was minted for (revoking the session kicks the client). */
+  sid: Id.optional(),
+  /** What the ticket opens (absent = the draft branch). */
+  target: RoomTicketTarget.optional(),
+  /** Player colour and avatar shown in the room. */
+  avatarColour: Colour.optional(),
+  avatar: AvatarDisplay.optional(),
 });
 export type RoomTicketClaims = z.infer<typeof RoomTicketClaims>;
+
+/** `POST /api/worlds/:worldId/room-ticket` body (`POST /api/releases/:releaseId/room-ticket` takes `{ partyId? }`). */
+export const RoomTicketRequest = z.strictObject({
+  branchId: BranchId.optional(),
+  /** Release rooms only: join a specific party (play session) of the release; absent = the public party. */
+  partyId: Id.optional(),
+});
+export type RoomTicketRequest = z.infer<typeof RoomTicketRequest>;
+
+/**
+ * Colyseus seat reservation as produced by the server's matchmaker. Pass it unchanged to
+ * `client.consumeSeatReservation(reservation)` (@colyseus/sdk 0.18). Loose: the server may add fields.
+ */
+export const SeatReservation = z.looseObject({
+  name: z.string().min(1).max(64),
+  sessionId: z.string().min(1).max(64),
+  roomId: z.string().min(1).max(64),
+  processId: z.string().max(64).optional(),
+  publicAddress: z.string().max(256).optional(),
+  reconnectionToken: z.string().max(256).optional(),
+  devMode: z.boolean().optional(),
+});
+export type SeatReservation = z.infer<typeof SeatReservation>;
+
+/**
+ * Room-ticket response: the signed ticket plus a seat already reserved in THE room for this
+ * draft branch (or release party). The client only consumes the reservation; it never calls
+ * `joinOrCreate` itself (the `/matchmake` HTTP routes are not exposed).
+ */
+export const RoomTicketResponse = z.strictObject({
+  ticket: z.string().min(1).max(4096),
+  expiresAt: IsoTimestamp,
+  worldId: WorldId,
+  branchId: BranchId,
+  role: Role,
+  target: RoomTicketTarget,
+  /** Release tickets: the release being played. */
+  releaseId: ReleaseId.optional(),
+  /** Absent only when the server runs without rooms (API-only mode). */
+  reservation: SeatReservation.optional(),
+});
+export type RoomTicketResponse = z.infer<typeof RoomTicketResponse>;
+
+/**
+ * `POST /api/rooms/reconnect` body: manual reconnection inside the grace window (the SDK's
+ * `client.reconnect()` needs the unexposed `/matchmake` route). `reconnectionToken` is
+ * `room.reconnectionToken` (`<roomId>:<token>`). The SDK's automatic reconnection after a network
+ * blip does not need this endpoint (it reconnects over the WebSocket directly).
+ */
+export const RoomReconnectRequest = z.strictObject({ reconnectionToken: z.string().min(3).max(256) });
+export type RoomReconnectRequest = z.infer<typeof RoomReconnectRequest>;
+/** Pass `reservation` to `client.consumeSeatReservation(reservation)`. */
+export const RoomReconnectResponse = z.strictObject({ reservation: SeatReservation });
+export type RoomReconnectResponse = z.infer<typeof RoomReconnectResponse>;
 
 // ---------------------------------------------------------------------------------------------
 // Jobs

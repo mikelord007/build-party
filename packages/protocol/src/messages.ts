@@ -2,11 +2,12 @@ import { z } from "zod";
 import { utf8ByteLength } from "./canonical.js";
 import { ClientProposal } from "./change.js";
 import { GameMode } from "./environment.js";
-import { EntityId, Id, JobId, NameKey, OperationId, UserId } from "./ids.js";
+import { ContentHash, EntityId, Id, JobId, NameKey, OperationId, RevisionId, UserId } from "./ids.js";
 import { JobError, JobStatus, JobStep, Ray } from "./jobs.js";
 import { DEFAULT_LIMITS } from "./limits.js";
 import { AppliedOperation, ConflictReport, ResolutionChoice, ValidationError } from "./operation.js";
-import { AABB, EpochMs, RevisionNumber, Vec3 } from "./primitives.js";
+import { AABB, Colour, EpochMs, RevisionNumber, Role, Vec3 } from "./primitives.js";
+import { AssetKind } from "./manifests.js";
 import { WorldState } from "./world/state.js";
 
 const Axis = z.number().min(-1).max(1);
@@ -110,13 +111,49 @@ export type ClientMessagePayload<T extends ClientMessageType> = z.infer<(typeof 
 
 export const PresencePointBroadcast = z.strictObject({ ...PresencePoint.shape, userId: UserId });
 
-export const EditCommitted = z.strictObject({ operation: AppliedOperation });
-export const EditRejected = z.strictObject({ operationId: OperationId, errors: z.array(ValidationError) });
+export const EditCommitted = z.strictObject({
+  operation: AppliedOperation,
+  /** Hash of the revision manifest this operation produced (durable on disk before broadcast). */
+  manifestHash: ContentHash.optional(),
+  revisionId: RevisionId.optional(),
+});
+
+/** Why an edit was refused without a conflict report. */
+export const EDIT_REJECTION_CODES = [
+  "invalid",
+  "forbidden",
+  "reserved",
+  "rateLimited",
+  "leaseLost",
+  "unavailable",
+  "nothingToUndo",
+  "nothingToRedo",
+  "unknownOperation",
+] as const;
+export const EditRejectionCode = z.enum(EDIT_REJECTION_CODES);
+export type EditRejectionCode = z.infer<typeof EditRejectionCode>;
+
+export const EditRejected = z.strictObject({
+  operationId: OperationId,
+  errors: z.array(ValidationError),
+  code: EditRejectionCode.optional(),
+  /** Human-readable reason (never contains private prompt text). */
+  message: z.string().max(280).optional(),
+  /** Set for `reserved`: who holds the blocking reservation. */
+  reservedBy: z.strictObject({ userId: UserId, reservationId: Id, expiresAt: EpochMs }).optional(),
+});
+
+/** Display info for a person named in a conflict (swatch colour = their player colour). */
+export const ConflictPerson = z.strictObject({ displayName: z.string().min(1).max(40), colour: Colour });
+export type ConflictPerson = z.infer<typeof ConflictPerson>;
+
 export const EditConflict = z.strictObject({
   operationId: OperationId,
   report: ConflictReport,
   /** Resolutions the UI may offer (retarget only for deleted targets). */
   choices: z.array(ResolutionChoice).min(1),
+  /** userId -> display name + player colour for every author named in the report. */
+  people: z.record(UserId, ConflictPerson).optional(),
 });
 
 export const JobProgress = z.strictObject({
@@ -157,6 +194,39 @@ export const WorldResync = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("operations"), fromRevision: RevisionNumber, toRevision: RevisionNumber, operations: z.array(AppliedOperation) }),
 ]);
 
+/** Content-addressed blob a snapshot depends on (fetch via the asset gateway). */
+export const SnapshotAsset = z.strictObject({ hash: ContentHash, kind: AssetKind, bytes: z.number().int().min(0) });
+export type SnapshotAsset = z.infer<typeof SnapshotAsset>;
+
+/**
+ * Full authored world at one revision: sent once on join, and again when a client resyncs after a
+ * gap too large to fill with operations. Afterwards the client applies `edit.committed` deltas whose
+ * `operation.revision` is exactly `revision + 1`, `+ 2`, ...; on a gap it sends `world.resync`.
+ */
+export const WorldSnapshot = z.strictObject({
+  revision: RevisionNumber,
+  revisionId: RevisionId.nullable(),
+  manifestHash: ContentHash.nullable(),
+  state: WorldState,
+  /** Baked height grid (generator output + edits) for `state.terrain`, BPHF-encoded; null = regenerate. */
+  terrainHeights: ContentHash.nullable(),
+  /** Every blob the state references (models, behaviours, terrain, ...). */
+  assets: z.array(SnapshotAsset),
+});
+export type WorldSnapshot = z.infer<typeof WorldSnapshot>;
+
+/** The receiving client's role changed while connected (takes effect immediately). */
+export const RoleUpdate = z.strictObject({ role: Role });
+
+export const SERVER_NOTICE_CODES = ["leaseLost", "shuttingDown", "rateLimited", "removed", "resyncRequired", "kicked"] as const;
+export const ServerNotice = z.strictObject({
+  code: z.enum(SERVER_NOTICE_CODES),
+  message: z.string().max(280),
+  /** Client should reconnect (fetch a fresh room ticket) after about this many ms. */
+  reconnectAfterMs: z.number().int().min(0).max(600_000).optional(),
+});
+export type ServerNotice = z.infer<typeof ServerNotice>;
+
 export const ChatTeamBroadcast = z.strictObject({ from: UserId, teamId: NameKey, text: z.string().min(1).max(280), at: EpochMs });
 
 export const ReserveState = z.strictObject({
@@ -181,6 +251,9 @@ export const ServerMessages = {
   "world.resync": WorldResync,
   "chat.team": ChatTeamBroadcast,
   "reserve.state": ReserveState,
+  "world.snapshot": WorldSnapshot,
+  "role.update": RoleUpdate,
+  "server.notice": ServerNotice,
 } as const;
 export type ServerMessageType = keyof typeof ServerMessages;
 export type ServerMessagePayload<T extends ServerMessageType> = z.infer<(typeof ServerMessages)[T]>;
@@ -223,6 +296,9 @@ export const SERVER_MESSAGE_MAX_BYTES: Readonly<Record<ServerMessageType, number
   "world.resync": 16 * 1024 * 1024,
   "chat.team": 1024,
   "reserve.state": 512,
+  "world.snapshot": 16 * 1024 * 1024,
+  "role.update": 256,
+  "server.notice": 1024,
 };
 
 export interface RateLimit {

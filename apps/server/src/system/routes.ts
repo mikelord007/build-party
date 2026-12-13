@@ -1,8 +1,7 @@
-import { DEFAULT_LIMITS } from "@buildparty/protocol";
+import { AVATAR_OPTIONS, DEFAULT_LIMITS, PLAYER_COLOURS } from "@buildparty/protocol";
 import { Router } from "express";
 import type { ServerConfig } from "../config/config.js";
 import type { AppContext } from "../context.js";
-import { AVATAR_OPTIONS, PLAYER_COLOURS } from "../http/dto.js";
 
 const STARTED_AT = Date.now();
 

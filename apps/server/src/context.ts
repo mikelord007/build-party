@@ -6,6 +6,7 @@ import type { Db, Queryable } from "./db/db.js";
 import { type AuditEntry, recordAudit } from "./db/repos/audit.js";
 import { createRateLimiters, DEFAULT_RATE_LIMITS, type RateLimitConfig, type RateLimiters } from "./http/rate-limit.js";
 import type { Logger } from "./log/logger.js";
+import type { WorldServices } from "./services.js";
 import type { WorldStorage } from "./storage/world-storage.js";
 
 /** Everything the HTTP app needs, injected (no module-level singletons). */
@@ -14,6 +15,8 @@ export interface AppDeps {
   db: Db;
   logger: Logger;
   storage: WorldStorage;
+  /** World content: commit service, rooms, asset gateway. Absent in API-only setups (worlds then stay at revision 0). */
+  services?: WorldServices;
   /** Override rate-limit buckets (tests). */
   rateLimits?: Partial<RateLimitConfig>;
   /** Clock for tickets (tests); database-side times use the database clock. */
@@ -25,6 +28,7 @@ export interface AppContext {
   db: Db;
   logger: Logger;
   storage: WorldStorage;
+  services: WorldServices | null;
   now: () => number;
   limiters: RateLimiters;
   ticketKey: Buffer;
@@ -40,6 +44,7 @@ export function createContext(deps: AppDeps): AppContext {
     db: deps.db,
     logger: deps.logger,
     storage: deps.storage,
+    services: deps.services ?? null,
     now: deps.now ?? Date.now,
     limiters: createRateLimiters({ ...DEFAULT_RATE_LIMITS, ...deps.rateLimits }),
     ticketKey: roomTicketKey(deps.config.session.secret),

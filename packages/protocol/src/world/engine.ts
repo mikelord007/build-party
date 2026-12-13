@@ -41,7 +41,7 @@ import {
   quatNormalize,
 } from "../math.js";
 import type { AppliedOperation, ChangeAssessment, ChangeRecord, ConflictReport, ReadAssessment, ValidationError } from "../operation.js";
-import { ENVIRONMENT_PATHS, RULES_PATHS, fieldGroupOf, getPath, resolveEntityPath, setPath } from "../paths.js";
+import { ENVIRONMENT_PATHS, FLIGHT_GRANT_PATH, RULES_PATHS, fieldGroupOf, getEntityPath, getPath, resolveEntityPath, setEntityPath, setPath } from "../paths.js";
 import type { AABB, Transform } from "../primitives.js";
 import { type TerrainEditRecord, terrainRegionBounds } from "../terrain.js";
 import { ancestorsOf, worldBounds, worldTransform } from "./query.js";
@@ -51,8 +51,8 @@ import type { WorldState } from "./state.js";
 // Prefabs
 // ---------------------------------------------------------------------------------------------
 
-/** What a prefab expands to (everything but identity and placement). */
-export interface PrefabTemplate {
+/** Content of one prefab part (everything but identity, parent and placement). */
+export interface PrefabPartTemplate {
   type: EntityType;
   name: string;
   bounds: AABB;
@@ -62,10 +62,61 @@ export interface PrefabTemplate {
   anchors: Anchors;
   tags: string[];
   behaviours: BehaviourInstance[];
+  /** Ghost preview part (see `Entity.pending`). */
+  pending?: boolean;
+}
+
+/**
+ * A child part of a prefab tree. Its entity id is deterministic: {@link prefabChildId}(rootId, key).
+ * `transform` is local to the parent part (the root when `parentKey` is null).
+ */
+export interface PrefabChildTemplate extends PrefabPartTemplate {
+  /** Part key, unique within the prefab: 1-48 chars of [A-Za-z0-9_-]. */
+  key: string;
+  /** Parent part key; null = the prefab root. Parents must be listed before their children. */
+  parentKey: string | null;
+  transform: Transform;
+}
+
+/**
+ * What a prefab expands to: the root part plus an optional tree of child parts. `applyProposal`
+ * adds the whole tree atomically (every entity gets its own `add` record, root first, parents before
+ * children), so undo removes all of it and conflicts see every part.
+ */
+export interface PrefabTemplate extends PrefabPartTemplate {
+  children?: PrefabChildTemplate[];
+}
+
+/** Context passed to a {@link PrefabResolver}: the id the root entity will get. */
+export interface PrefabResolveContext {
+  rootId: string;
 }
 
 /** Server-provided prefab registry lookup. Return null for unknown prefabs. */
-export type PrefabResolver = (prefab: string, params: Params) => PrefabTemplate | null;
+export type PrefabResolver = (prefab: string, params: Params, context?: PrefabResolveContext) => PrefabTemplate | null;
+
+const PART_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+
+function fnv1a(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Deterministic entity id of a prefab child part: `<rootId>-<key>`, or, when that exceeds 64 chars,
+ * a truncated root id plus a 6-hex hash of the full root id (`<root…>-<hash>-<key>`).
+ */
+export function prefabChildId(rootId: string, key: string): string {
+  const s = `${rootId}-${key}`;
+  if (s.length <= 64) return s;
+  const h = fnv1a(rootId).toString(16).padStart(8, "0").slice(0, 6);
+  const keep = Math.max(1, 64 - key.length - 8);
+  return `${rootId.slice(0, keep)}-${h}-${key}`.slice(0, 64);
+}
 
 /** Fallback used when no resolver is supplied: a 1 m marker prop referencing the prefab id. */
 export function defaultPrefabTemplate(prefab: string, params: Params): PrefabTemplate {
@@ -181,6 +232,7 @@ function entityContentOf(e: Entity): EntityContent {
     collision: e.collision,
     behaviours: e.behaviours,
     anchors: e.anchors,
+    ...(e.pending !== undefined ? { pending: e.pending } : {}),
   };
 }
 export { entityContentOf };
@@ -244,7 +296,7 @@ function addEntity(ctx: Ctx, i: number, content: EntityContent, restore: AddEnti
   ctx.records.push({ op: "add", entity });
 }
 
-function expandPrefab(ctx: Ctx, i: number, c: AddPrefabChange): EntityContent | null {
+function expandPrefab(ctx: Ctx, i: number, c: AddPrefabChange): EntityContent[] | null {
   const parent = c.parent === null ? undefined : ctx.entities[c.parent];
   if (c.parent !== null && !parent) {
     ctx.errors.push({ code: "missingReference", changeIndex: i, kind: "parent", ref: c.parent });
@@ -261,15 +313,20 @@ function expandPrefab(ctx: Ctx, i: number, c: AddPrefabChange): EntityContent | 
   }
   const t = c.offset ? composeTransforms(base, c.offset) : base;
   const params = c.params ?? {};
-  const tpl = ctx.prefabs(c.prefab, params);
+  const tpl = ctx.prefabs(c.prefab, params, { rootId: c.id });
   if (!tpl) {
     ctx.errors.push({ code: "missingReference", changeIndex: i, kind: "prefab", ref: c.prefab });
     return null;
   }
-  const candidate = {
+  const group = parent?.group ?? null;
+  const invalid = (message: string): null => {
+    ctx.errors.push({ code: "typeMismatch", changeIndex: i, field: "prefab", message });
+    return null;
+  };
+  const root = EntityContent.safeParse({
     id: c.id,
     parent: c.parent,
-    group: parent?.group ?? null,
+    group,
     type: tpl.type,
     name: c.name ?? tpl.name,
     transform: { position: [...t.position], rotation: [...t.rotation], scale: [...t.scale] },
@@ -280,13 +337,37 @@ function expandPrefab(ctx: Ctx, i: number, c: AddPrefabChange): EntityContent | 
     collision: tpl.collision,
     behaviours: tpl.behaviours,
     anchors: tpl.anchors,
-  };
-  const parsed = EntityContent.safeParse(candidate);
-  if (!parsed.success) {
-    ctx.errors.push({ code: "typeMismatch", changeIndex: i, field: "prefab", message: parsed.error.issues[0]?.message ?? "invalid prefab expansion" });
-    return null;
+    ...(tpl.pending !== undefined ? { pending: tpl.pending } : {}),
+  });
+  if (!root.success) return invalid(root.error.issues[0]?.message ?? "invalid prefab expansion");
+  const out: EntityContent[] = [root.data];
+  const keyToId = new Map<string, string>();
+  for (const child of tpl.children ?? []) {
+    if (!PART_KEY.test(child.key) || keyToId.has(child.key)) return invalid(`invalid or duplicate prefab part key "${child.key}"`);
+    const parentId = child.parentKey === null ? c.id : keyToId.get(child.parentKey);
+    if (parentId === undefined) return invalid(`prefab part "${child.key}" lists unknown parent part "${child.parentKey}" (parents must come first)`);
+    const id = prefabChildId(c.id, child.key);
+    keyToId.set(child.key, id);
+    const parsed = EntityContent.safeParse({
+      id,
+      parent: parentId,
+      group,
+      type: child.type,
+      name: child.name,
+      transform: child.transform,
+      bounds: child.bounds,
+      tags: child.tags,
+      material: child.material,
+      assets: child.assets,
+      collision: child.collision,
+      behaviours: child.behaviours,
+      anchors: child.anchors,
+      ...(child.pending !== undefined ? { pending: child.pending } : {}),
+    });
+    if (!parsed.success) return invalid(`prefab part "${child.key}": ${parsed.error.issues[0]?.message ?? "invalid"}`);
+    out.push(parsed.data);
   }
-  return parsed.data;
+  return out;
 }
 
 function setDocPath(
@@ -296,6 +377,30 @@ function setDocPath(
   field: string,
   value: unknown,
 ): void {
+  if (which === "rules") {
+    const grant = FLIGHT_GRANT_PATH.exec(field);
+    if (grant) {
+      if (value !== null && typeof value !== "boolean") {
+        ctx.errors.push({ code: "typeMismatch", changeIndex: i, field, message: "flight grant must be a boolean (or null to remove)" });
+        return;
+      }
+      const userId = grant[1] as string;
+      const grants: Record<string, boolean> = { ...(ctx.rules.flightGrants ?? {}) };
+      const before = has(grants, userId) ? grants[userId] : null;
+      if (value === null) delete grants[userId];
+      else grants[userId] = value;
+      if (Object.keys(grants).length > 256) {
+        ctx.errors.push({ code: "typeMismatch", changeIndex: i, field, message: "at most 256 flight grants" });
+        return;
+      }
+      const rules: WorldState["rules"] = { ...ctx.rules, flightGrants: grants };
+      if (Object.keys(grants).length === 0) delete rules.flightGrants;
+      ctx.rules = rules;
+      ctx.rulesStamps = { ...ctx.rulesStamps, [field]: ctx.stamp };
+      ctx.records.push({ op: "rules.set", field, before: json(before), after: json(value) });
+      return;
+    }
+  }
   const paths = which === "environment" ? ENVIRONMENT_PATHS : RULES_PATHS;
   const p = paths[field];
   if (!p) {
@@ -326,8 +431,8 @@ function runChange(ctx: Ctx, i: number, c: Change): void {
     case "add": {
       if (isAddEntityChange(c)) addEntity(ctx, i, c.entity, c.restore);
       else {
-        const content = expandPrefab(ctx, i, c);
-        if (content) addEntity(ctx, i, content, undefined);
+        const contents = expandPrefab(ctx, i, c);
+        for (const content of contents ?? []) addEntity(ctx, i, content, undefined);
       }
       return;
     }
@@ -352,10 +457,10 @@ function runChange(ctx: Ctx, i: number, c: Change): void {
         }
         next = parsed.data;
       }
-      const before = getPath(e, c.field);
+      const before = getEntityPath(e, c.field);
       let updated: Entity;
       try {
-        updated = setPath(e, c.field, next);
+        updated = setEntityPath(e, c.field, next);
       } catch (err) {
         ctx.errors.push({ code: "typeMismatch", changeIndex: i, field: c.field, message: (err as Error).message });
         return;
@@ -670,10 +775,15 @@ interface ConflictCtx {
   options: EngineOptions;
 }
 
-/** Was this stamp written after the proposal's base by someone else (another user, job or operation)? */
+/**
+ * Was this stamp written after the proposal's base by someone else (another user, job or operation)?
+ * Stamps written by the operations a compensating proposal undoes/redoes are never intervening: they
+ * are exactly what is being reverted.
+ */
 function intervening(cc: ConflictCtx, stamp: EditStamp | undefined): boolean {
   if (!stamp || stamp.revision <= cc.base) return false;
   if (stamp.operationId === cc.proposal.operationId) return false;
+  if (cc.proposal.compensates?.operationIds.includes(stamp.operationId)) return false;
   if (cc.actor && stamp.userId === cc.actor.userId && (stamp.jobId ?? null) === (cc.actor.jobId ?? cc.proposal.jobId ?? null)) {
     return false;
   }
@@ -772,7 +882,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
       if (c.op === "set") {
         const p = resolveEntityPath(c.field);
         const group = p?.group ?? "meta";
-        const current = getPath(e, c.field) ?? null;
+        const current = getEntityPath(e, c.field) ?? null;
         if (c.before !== undefined) {
           if (!jsonEqual(normaliseFor(p?.schema, c.before), current)) {
             return { ...tag, class: "conflict:value", reason: "valueChanged", id: c.id, field: c.field, base: c.before, current: json(current), proposed: c.value, currentAuthor: e.lastEdits[group], proposedBy };
@@ -1000,10 +1110,28 @@ export function describeChanges(changes: readonly Change[]): string {
  * objects shared) with revision + 1 and an {@link AppliedOperation} carrying exact inverse data.
  * Idempotency by operationId is provided by the OperationLog helpers.
  */
+/**
+ * True when every `conflict:deleted` assessment names something known to have been deleted (via
+ * `lookupDeleted`) or a vanished anchor, so the conflict report, not a validation error, is the
+ * right answer. A reference to an id that never existed stays a validation error.
+ */
+function conflictExplainsFailure(report: ConflictReport, options: EngineOptions): boolean {
+  for (const a of [...report.changes, ...report.reads]) {
+    if (a.class !== "conflict:deleted") continue;
+    if (a.reason === "anchorMissing") continue;
+    if ((a.reason === "targetMissing" || a.reason === "parentMissing") && options.lookupDeleted?.(a.id)) continue;
+    return false;
+  }
+  return true;
+}
+
 export function applyProposal(state: WorldState, proposal: AttributedProposal, options: EngineOptions = {}): ApplyResult {
   const limits = options.limits ?? DEFAULT_LIMITS;
   const errors = staticChecks(state, proposal, limits);
   const { report, exec } = conflictPass(state, proposal, proposal.actor, options);
+  // A change aimed at an entity someone deleted after baseRevision fails execution (missing
+  // reference), but the useful answer is the conflict (with retarget candidates), not "invalid".
+  if (errors.length === 0 && report.status === "conflict" && conflictExplainsFailure(report, options)) return { ok: false, kind: "conflict", report };
   errors.push(...exec.ctx.errors);
   if (exec.ctx.errors.length === 0) errors.push(...postChecks(exec, limits));
   if (errors.length > 0) return { ok: false, kind: "invalid", errors };

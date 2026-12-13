@@ -29,6 +29,10 @@ export type ApiErrorCode =
   | "rateLimited"
   | "guestsDisabled"
   | "storageUnavailable"
+  | "worldBusy"
+  | "roomUnavailable"
+  | "revisionNotFound"
+  | "integrityError"
   | "internal";
 
 export class ApiError extends Error {

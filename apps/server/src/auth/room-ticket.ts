@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Colour, Id, ReleaseId, RoomTicketClaims } from "@buildparty/protocol";
+import { AvatarDisplay, Colour, Id, RoomTicketClaims, RoomTicketTarget } from "@buildparty/protocol";
 import { z } from "zod";
 import { constantTimeEqual, deriveKey, hmac } from "./tokens.js";
 
@@ -7,16 +7,15 @@ import { constantTimeEqual, deriveKey, hmac } from "./tokens.js";
  * Short-lived, HMAC-SHA256-signed room join ticket: `v1.<base64url(JSON claims)>.<base64url(sig)>`.
  * Minted by the API after authorization, verified by the Colyseus room in `onAuth`.
  *
- * Claims are the protocol `RoomTicketClaims` extended with server fields (until the protocol adopts
- * them): the session id, what the ticket opens (the editable draft branch, or a published release –
- * a release ticket never opens the original world), and avatar display info. `jti` is the nonce.
+ * Claims are the protocol `RoomTicketClaims` with its optional server fields made mandatory: the
+ * session id, what the ticket opens (the editable draft branch, or a published release – a release
+ * ticket never opens the original world), and avatar display info. `jti` is the nonce.
  */
 export const ServerRoomTicketClaims = RoomTicketClaims.extend({
-  /** Session the ticket was minted for (revoking the session should kick the client). */
   sid: Id,
-  target: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("draft") }), z.strictObject({ kind: z.literal("release"), releaseId: ReleaseId })]),
+  target: RoomTicketTarget,
   avatarColour: Colour,
-  avatar: z.strictObject({ body: z.string().max(20), hat: z.string().max(20), face: z.string().max(20) }),
+  avatar: AvatarDisplay,
 });
 export type ServerRoomTicketClaims = z.infer<typeof ServerRoomTicketClaims>;
 

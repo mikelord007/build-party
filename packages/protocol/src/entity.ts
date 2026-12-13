@@ -44,6 +44,7 @@ export const ENTITY_FIELD_GROUP = {
   type: "meta",
   group: "meta",
   tags: "meta",
+  pending: "meta",
 } as const satisfies Record<string, FieldGroup>;
 
 /** JSON-safe scalar parameter for prefabs / behaviours. */
@@ -143,6 +144,12 @@ export const Collision = z.strictObject({
   mode: z.enum(["solid", "trigger"]),
   /** Surface friction coefficient. */
   friction: z.number().min(0).max(2),
+  /**
+   * Moved by gameplay (drawbridge, moving platform, rotating door) rather than static. The physics
+   * world re-poses kinematic colliders every tick and characters standing on them ride along.
+   * Absent = static.
+   */
+  kinematic: z.boolean().optional(),
 });
 export type Collision = z.infer<typeof Collision>;
 
@@ -224,6 +231,12 @@ export const EntityContentShape = {
   collision: Collision,
   behaviours: z.array(BehaviourInstance).max(16),
   anchors: Anchors,
+  /**
+   * Ghost preview: rendered translucent, never collides, not part of gameplay (e.g. an agent's
+   * proposed placement awaiting acceptance). Absent/false = a real entity. The legacy tag convention
+   * (`ghost` / `pending` tags) means the same thing; use {@link isPendingEntity} to test either.
+   */
+  pending: z.boolean().optional(),
 } as const;
 
 export const EntityContent = z.strictObject(EntityContentShape).superRefine((e, ctx) => checkEntityInvariants(e, ctx));
@@ -255,6 +268,14 @@ function checkEntityInvariants(
   if (new Set(e.tags).size !== e.tags.length) ctx.addIssue({ code: "custom", path: ["tags"], message: "duplicate tag" });
   const keys = e.behaviours.map((b) => b.key);
   if (new Set(keys).size !== keys.length) ctx.addIssue({ code: "custom", path: ["behaviours"], message: "duplicate behaviour key" });
+}
+
+/** Tags that, by convention, also mark an entity as a non-colliding ghost / pending preview. */
+export const PENDING_TAGS = ["ghost", "pending"] as const;
+
+/** True for ghost / pending preview entities: the explicit `pending` flag or a `ghost` / `pending` tag. */
+export function isPendingEntity(e: { pending?: boolean | undefined; tags: readonly string[] }): boolean {
+  return e.pending === true || e.tags.some((t) => (PENDING_TAGS as readonly string[]).includes(t));
 }
 
 export const DEFAULT_MATERIAL: Material = { baseColour: "#CCCCCC", roughness: 0.8, metalness: 0, opacity: 1 };

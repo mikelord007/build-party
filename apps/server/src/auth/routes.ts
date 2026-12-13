@@ -1,11 +1,10 @@
-import { createId, SessionIdentity } from "@buildparty/protocol";
+import { createId, DEFAULT_AVATAR, GuestCreateRequest, PLAYER_COLOURS, ProfileUpdateRequest, RecoveryRedeemRequest, SessionIdentity } from "@buildparty/protocol";
 import { Router } from "express";
 import type { AppContext } from "../context.js";
 import { lockRecoveryLinkByHash, insertRecoveryLink, markRecoveryLinkUsed, revokeUnusedRecoveryLinks } from "../db/repos/recovery.js";
 import { revokeOtherSessions, revokeSession } from "../db/repos/sessions.js";
 import { getUser, insertUser, markUserDurable, updateUserProfile, type UserRow } from "../db/repos/users.js";
 import { userOwnsAnyWorld } from "../db/repos/worlds.js";
-import { GuestCreateBody, DEFAULT_AVATAR, PLAYER_COLOURS, ProfileUpdateBody, RecoveryRedeemBody } from "../http/dto.js";
 import { ApiError } from "../http/errors.js";
 import { rateLimit } from "../http/rate-limit.js";
 import { auth, clearSessionCookie, createSession, requireAuth, setSessionCookie } from "./session.js";
@@ -38,7 +37,7 @@ export function authRoutes(ctx: AppContext): Router {
     rateLimit(ctx.limiters.guestCreate, (req) => [`ip:${req.ip}`]),
     async (req, res) => {
       if (!config.session.allowGuests) throw new ApiError(403, "guestsDisabled", "Guest sign-in is turned off on this server.");
-      const body = GuestCreateBody.parse(req.body ?? {});
+      const body = GuestCreateRequest.parse(req.body ?? {});
       if (req.auth) {
         // Already signed in on this device: keep the identity (refresh-safe), issue nothing new.
         res.status(200).json({ ...profileOf(req.auth.user), session: { expiresAt: req.auth.session.expiresAt.toISOString() } });
@@ -81,6 +80,7 @@ export function authRoutes(ctx: AppContext): Router {
       await revokeSession(c, a.session.id, "logout");
       await ctx.audit(c, req, { action: "session.loggedOut", targetType: "session", targetId: a.session.id });
     });
+    ctx.services?.bus.sessionsRevoked(a.user.id, [a.session.id]);
     clearSessionCookie(res, config);
     res.status(204).end();
   });
@@ -92,12 +92,13 @@ export function authRoutes(ctx: AppContext): Router {
       await ctx.audit(c, req, { action: "session.revokedOthers", targetType: "user", targetId: a.user.id, details: { revoked: n } });
       return n;
     });
+    ctx.services?.bus.sessionsRevoked(a.user.id, "all", a.session.id);
     res.json({ revoked });
   });
 
   r.patch("/me/profile", requireAuth, async (req, res) => {
     const a = auth(req);
-    const body = ProfileUpdateBody.parse(req.body ?? {});
+    const body = ProfileUpdateRequest.parse(req.body ?? {});
     const user = await db.tx(async (c) => {
       const u = await updateUserProfile(c, a.user.id, body);
       await ctx.audit(c, req, { action: "profile.updated", targetType: "user", targetId: a.user.id, details: { fields: Object.keys(body) } });
@@ -138,7 +139,7 @@ export function authRoutes(ctx: AppContext): Router {
     "/session/recover",
     rateLimit(ctx.limiters.recoveryRedeem, (req) => [`ip:${req.ip}`]),
     async (req, res) => {
-      const { token } = RecoveryRedeemBody.parse(req.body ?? {});
+      const { token } = RecoveryRedeemRequest.parse(req.body ?? {});
       if (!tokenHasKind(token, "recovery")) throw new ApiError(404, "recoveryLinkInvalid", "This sign-in link is not valid.");
       const result = await db.tx(async (c) => {
         const link = await lockRecoveryLinkByHash(c, hashToken(token));

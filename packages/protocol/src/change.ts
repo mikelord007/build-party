@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Author, AuthorVia, BehaviourInstance, EntityContent, EntityName, Params, Tag } from "./entity.js";
 import { BranchId, EntityId, Id, JobId, NameKey, OperationId, SchemaVersion, UserId, WorldId } from "./ids.js";
-import { ENVIRONMENT_PATHS, FieldPath, RULES_PATHS, resolveEntityPath } from "./paths.js";
+import { FieldPath, resolveDocPath, resolveEntityPath } from "./paths.js";
 import { AABB, RevisionNumber, Role, Transform } from "./primitives.js";
 import { TerrainEdit } from "./terrain.js";
 
@@ -128,16 +128,16 @@ export type MoveChange = z.infer<typeof MoveChange>;
 
 export const EnvSetChange = z
   .strictObject({ op: z.literal("env.set"), field: FieldPath, before: JsonValueSchema.optional(), value: JsonValueSchema })
-  .superRefine((c, ctx) => checkDocPath(ENVIRONMENT_PATHS, c.field, c.value, ctx));
+  .superRefine((c, ctx) => checkDocPath("environment", c.field, c.value, ctx));
 export type EnvSetChange = z.infer<typeof EnvSetChange>;
 
 export const RulesSetChange = z
   .strictObject({ op: z.literal("rules.set"), field: FieldPath, before: JsonValueSchema.optional(), value: JsonValueSchema })
-  .superRefine((c, ctx) => checkDocPath(RULES_PATHS, c.field, c.value, ctx));
+  .superRefine((c, ctx) => checkDocPath("rules", c.field, c.value, ctx));
 export type RulesSetChange = z.infer<typeof RulesSetChange>;
 
-function checkDocPath(paths: Readonly<Record<string, { schema: z.ZodType }>>, field: string, value: unknown, ctx: z.RefinementCtx): void {
-  const p = paths[field];
+function checkDocPath(doc: "environment" | "rules", field: string, value: unknown, ctx: z.RefinementCtx): void {
+  const p = resolveDocPath(doc, field);
   if (!p) {
     ctx.addIssue({ code: "custom", path: ["field"], message: `field path not settable: ${field}` });
     return;

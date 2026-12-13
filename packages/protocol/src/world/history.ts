@@ -99,10 +99,12 @@ export interface InvertOptions {
 
 /**
  * Build the compensating proposal for one or more applied operations (inverted in reverse order).
- * It writes only the fields those operations wrote, carries the written values as `before`, and is
- * based on the latest of their revisions — so a later edit by someone else to the same field surfaces
- * as `conflict:value` via detectConflicts/applyProposal instead of being clobbered, while later edits
- * to other fields are preserved.
+ * It writes only the fields those operations wrote and carries the written values as `before`. It is
+ * based on the revision *before the earliest* of them; the stamps the operations themselves wrote are
+ * excluded from conflict detection (via `compensates`), so any other user's edit made at or after the
+ * first operation — including one made between two operations of an undo group (e.g. recolouring an
+ * entity the group added) — surfaces as `conflict:value` instead of being clobbered, while later
+ * edits to other fields are preserved (rebasable).
  */
 export function invertOperations(state: WorldState, applied: readonly AppliedOperation[], opts: InvertOptions): Proposal {
   if (applied.length === 0) throw new Error("nothing to invert");
@@ -119,7 +121,7 @@ export function invertOperations(state: WorldState, applied: readonly AppliedOpe
     operationId: opts.operationId,
     worldId: state.worldId,
     branchId: state.branchId,
-    baseRevision: Math.min(state.revision, Math.max(...applied.map((a) => a.revision))),
+    baseRevision: Math.max(0, Math.min(state.revision, Math.min(...applied.map((a) => a.revision)) - 1)),
     label: label.length > 140 ? `${label.slice(0, 139)}…` : label,
     reads: [],
     changes,

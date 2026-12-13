@@ -1,6 +1,15 @@
 import {
   createId,
+  CreateWorldRequest,
   CreateWorldResponse,
+  MemberRoleChangeRequest,
+  RoomReconnectRequest,
+  RoomReconnectResponse,
+  RoomTicketRequest,
+  RoomTicketResponse,
+  type SeatReservation,
+  TransferOwnershipRequest,
+  WorldUpdateRequest,
   Invite,
   InviteCreateRequest,
   InviteCreateResponse,
@@ -9,7 +18,9 @@ import {
   type Role,
 } from "@buildparty/protocol";
 import { Router } from "express";
-import { mintRoomTicket } from "../auth/room-ticket.js";
+import { mintRoomTicket, type ServerRoomTicketClaims } from "../auth/room-ticket.js";
+import { LeaseUnavailableError } from "../commit/lease.js";
+import { createStarterWorld } from "../world/bootstrap.js";
 import { auth, requireAuth } from "../auth/session.js";
 import { constantTimeEqual, generateToken, hashToken, tokenHasKind } from "../auth/tokens.js";
 import type { AppContext } from "../context.js";
@@ -33,7 +44,6 @@ import {
   updateWorld,
   type WorldRow,
 } from "../db/repos/worlds.js";
-import { ChangeRoleBody, CreateWorldBody, RoomTicketBody, TransferOwnershipBody, UpdateWorldBody } from "../http/dto.js";
 import { ApiError } from "../http/errors.js";
 import { rateLimit } from "../http/rate-limit.js";
 import type { WorldDiskLocator } from "../storage/world-storage.js";
@@ -92,7 +102,7 @@ export function worldRoutes(ctx: AppContext): Router {
 
   r.post("/worlds", requireAuth, async (req, res) => {
     const a = auth(req);
-    const body = CreateWorldBody.parse(req.body ?? {});
+    const body = CreateWorldRequest.parse(req.body ?? {});
     const worldId = createId("world");
     let locator: WorldDiskLocator;
     try {
@@ -121,7 +131,36 @@ export function worldRoutes(ctx: AppContext): Router {
       await ctx.storage.deleteWorldDisk(locator).catch((e) => req.log.warn("orphaned world disk cleanup failed", { err: e, worldId }));
       throw err;
     }
-    res.status(201).json(CreateWorldResponse.parse({ worldId, branchId: MAIN_BRANCH, revision: 0 }));
+    let revision = 0;
+    const services = ctx.services;
+    if (services && services.storage === ctx.storage) {
+      // Revision 1: the generated starter island, published through the commit service.
+      try {
+        const started = await createStarterWorld(services, {
+          worldId,
+          branchId: MAIN_BRANCH,
+          diskId: locator.diskId,
+          ownerId: a.user.id,
+          title: body.title,
+          description: body.description ?? "",
+          createdAt: new Date(),
+          terrain: body.terrain,
+        });
+        revision = started.revision;
+      } catch (err) {
+        req.log.error("starter world generation failed", { err, worldId });
+        await softDeleteWorld(db, worldId).catch(() => undefined);
+        await ctx.storage.deleteWorldDisk(locator).catch(() => undefined);
+        throw new ApiError(503, "storageUnavailable", "The world could not be created right now. Try again in a moment.");
+      }
+      const hook = services.onWorldCreated;
+      if (hook) {
+        Promise.resolve(hook({ worldId, branchId: MAIN_BRANCH, ownerId: a.user.id, revision, startEmpty: body.startEmpty ?? false }, body.prompt ?? null)).catch((err) =>
+          req.log.error("onWorldCreated hook failed", { err, worldId }),
+        );
+      }
+    }
+    res.status(201).json(CreateWorldResponse.parse({ worldId, branchId: MAIN_BRANCH, revision }));
   });
 
   r.get("/worlds", requireAuth, async (req, res) => {
@@ -142,7 +181,7 @@ export function worldRoutes(ctx: AppContext): Router {
 
   r.patch("/worlds/:worldId", requireAuth, authorize(db, "edit"), async (req, res) => {
     const { world, role } = worldAccess(req);
-    const body = UpdateWorldBody.parse(req.body ?? {});
+    const body = WorldUpdateRequest.parse(req.body ?? {});
     if (body.visibility !== undefined && !roleCan(role, "changeVisibility")) {
       throw new ApiError(403, "forbidden", "Only the owner can change who can see this world.", { action: "changeVisibility", role });
     }
@@ -161,6 +200,7 @@ export function worldRoutes(ctx: AppContext): Router {
       await softDeleteWorld(c, world.id);
       await ctx.audit(c, req, { action: "world.deleted", worldId: world.id, targetType: "world", targetId: world.id });
     });
+    ctx.services?.bus.worldDeleted(world.id);
     res.status(204).end();
   });
 
@@ -175,7 +215,7 @@ export function worldRoutes(ctx: AppContext): Router {
 
   r.patch("/worlds/:worldId/members/:userId", requireAuth, authorize(db, "manageRoles"), async (req, res) => {
     const { world } = worldAccess(req);
-    const { role } = ChangeRoleBody.parse(req.body ?? {});
+    const { role } = MemberRoleChangeRequest.parse(req.body ?? {});
     const targetId = String(req.params.userId);
     await db.tx(async (c) => {
       const m = await getMembership(c, world.id, targetId, true);
@@ -184,6 +224,7 @@ export function worldRoutes(ctx: AppContext): Router {
       await setMemberRole(c, world.id, targetId, role, auth(req).user.id);
       await ctx.audit(c, req, { action: "member.roleChanged", worldId: world.id, targetType: "user", targetId, details: { from: m.role, to: role } });
     });
+    ctx.services?.bus.membershipChanged(world.id, targetId, role);
     res.json({ userId: targetId, role });
   });
 
@@ -197,6 +238,7 @@ export function worldRoutes(ctx: AppContext): Router {
       await deleteMembership(c, world.id, targetId);
       await ctx.audit(c, req, { action: "member.removed", worldId: world.id, targetType: "user", targetId, details: { role: m.role } });
     });
+    ctx.services?.bus.membershipChanged(world.id, targetId, null);
     res.status(204).end();
   });
 
@@ -208,12 +250,13 @@ export function worldRoutes(ctx: AppContext): Router {
       await deleteMembership(c, world.id, membership.userId);
       await ctx.audit(c, req, { action: "member.left", worldId: world.id, targetType: "user", targetId: membership.userId });
     });
+    ctx.services?.bus.membershipChanged(world.id, membership.userId, null);
     res.status(204).end();
   });
 
   r.post("/worlds/:worldId/transfer-ownership", requireAuth, authorize(db, "transferOwnership"), async (req, res) => {
     const { world } = worldAccess(req);
-    const { userId } = TransferOwnershipBody.parse(req.body ?? {});
+    const { userId } = TransferOwnershipRequest.parse(req.body ?? {});
     const me = auth(req).user.id;
     if (userId === me) throw new ApiError(400, "invalidRequest", "You already own this world.");
     await db.tx(async (c) => {
@@ -222,6 +265,9 @@ export function worldRoutes(ctx: AppContext): Router {
       await transferOwnership(c, world.id, me, userId);
       await ctx.audit(c, req, { action: "world.ownershipTransferred", worldId: world.id, targetType: "user", targetId: userId, details: { from: me } });
     });
+    const newRole = await getMembership(db, world.id, me);
+    ctx.services?.bus.membershipChanged(world.id, userId, "owner");
+    if (newRole) ctx.services?.bus.membershipChanged(world.id, me, newRole.role);
     res.json({ worldId: world.id, ownerId: userId });
   });
 
@@ -305,12 +351,28 @@ export function worldRoutes(ctx: AppContext): Router {
       await ctx.audit(c, req, { action: "invite.redeemed", worldId: i.worldId, targetType: "invite", targetId: i.id, details: { role: i.role, upgradedFrom: existing?.role ?? null } });
       return { worldId: i.worldId, role: i.role as Role, changed: true };
     });
+    if (result.changed) ctx.services?.bus.membershipChanged(result.worldId, me.id, result.role);
     res.json(InviteRedeemResponse.parse({ worldId: result.worldId, role: result.role }));
   });
 
   // -------------------------------------------------------------------------------------------
   // Room tickets
   // -------------------------------------------------------------------------------------------
+
+  /** Reserve a seat in THE room for this ticket (null when the server runs without rooms). */
+  const reserve = async (ticket: string, claims: ServerRoomTicketClaims, partyId?: string): Promise<SeatReservation | null> => {
+    const rooms = ctx.services?.rooms;
+    if (!rooms) return null;
+    try {
+      return await rooms.reserveSeat({ ticket, claims, target: claims.target, ...(partyId ? { partyId } : {}) });
+    } catch (err) {
+      ctx.logger.warn("seat reservation failed", { err, worldId: claims.worldId, branchId: claims.branchId });
+      if (err instanceof LeaseUnavailableError) {
+        throw new ApiError(503, "worldBusy", "This world is open on another server right now. Try again in a few seconds.");
+      }
+      throw new ApiError(503, "roomUnavailable", "The world could not be opened right now. Try again in a moment.");
+    }
+  };
 
   const ticketClaimsFor = (user: UserRow, sessionId: string) => ({
     sub: user.id,
@@ -323,7 +385,7 @@ export function worldRoutes(ctx: AppContext): Router {
   r.post("/worlds/:worldId/room-ticket", requireAuth, authorize(db, "observe"), async (req, res) => {
     const a = auth(req);
     const { world, role, membership } = worldAccess(req);
-    const { branchId = world.defaultBranchId } = RoomTicketBody.parse(req.body ?? {});
+    const { branchId = world.defaultBranchId } = RoomTicketRequest.parse(req.body ?? {});
     const branch = await getBranch(db, world.id, branchId);
     if (!branch) throw new ApiError(404, "notFound", "This branch does not exist.");
     const { ticket, claims } = mintRoomTicket(
@@ -332,7 +394,28 @@ export function worldRoutes(ctx: AppContext): Router {
       { ttlSec: config.roomTicketTtlSec, nowMs: ctx.now() },
     );
     if (membership) await touchMembershipOpened(db, world.id, a.user.id);
-    res.json({ ticket, expiresAt: new Date(claims.exp * 1000).toISOString(), worldId: world.id, branchId, role, target: claims.target });
+    const reservation = await reserve(ticket, claims);
+    res.json(
+      RoomTicketResponse.parse({
+        ticket,
+        expiresAt: new Date(claims.exp * 1000).toISOString(),
+        worldId: world.id,
+        branchId,
+        role,
+        target: claims.target,
+        ...(reservation ? { reservation } : {}),
+      }),
+    );
+  });
+
+  /** Manual reconnection inside the grace window (only the seat's own user; 404 once expired). */
+  r.post("/rooms/reconnect", requireAuth, async (req, res) => {
+    const a = auth(req);
+    const { reconnectionToken } = RoomReconnectRequest.parse(req.body ?? {});
+    const rooms = ctx.services?.rooms;
+    const reservation = rooms ? await rooms.reconnect({ userId: a.user.id, reconnectionToken }) : null;
+    if (!reservation) throw new ApiError(404, "notFound", "That seat is no longer reserved. Join again with a new room ticket.");
+    res.json(RoomReconnectResponse.parse({ reservation }));
   });
 
   r.post("/releases/:releaseId/room-ticket", requireAuth, async (req, res) => {
@@ -340,12 +423,25 @@ export function worldRoutes(ctx: AppContext): Router {
     const access = await resolveReleaseAccess(db, String(req.params.releaseId), a.user.id);
     if (!access) throw new ApiError(404, "releaseNotFound", "This game does not exist or is not shared with you.");
     const { release } = access;
+    const { partyId } = RoomTicketRequest.parse(req.body ?? {});
     const { ticket, claims } = mintRoomTicket(
       ctx.ticketKey,
       { ...ticketClaimsFor(a.user, a.session.id), worldId: release.worldId, branchId: release.branchId, role: access.role, target: { kind: "release", releaseId: release.id } },
       { ttlSec: config.roomTicketTtlSec, nowMs: ctx.now() },
     );
-    res.json({ ticket, expiresAt: new Date(claims.exp * 1000).toISOString(), releaseId: release.id, role: access.role, target: claims.target });
+    const reservation = await reserve(ticket, claims, partyId);
+    res.json(
+      RoomTicketResponse.parse({
+        ticket,
+        expiresAt: new Date(claims.exp * 1000).toISOString(),
+        worldId: release.worldId,
+        branchId: release.branchId,
+        releaseId: release.id,
+        role: access.role,
+        target: claims.target,
+        ...(reservation ? { reservation } : {}),
+      }),
+    );
   });
 
   return r;

@@ -41,4 +41,5 @@ export { resolveWorldAccess, resolveReleaseAccess, roleCan, authorize, ROLE_RANK
 export { InMemoryWorldStorage, LocalDirectoryWorldStorage, type WorldStorage, type WorldDiskLocator } from "./storage/world-storage.js";
 export { ApiError, type ApiErrorCode } from "./http/errors.js";
 export { DEFAULT_RATE_LIMITS, type RateLimitConfig } from "./http/rate-limit.js";
-export { PLAYER_COLOURS, AVATAR_OPTIONS } from "./http/dto.js";
+/** Re-exported from @buildparty/protocol (moved there; kept for existing importers). */
+export { PLAYER_COLOURS, AVATAR_OPTIONS } from "@buildparty/protocol";

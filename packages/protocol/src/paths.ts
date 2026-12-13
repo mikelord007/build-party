@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   Anchor,
+  type BehaviourInstance,
   Anchors,
   Assets,
   COLOUR_SLOTS,
@@ -15,6 +16,7 @@ import {
   InstancingRef,
   Material,
   ParamValue,
+  Params,
   PrefabRef,
   Tag,
 } from "./entity.js";
@@ -46,6 +48,7 @@ const ENTITY_PATHS: Readonly<Record<string, SettablePath>> = {
   type: { group: "meta", schema: EntityType, removable: false },
   group: { group: "meta", schema: Id.nullable(), removable: false },
   tags: { group: "meta", schema: UniqueTags, removable: false },
+  pending: { group: "meta", schema: z.boolean(), removable: true },
   transform: { group: "transform", schema: Transform, removable: false },
   "transform.position": { group: "transform", schema: Vec3, removable: false },
   "transform.rotation": { group: "transform", schema: Quat, removable: false },
@@ -67,12 +70,27 @@ const ENTITY_PATHS: Readonly<Record<string, SettablePath>> = {
   "collision.shape": { group: "collision", schema: CollisionShape, removable: false },
   "collision.mode": { group: "collision", schema: Collision.shape.mode, removable: false },
   "collision.friction": { group: "collision", schema: Collision.shape.friction, removable: false },
+  "collision.kinematic": { group: "collision", schema: z.boolean(), removable: true },
   anchors: { group: "anchors", schema: Anchors, removable: false },
 };
 
-/** Dynamic entity path families: `anchors.<name>` and `assets.prefab.params.<key>`. */
+/**
+ * Dynamic entity path families: `anchors.<name>`, `assets.prefab.params.<key>` and, for behaviour
+ * instances (addressed by instance key, not array index), `behaviours.<key>.enabled`,
+ * `behaviours.<key>.params` and `behaviours.<key>.params.<param>`.
+ */
 const ANCHOR_PATH = /^anchors\.([A-Za-z][A-Za-z0-9_-]{0,31})$/;
 const PREFAB_PARAM_PATH = /^assets\.prefab\.params\.([A-Za-z][A-Za-z0-9_-]{0,31})$/;
+const BEHAVIOUR_PATH = /^behaviours\.([A-Za-z][A-Za-z0-9_-]{0,31})\.(enabled|params)(?:\.([A-Za-z][A-Za-z0-9_-]{0,31}))?$/;
+
+/** Parse a behaviour-instance path (`behaviours.<key>.enabled|params[.<param>]`); null otherwise. */
+export function parseBehaviourPath(path: string): { key: string; member: "enabled" | "params"; param: string | null } | null {
+  const m = BEHAVIOUR_PATH.exec(path);
+  if (!m) return null;
+  const member = m[2] as "enabled" | "params";
+  if (member === "enabled" && m[3] !== undefined) return null;
+  return { key: m[1] as string, member, param: m[3] ?? null };
+}
 
 /**
  * Whitelist lookup for entity `set` paths. Returns null when the path is not settable
@@ -83,7 +101,55 @@ export function resolveEntityPath(path: string): SettablePath | null {
   if (fixed) return fixed;
   if (ANCHOR_PATH.test(path)) return { group: "anchors", schema: Anchor, removable: true };
   if (PREFAB_PARAM_PATH.test(path)) return { group: "geometry", schema: ParamValue, removable: true };
+  const b = parseBehaviourPath(path);
+  if (b) {
+    if (b.member === "enabled") return { group: "behaviours", schema: z.boolean(), removable: false };
+    if (b.param === null) return { group: "behaviours", schema: Params, removable: false };
+    return { group: "behaviours", schema: ParamValue, removable: true };
+  }
   return null;
+}
+
+/**
+ * Read an entity field by settable path. Like {@link getPath}, but behaviour paths address the
+ * instance by key (`behaviours.spin.params.speed`).
+ */
+export function getEntityPath(entity: unknown, path: string): unknown {
+  const b = parseBehaviourPath(path);
+  if (!b) return getPath(entity, path);
+  const list = (entity as { behaviours?: unknown } | null)?.behaviours;
+  if (!Array.isArray(list)) return undefined;
+  const inst = (list as BehaviourInstance[]).find((x) => x.key === b.key);
+  if (!inst) return undefined;
+  if (b.member === "enabled") return inst.enabled;
+  return b.param === null ? inst.params : getPath(inst.params, b.param);
+}
+
+/**
+ * Immutable write of an entity field by settable path ({@link setPath} semantics; `undefined`
+ * deletes). Behaviour paths address the instance by key; a missing instance throws.
+ */
+export function setEntityPath<T>(entity: T, path: string, value: unknown): T {
+  const b = parseBehaviourPath(path);
+  if (!b) return setPath(entity, path, value);
+  const list = (entity as { behaviours?: unknown }).behaviours;
+  if (!Array.isArray(list)) throw new Error(`cannot write ${path}: entity has no behaviours`);
+  const idx = (list as BehaviourInstance[]).findIndex((x) => x.key === b.key);
+  if (idx < 0) throw new Error(`cannot write ${path}: no behaviour instance "${b.key}"`);
+  const inst = list[idx] as BehaviourInstance;
+  let next: BehaviourInstance;
+  if (b.member === "enabled") next = { ...inst, enabled: value as boolean };
+  else if (b.param === null) next = { ...inst, params: value as BehaviourInstance["params"] };
+  else {
+    const params = { ...inst.params } as Record<string, unknown>;
+    if (value === undefined) delete params[b.param];
+    else params[b.param] = value;
+    if (Object.keys(params).length > 32) throw new Error(`cannot write ${path}: at most 32 parameters`);
+    next = { ...inst, params: params as BehaviourInstance["params"] };
+  }
+  const copy = [...(list as BehaviourInstance[])];
+  copy[idx] = next;
+  return { ...(entity as object), behaviours: copy } as T;
 }
 
 /** All fixed entity paths (dynamic families documented in {@link resolveEntityPath}). */
@@ -133,10 +199,28 @@ function docPaths(shape: Record<string, z.ZodType>, depth: number, prefix = ""):
 export const ENVIRONMENT_PATHS: Readonly<Record<string, DocPath>> = Object.freeze(
   docPaths(Environment.shape as unknown as Record<string, z.ZodType>, 2),
 );
-/** Settable `rules.set` paths: every rules member and its direct sub-members (e.g. `scoring.perCollectible`). */
+/**
+ * Settable `rules.set` paths: every rules member and its direct sub-members (e.g. `scoring.perCollectible`).
+ * Additionally `flightGrants.<userId>` (boolean, or null to remove) grants/revokes flight for one player.
+ */
 export const RULES_PATHS: Readonly<Record<string, DocPath>> = Object.freeze(
   docPaths(GameRules.shape as unknown as Record<string, z.ZodType>, 2),
 );
+
+/** `rules.set` path that grants / revokes flight for one player: `flightGrants.<userId>`. */
+export const FLIGHT_GRANT_PATH = /^flightGrants\.([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/;
+
+/**
+ * Settable `env.set` / `rules.set` path lookup: the fixed paths plus the dynamic
+ * `flightGrants.<userId>` rules family (boolean, `null` removes). Null when not settable.
+ */
+export function resolveDocPath(doc: "environment" | "rules", field: string): DocPath | null {
+  const paths = doc === "environment" ? ENVIRONMENT_PATHS : RULES_PATHS;
+  const p = Object.prototype.hasOwnProperty.call(paths, field) ? paths[field] : undefined;
+  if (p) return p;
+  if (doc === "rules" && FLIGHT_GRANT_PATH.test(field)) return { schema: z.boolean().nullable() };
+  return null;
+}
 
 /** Read the value at a dotted path; `undefined` when any segment is missing. */
 export function getPath(root: unknown, path: string): unknown {
