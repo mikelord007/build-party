@@ -32,10 +32,14 @@
     "smoke": "tsx --conditions=@buildparty/source scripts/smoke-two-clients.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@buildparty/archil": "workspace:*",
+    "@buildparty/game-sdk": "workspace:*",
     "@buildparty/procgen": "workspace:*",
     "@buildparty/protocol": "workspace:*",
     "@buildparty/simulation": "workspace:*",
+    "@buildparty/worker": "workspace:*",
+    "openai": "^7.74.0",
     "@colyseus/core": "0.18.30",
     "@colyseus/schema": "5.0.53",
     "@colyseus/ws-transport": "0.18.5",

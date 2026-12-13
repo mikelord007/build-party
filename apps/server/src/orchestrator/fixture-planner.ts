@@ -1,0 +1,257 @@
+/**
+ * Deterministic rule-based planner and repairer used with AI_PROVIDER=fixture. It is NOT a model:
+ * jobs it plans are labelled `provider: "fixture"` everywhere (job record, progress, thread, logs).
+ * It goes through the same tool executor path as the model providers (read tools via callTools),
+ * and its plans are executed by the same real tools, checks and repair loop.
+ */
+import type { FixtureHandler } from "../ai/provider.js";
+import type { Plan, PlanStep, Repair } from "./plan.js";
+import type { WorldView } from "./world-view.js";
+
+const COLOURS: Record<string, string> = {
+  red: "#D03030",
+  blue: "#3060D0",
+  green: "#30A040",
+  yellow: "#E0C030",
+  purple: "#8040B0",
+  orange: "#E07020",
+  white: "#F0F0F0",
+  black: "#202020",
+  pink: "#E070A0",
+  gold: "#D4AF37",
+  grey: "#808080",
+  gray: "#808080",
+  brown: "#7A5230",
+};
+
+const NUMBERS: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, few: 3, some: 3, couple: 2 };
+
+function step(id: string, tool: PlanStep["tool"], label: string, args: unknown, dependsOn: string[] = [], waitFor: string | null = null): PlanStep {
+  return { id, tool, label, argsJson: JSON.stringify(args), dependsOn, waitFor };
+}
+
+function countIn(text: string, noun: RegExp, dflt: number): number {
+  const m = new RegExp(`\\b(\\d+|${Object.keys(NUMBERS).join("|")})\\s+(?:\\w+\\s+)?${noun.source}`, "i").exec(text);
+  if (!m) return dflt;
+  const n = /^\d+$/.test(m[1]!) ? Number(m[1]) : NUMBERS[m[1]!.toLowerCase()]!;
+  return Math.max(1, Math.min(24, n));
+}
+
+export interface FixturePlanInput {
+  prompt: string;
+  /** Answer to the agent's one clarification question, if it asked. */
+  answer: string | null;
+  view: WorldView;
+  /** Tags produced by unfinished jobs in this world (cross-job dependencies). */
+  inProduction: string[];
+}
+
+function plan(p: Partial<Plan> & Pick<Plan, "reply" | "intent" | "steps">): Plan {
+  return { costCategory: "cheap", clarification: null, affectedEntityIds: [], produces: [], successConditions: [], preview: false, ...p };
+}
+
+/** Rules standing in for the planning model. */
+export function fixturePlan(i: FixturePlanInput): Plan {
+  const text = `${i.prompt} ${i.answer ?? ""}`.toLowerCase();
+  const v = i.view;
+  const sel = v.selection;
+  const selectedCount = sel?.selected.filter((s) => v.state.entities[s.id]).length ?? 0;
+  const hasHit = !!(sel?.hit || sel?.markedGround);
+  const at = hasHit ? "hit" : selectedCount ? "selection" : "player";
+  const castleId = v.findTagged("castle");
+  const castleComing = !castleId && i.inProduction.includes("castle");
+  const aroundCastle = /\b(around|near|next to|by|beside|behind|guard(?:ing)?)\b[^.]*\bcastle\b/.test(text);
+
+  if (/\bundo\b|\btake (?:that|it) back\b|\brevert\b/.test(text)) {
+    return plan({ reply: "Undoing my last change.", intent: "undo", costCategory: "free", steps: [step("undo", "undoLastJob", "Undoing my last change", { count: 1 })] });
+  }
+
+  const colour = Object.keys(COLOURS).find((c) => new RegExp(`\\b${c}\\b`).test(text));
+  if (selectedCount && colour && /\b(paint|make|colou?r|turn)\b/.test(text) && !/\b(build|add|place|plant)\b/.test(text)) {
+    const target = /\bleft\b/.test(text) ? "selected:left" : /\bright\b/.test(text) ? "selected:right" : /\bnearest|closest\b/.test(text) ? "selected:nearest" : "selected";
+    const ids = v.resolveTargetsSafe(target);
+    return plan({
+      reply: `Painting ${target === "selected" ? (selectedCount > 1 ? "the selected objects" : "it") : `the ${target.slice(9)} one`} ${colour}.`,
+      intent: "edit",
+      costCategory: "free",
+      affectedEntityIds: ids,
+      steps: [step("paint", "editEntities", `Painting ${target === "selected" ? "the selection" : `the ${target.slice(9)} one`} ${colour}`, { edits: [{ target, colour: COLOURS[colour] }] })],
+    });
+  }
+  if (selectedCount && /\b(twice as (big|large|tall)|double (the )?size|bigger|larger)\b/.test(text)) {
+    return plan({ reply: "Making it twice as large.", intent: "edit", costCategory: "free", affectedEntityIds: v.resolveTargetsSafe("selected"), steps: [step("scale", "editEntities", "Making it twice as large", { edits: [{ target: "selected", scale: 2 }] })] });
+  }
+  if (selectedCount && /\b(half the size|smaller|shrink)\b/.test(text)) {
+    return plan({ reply: "Making it smaller.", intent: "edit", costCategory: "free", affectedEntityIds: v.resolveTargetsSafe("selected"), steps: [step("scale", "editEntities", "Making it half the size", { edits: [{ target: "selected", scale: 0.5 }] })] });
+  }
+  if (selectedCount && /\b(delete|remove|get rid of)\b/.test(text)) {
+    const ids = v.resolveTargetsSafe("selected");
+    return plan({ reply: "Removing the selection. Confirm to apply.", intent: "delete", costCategory: "free", affectedEntityIds: ids, preview: true, steps: [step("remove", "editEntities", `Removing ${ids.length} object${ids.length > 1 ? "s" : ""}`, { edits: [{ target: "selected", delete: true }] })] });
+  }
+
+  // Towers beside the gate (room for horses) -> composePrefab with a gap constraint (repairable).
+  if (/\btowers?\b/.test(text) && /\b(gate|entrance|beside|either side|both sides)\b/.test(text)) {
+    const n = Math.max(2, countIn(text, /towers?/, 2));
+    const minGap = /\bhorses?|carts?|wagons?|room\b/.test(text) ? 4 : 2;
+    const base = castleId ? "tag:castle#entrance" : at;
+    void castleComing;
+    const parts = Array.from({ length: Math.min(n, 4) }, (_, k) => ({ key: k === 0 ? "left" : k === 1 ? "right" : `t${k + 1}`, kind: "tower", params: { height: 9 }, offset: { x: (k % 2 === 0 ? -1 : 1) * 2.5 * (1 + Math.floor(k / 2)), y: 0, z: castleId ? -4 : 0 }, yawDeg: 0 }));
+    const steps = [
+      step("towers", "composePrefab", `Placing ${parts.length} little towers beside the gate`, {
+        name: "Gate towers",
+        parts,
+        gaps: [{ a: "left", b: "right", minGap }],
+        place: castleId ? { at: base, faceToward: "tag:castle" } : { at: base },
+      }),
+    ];
+    if (castleId) steps.push(step("check-gate", "simulate", "Checking horses can still get through the gate", { test: "entranceUsable", subject: `entity:${castleId}`, include: ["towers"], anchor: "entrance", length: 14, halfWidth: minGap / 2 }, ["towers"]));
+    return plan({ reply: `Adding ${parts.length} small towers beside the gate, leaving at least ${minGap} m between them.`, intent: "build", produces: ["towers"], successConditions: [`gap between the towers >= ${minGap} m`, ...(castleId ? ["castle entrance stays usable"] : [])], steps });
+  }
+
+  if (/\b(forest|trees|woods)\b/.test(text)) {
+    const variant = /\boak\b/.test(text) ? "oak" : /\bbirch\b/.test(text) ? "birch" : /\bpalm\b/.test(text) ? "palm" : "pine";
+    const count = /\bsmall|few\b/.test(text) ? 20 : 48;
+    const around = aroundCastle ? "tag:castle" : at;
+    const waitFor = aroundCastle && !castleId ? "castle" : null;
+    const steps = [
+      step("forest", "scatterInstances", `Planting about ${count} ${variant} trees${aroundCastle ? " around the castle" : ""}`, {
+        prototypes: [{ kind: "plant", params: { variant }, weight: 3 }, { kind: "plant", params: { variant: "bush" }, weight: 1 }],
+        around,
+        radius: aroundCastle ? 70 : 30,
+        innerRadius: aroundCastle ? 34 : 0,
+        count,
+        minSpacing: 4,
+        keepEntrancesClear: true,
+        corridorWidth: 3,
+        name: aroundCastle ? "Castle forest" : "Forest",
+      }, [], waitFor),
+    ];
+    if (aroundCastle) steps.push(step("check-entrance", "simulate", "Checking the castle entrance is still clear", { test: "entranceUsable", subject: "tag:castle", include: ["forest"], anchor: "entrance", length: 20, halfWidth: 2 }, ["forest"]));
+    return plan({ reply: `Planting a ${variant} forest${aroundCastle ? " around the castle, keeping the entrance clear" : ""}.`, intent: "build", costCategory: "standard", produces: ["forest"], successConditions: aroundCastle ? ["castle entrance not blocked by trees"] : [], steps });
+  }
+
+  const custom = /\b(?:generate|sculpt)\s+(?:a\s+)?(?:custom\s+)?(?:3d\s+)?(?:model\s+of\s+)?(?:an?\s+)?(.{2,80}?)\s*$/.exec(text);
+  if (custom) {
+    const subject = custom[1]!.replace(/\b(here|there)\b/g, "").trim() || "statue";
+    const rideable = /\b(ride|rideable|mount)\b/.test(text);
+    return plan({
+      reply: rideable ? `Making a rideable ${subject}.` : `Generating a custom 3D model of ${subject}.`,
+      intent: "build",
+      costCategory: "expensive",
+      produces: ["model"],
+      steps: [step("model", "generateModel", "Generating a custom 3D model", { prompt: subject.replace(/\b(that i can ride|i can ride|rideable)\b/g, "").trim() || subject, targetHeight: 3, rideable, place: { at } })],
+    });
+  }
+
+  if (/\bdragon\b/.test(text)) {
+    const near = aroundCastle || /\bcastle\b/.test(text);
+    const waitFor = near && !castleId ? "castle" : null;
+    return plan({
+      reply: near ? "Placing a rideable dragon next to the castle." : "Placing a rideable dragon.",
+      intent: "build",
+      produces: ["dragon"],
+      steps: [step("dragon", "placePrefab", near ? "Placing a dragon beside the castle" : "Placing a dragon", { prefab: "dragon", place: near ? { at: "tag:castle", relation: "rightOf", distance: 45 } : { at }, name: "Dragon" }, [], waitFor)],
+    });
+  }
+
+  if (/\b(chests?|treasure)\b/.test(text)) {
+    const count = countIn(text, /(?:treasure\s+)?chests?/, 3);
+    return plan({ reply: `Placing ${count} treasure chest${count > 1 ? "s" : ""}.`, intent: "build", produces: ["chests"], steps: [step("chests", "placePrefab", `Placing ${count} treasure chests`, { prefab: "treasure-chest", place: { at }, count, spacing: 3, name: "Treasure chest" })] });
+  }
+
+  if (/\bcastle\b/.test(text) && /\b(build|make|create|add|put|place|castle on|a castle)\b/.test(text)) {
+    const where = selectedCount && !hasHit ? "selection" : hasHit ? "hit" : "landmark:hilltop";
+    return plan({
+      reply: "Building a castle there and checking its entrance is usable.",
+      intent: "build",
+      costCategory: "standard",
+      produces: ["castle"],
+      successConditions: ["castle sits on the ground", "entrance usable"],
+      steps: [
+        step("castle", "generateStructure", "Building a castle", { kind: "castle", params: {}, place: { at: where, faceToward: "player" }, name: "Castle", levelGround: true }),
+        step("check-entrance", "simulate", "Checking the castle entrance is usable", { test: "entranceUsable", subject: "castle", anchor: "entrance", length: 16, halfWidth: 2 }, ["castle"]),
+      ],
+    });
+  }
+
+  const kind = /\b(house|cottage|tower|bridge|windmill|tavern|shop|farm|well|fountain)\b/.exec(text)?.[1];
+  if (kind && /\b(build|make|create|add|put|place)\b/.test(text)) {
+    const recipe = ["house", "tower", "bridge", "farm"].includes(kind);
+    return plan({
+      reply: `Building a ${kind} ${hasHit ? "where you pointed" : "here"}.`,
+      intent: "build",
+      produces: [kind],
+      steps: [recipe ? step(kind, "generateStructure", `Building a ${kind}`, { kind, params: {}, place: { at } }) : step(kind, "placePrefab", `Placing a ${kind}`, { prefab: kind, place: { at } })],
+    });
+  }
+
+  if (/\b(night|sunset|evening)\b/.test(text)) {
+    return plan({ reply: "Turning it to evening.", intent: "environment", costCategory: "free", steps: [step("sky", "setEnvironment", "Changing the time of day", { changes: [{ field: "timeOfDay", value: /\bnight\b/.test(text) ? 22 : 19 }] })] });
+  }
+
+  return plan({
+    reply: "What would you like me to build or change? For example: a castle here, a forest around it, or paint the selected tower blue.",
+    intent: "clarify",
+    costCategory: "free",
+    clarification: "What would you like me to build or change?",
+    steps: [],
+  });
+}
+
+/** Fixture handler for the planning turn: reads landmarks through the real tool path, then plans. */
+export function fixturePlanner(i: FixturePlanInput): FixtureHandler<Plan> {
+  return async (io) => {
+    await io.callTools([{ name: "inspectWorld", input: { query: "landmarks", near: null, radius: null } }]);
+    return fixturePlan(i);
+  };
+}
+
+/** Rules standing in for the repair model: fix the actual error code. */
+export function fixtureRepair(a: { failed: PlanStep; argsJson: string; code: string; details: unknown; plan: Plan; attempt: number }): Repair {
+  let args: Record<string, unknown>;
+  try {
+    args = JSON.parse(a.argsJson) as Record<string, unknown>;
+  } catch {
+    return { action: "abort", stepId: a.failed.id, argsJson: a.argsJson, reason: "the step arguments were unreadable" };
+  }
+  if (a.code === "gapViolation" && Array.isArray(args.parts)) {
+    const gaps = (args.gaps as Array<{ minGap: number }> | undefined) ?? [];
+    const minGap = Math.max(1, ...gaps.map((g) => g.minGap));
+    const parts = (args.parts as Array<{ offset?: { x: number; y?: number; z: number } }>).map((p) => {
+      const o = p.offset ?? { x: 0, y: 0, z: 0 };
+      const sx = Math.sign(o.x) || 0;
+      return { ...p, offset: { ...o, x: o.x + sx * (minGap / 2 + 1.5) } };
+    });
+    return { action: "retry", stepId: a.failed.id, argsJson: JSON.stringify({ ...args, parts }), reason: `moved the parts apart to keep at least ${minGap} m between them` };
+  }
+  if (a.code.startsWith("check_entranceUsable")) {
+    // The check failed because of what an included step placed: widen its clearance.
+    const target = a.plan.steps.find((s) => a.failed.dependsOn.includes(s.id) && (s.tool === "scatterInstances" || s.tool === "composePrefab"));
+    const blockers = ((a.details as { details?: { blockers?: unknown[] } } | undefined)?.details?.blockers ?? []).length;
+    const structure = a.plan.steps.find((s) => a.failed.dependsOn.includes(s.id) && s.tool === "generateStructure");
+    if (!target && structure && blockers === 0) {
+      // Nothing blocks the corridor but it cannot be walked (steep approach): turn the structure.
+      const t = JSON.parse(structure.argsJson) as { place?: Record<string, unknown> };
+      const { faceToward: _f, ...place } = t.place ?? { at: "hit" };
+      return { action: "retry", stepId: structure.id, argsJson: JSON.stringify({ ...t, place: { ...place, yawDeg: (Number(place.yawDeg ?? 0) + 90) % 360 } }), reason: "turned it so the entrance faces gentler ground" };
+    }
+    if (target) {
+      const t = JSON.parse(target.argsJson) as Record<string, unknown>;
+      if (target.tool === "scatterInstances") {
+        const next = { ...t, corridorWidth: Math.min(30, Number(t.corridorWidth ?? 3) * 2 + 1), innerRadius: Math.min(399, Number(t.innerRadius ?? 0) + 6) };
+        return { action: "retry", stepId: target.id, argsJson: JSON.stringify(next), reason: "cleared a wider path in front of the entrance" };
+      }
+      const parts = (t.parts as Array<{ offset?: { x: number; y?: number; z: number } }>).map((p) => ({ ...p, offset: { ...(p.offset ?? { x: 0, z: 0 }), x: (p.offset?.x ?? 0) * 1.5 } }));
+      return { action: "retry", stepId: target.id, argsJson: JSON.stringify({ ...t, parts }), reason: "moved the towers further apart to keep the gate usable" };
+    }
+    return { action: "skip", stepId: a.failed.id, argsJson: a.argsJson, reason: "the entrance check could not be satisfied automatically" };
+  }
+  if (a.code === "placementOverlap" || a.code === "outsideTerrain") {
+    const place = (args.place as Record<string, unknown> | undefined) ?? { at: "hit" };
+    return { action: "retry", stepId: a.failed.id, argsJson: JSON.stringify({ ...args, place: { ...place, relation: "near", distance: Number(place.distance ?? 0) + 15 } }), reason: "moved it a little to find a clear spot" };
+  }
+  if ((a.code === "placementFailed" || a.code === "budgetExceeded" || a.code === "triangleBudget") && typeof args.count === "number") {
+    return { action: "retry", stepId: a.failed.id, argsJson: JSON.stringify({ ...args, count: Math.max(1, Math.floor((args.count as number) / 2)), minSpacing: Math.max(0.5, Number(args.minSpacing ?? 3) * 0.75) }), reason: "placed fewer items so they fit" };
+  }
+  return { action: "abort", stepId: a.failed.id, argsJson: a.argsJson, reason: `could not fix ${a.code} automatically` };
+}

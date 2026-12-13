@@ -44,6 +44,10 @@ export interface ServerConfig {
     provider: AiProvider;
     explicit: boolean;
     model: string | null;
+    /** Agents: cheaper/faster model for simple edits, repairs and summaries (AI_FAST_MODEL). */
+    fastModel: string | null;
+    /** Agents: planning effort (AI_EFFORT); null = orchestrator default. */
+    effort: "low" | "medium" | "high" | "xhigh" | "max" | null;
     anthropicApiKey: string | null;
     openaiApiKey: string | null;
   };
@@ -263,6 +267,8 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
       provider: aiProvider,
       explicit: e.AI_PROVIDER !== undefined,
       model: e.AI_MODEL ?? null,
+      fastModel: e.AI_FAST_MODEL ?? null,
+      effort: e.AI_EFFORT ?? null,
       anthropicApiKey: e.ANTHROPIC_API_KEY ?? null,
       openaiApiKey: e.OPENAI_API_KEY ?? null,
     },

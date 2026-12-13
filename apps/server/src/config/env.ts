@@ -46,6 +46,10 @@ export const EnvSchema = z.object({
 
   AI_PROVIDER: z.enum(["fixture", "anthropic", "openai"]).optional(),
   AI_MODEL: z.string().optional(),
+  // --- agents (src/ai, src/orchestrator): cheaper/faster model for simple edits, repairs and summaries.
+  AI_FAST_MODEL: z.string().optional(),
+  AI_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+  // --- end agents
   ANTHROPIC_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
 

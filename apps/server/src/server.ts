@@ -15,6 +15,9 @@ import { defaultDiskRoot, DiskWorldStorage } from "./storage/disk-storage.js";
 import type { WorldStorage } from "./storage/world-storage.js";
 import { ServerPrefabs } from "./world/prefabs.js";
 import type { WorldCreatedHook } from "./world/starter.js";
+// --- agents (src/orchestrator)
+import { type AgentRuntime, type AgentRuntimeOptions, createAgentRuntime } from "./orchestrator/index.js";
+// --- end agents
 
 export interface RunningServer {
   app: App;
@@ -64,6 +67,9 @@ export interface WorldAppOptions extends CreateAppOptions {
   registry?: Partial<Omit<RegistryOptions, "db" | "storage" | "logger" | "prefabs">>;
   rooms?: Partial<RoomRuntimeConfig> | false;
   onWorldCreated?: WorldCreatedHook;
+  // --- agents: personal agent runtime (orchestrator + /api/worlds/:id/jobs routes); omitted/false = off.
+  agents?: AgentRuntimeOptions | false;
+  // --- end agents
 }
 
 export interface WorldApp {
@@ -71,6 +77,9 @@ export interface WorldApp {
   server: http.Server;
   services: WorldServices;
   rooms: RoomsHandle | null;
+  // --- agents
+  agents: AgentRuntime | null;
+  // --- end agents
   /** Stop rooms (notify + flush + 4001), close branches (release leases), flush the storage audit trail. */
   stopWorld(): Promise<void>;
 }
@@ -91,9 +100,25 @@ export async function createWorldApp(o: WorldAppOptions): Promise<WorldApp> {
     rooms: null,
     ...(o.onWorldCreated ? { onWorldCreated: o.onWorldCreated } : {}),
   };
+  // --- agents: runtime composed here; routes via extend, world-created hook chained after any caller hook.
+  const agents = o.agents ? createAgentRuntime({ config: o.config, db: o.db, logger: o.logger, services, options: o.agents }) : null;
+  if (agents) {
+    const prev = services.onWorldCreated;
+    services.onWorldCreated = async (w, prompt) => {
+      await prev?.(w, prompt);
+      await agents.onWorldCreated(w, prompt);
+    };
+  }
+  const extend: CreateAppOptions["extend"] = agents
+    ? (x, ctx) => {
+        o.extend?.(x, ctx);
+        agents.extend(x, ctx);
+      }
+    : o.extend;
+  // --- end agents
   const app = createApp(
     { config: o.config, db: o.db, logger: o.logger, storage: o.storage, services, ...(o.rateLimits ? { rateLimits: o.rateLimits } : {}), ...(o.now ? { now: o.now } : {}) },
-    { extend: o.extend },
+    { extend },
   );
   const server = app.createHttpServer();
   let rooms: RoomsHandle | null = null;
@@ -107,8 +132,10 @@ export async function createWorldApp(o: WorldAppOptions): Promise<WorldApp> {
     server,
     services,
     rooms,
+    agents,
     stopWorld() {
       stopping ??= (async () => {
+        await agents?.stop().catch((err: unknown) => o.logger.warn("agent runtime stop failed", { err })); // --- agents
         await rooms?.shutdown().catch((err: unknown) => o.logger.warn("room shutdown failed", { err }));
         await registry.closeAll().catch((err: unknown) => o.logger.warn("branch close failed", { err }));
         await o.storage.recorder.close();
@@ -131,6 +158,8 @@ export async function startServer(
     storage?: WorldStorage;
     rooms?: Partial<RoomRuntimeConfig> | false;
     onWorldCreated?: WorldCreatedHook;
+    /** Personal agents (default on with world storage; false disables). */
+    agents?: AgentRuntimeOptions | false;
     beforeListen?: (server: http.Server, app: App) => void | Promise<void>;
   } = {},
 ): Promise<RunningServer> {
@@ -157,6 +186,7 @@ export async function startServer(
         extend: options.extend,
         ...(options.rooms !== undefined ? { rooms: options.rooms } : {}),
         ...(options.onWorldCreated ? { onWorldCreated: options.onWorldCreated } : {}),
+        agents: options.agents ?? {}, // --- agents
       });
       app = world.app;
       server = world.server;
