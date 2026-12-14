@@ -72,6 +72,7 @@ const CATEGORY: Record<string, JobFailureCategory> = {
   noRideablePrefab: "notFound",
   nothingToTarget: "notFound",
   dependencyMissing: "missingDependency",
+  missingDependency: "missingDependency",
   highCostConfirmationRequired: "needsConfirmation",
   dailySpendUser: "budget",
   dailySpendGlobal: "budget",
@@ -141,6 +142,8 @@ export function humanFailureMessage(code: string, message: string, details?: unk
     case "notFound":
       return "I couldn't find what that refers to. Point at it or select it, then ask again.";
     case "missingDependency": {
+      if (/image-to-3d/i.test(message)) return "Turning a picture into 3D needs the Meshy asset provider (ASSET_PROVIDER=meshy), which this server doesn't have. Nothing in your world changed.";
+      if (/reference image is no longer stored/i.test(message)) return "Your picture is no longer stored. Attach it again and retry. Nothing in your world changed.";
       const tag = /nothing tagged '([a-z0-9 -]{1,32})' exists/i.exec(message)?.[1];
       return tag ? `There's no ${tag} here yet and nobody is building one. Nothing in your world changed.` : GENERIC_FAILURE;
     }

@@ -23,7 +23,11 @@ const children: ChildProcess[] = [];
 let stopping = false;
 
 function run(name: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, onLine?: (line: string) => void): ChildProcess {
-  const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  // windowsHide: never open a console window. The extra inherited fd (our stderr as the child's fd 3,
+  // unused by it) keeps the children on OUR console: with no inherited stdio, Windows would give each a
+  // separate hidden console, Ctrl+C would no longer reach tsx's server process (it would outlive us,
+  // with its PostgreSQL) and stop() could only hard-kill the direct child.
+  const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "pipe", 2], windowsHide: true });
   children.push(child);
   const pipe = (stream: NodeJS.ReadableStream, out: NodeJS.WriteStream) => {
     let buf = "";

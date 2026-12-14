@@ -30,8 +30,10 @@ import {
   assertToolSet,
   emptyUsage,
   executeToolCalls,
+  imagePlaceholder,
   parseFinalOutput,
   renderUserTurn,
+  turnImage,
   turnSignal,
 } from "./provider.js";
 import { toOpenAIFunctionParameters, toOpenAITextSchema } from "./schema.js";
@@ -85,13 +87,22 @@ export class OpenAIProvider implements AgentProvider {
     const promptCacheKey = "bp-" + createHash("sha256").update(req.system).update(JSON.stringify(tools)).digest("hex").slice(0, 32);
 
     const lastUser = req.messages.map((m) => m.role).lastIndexOf("user");
-    const input: ResponseInputItem[] = req.messages.map((m, i) => ({
-      role: m.role,
-      content: i === lastUser ? renderUserTurn(req.context, m.text) : m.text,
-    }));
+    // At most one image per request (the first in-bounds image of the last user message).
+    const img = turnImage(req.messages);
+    const toInput = (redact: boolean): ResponseInputItem[] =>
+      req.messages.map((m, i) => {
+        const text = i === lastUser ? renderUserTurn(req.context, m.text) : m.text;
+        if (!img || i !== img.index) return { role: m.role, content: text };
+        const image = redact
+          ? { type: "input_text" as const, text: imagePlaceholder(img.image) }
+          : { type: "input_image" as const, detail: "auto" as const, image_url: `data:${img.image.mime};base64,${Buffer.from(img.image.bytes).toString("base64")}` };
+        return { role: "user" as const, content: [image, { type: "input_text" as const, text }] };
+      });
+    const input: ResponseInputItem[] = toInput(false);
 
     const transcript: TranscriptEntry[] = [
-      { kind: "request", iteration: 0, body: { model: req.model ?? this.model, instructions: req.system, tools: tools.map((t) => t.name), output: req.output.name, input: structuredClone(input) } },
+      // Images become a "[image <mime>, <n> bytes]" placeholder: transcripts never hold image data.
+      { kind: "request", iteration: 0, body: { model: req.model ?? this.model, instructions: req.system, tools: tools.map((t) => t.name), output: req.output.name, input: toInput(true) } },
     ];
     const toolCalls: ToolCallRecord[] = [];
     const requestIds: string[] = [];

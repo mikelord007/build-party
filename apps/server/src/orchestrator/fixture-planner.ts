@@ -45,6 +45,8 @@ export interface FixturePlanInput {
   view: WorldView;
   /** Tags produced by unfinished jobs in this world (cross-job dependencies). */
   inProduction: string[];
+  /** The player attached a reference image to this request. */
+  referenceImage?: boolean;
 }
 
 function plan(p: Partial<Plan> & Pick<Plan, "reply" | "intent" | "steps">): Plan {
@@ -65,6 +67,30 @@ export function fixturePlan(i: FixturePlanInput): Plan {
 
   if (/\bundo\b|\btake (?:that|it) back\b|\brevert\b/.test(text)) {
     return plan({ reply: "Undoing my last change.", intent: "undo", costCategory: "free", steps: [step("undo", "undoLastJob", "Undoing my last change", { count: 1 })] });
+  }
+
+  // Image-to-3D: a picture is attached and the request asks to make it (into) 3D / a model.
+  if (i.referenceImage && /\b(3d|model|picture|photo|image|drawing|sketch)\b/.test(text)) {
+    return plan({
+      reply: "Turning your picture into a 3D model.",
+      intent: "build",
+      costCategory: "expensive",
+      produces: ["model"],
+      steps: [step("model", "generateModel", "Turning your picture into a 3D model", { prompt: "model from the player's picture", targetHeight: 3, rideable: false, place: { at }, referenceImage: "job" })],
+    });
+  }
+
+  // Alternate worlds: "make this world sci-fi", "underwater version", "turn it into a winter world".
+  const theme = rethemeTarget(text);
+  if (theme) {
+    const name = theme === "scifi" ? "sci-fi" : theme;
+    const target = selectedCount && /\b(this|these|selected|it)\b/.test(text) && !/\b(world|island|everything|whole|version)\b/.test(text) ? "selected" : "all";
+    return plan({
+      reply: `Making ${target === "all" ? "an alternate " + name + " version of this world: same layout, new look" : `the selection ${name}`}.`,
+      intent: "edit",
+      costCategory: "cheap",
+      steps: [step("retheme", "retheme", `Turning ${target === "all" ? "the world" : "the selection"} ${name}`, { theme, target, environment: target === "all" })],
+    });
   }
 
   const colour = Object.keys(COLOURS).find((c) => new RegExp(`\\b${c}\\b`).test(text));
@@ -214,6 +240,30 @@ export function fixturePlan(i: FixturePlanInput): Plan {
 const CREATURES = ["dragon", "horse", "whale", "kart"] as const;
 type V3 = [number, number, number];
 
+/**
+ * The theme of an alternate-world request, or null. Needs a theme word AND a "make it / version /
+ * turn into" verb, so "build a sci-fi tower" stays a build.
+ */
+export function rethemeTarget(text: string): "medieval" | "scifi" | "underwater" | "tropical" | "winter" | null {
+  const t = text.toLowerCase();
+  const theme = /\b(sci-?fi|science fiction|futuristic|space ?age)\b/.test(t)
+    ? "scifi"
+    : /\b(underwater|under the sea|undersea|sunken)\b/.test(t)
+      ? "underwater"
+      : /\b(tropical|jungle)\b/.test(t)
+        ? "tropical"
+        : /\b(winter|wintry|snowy version|frozen version)\b/.test(t)
+          ? "winter"
+          : /\b(medieval|back to normal|original look)\b/.test(t)
+            ? "medieval"
+            : null;
+  if (!theme) return null;
+  const asks = /\b(make|turn|transform|convert|change|reskin|re-?theme)\b[^.]*\b(world|island|everything|it|this|these|whole|place|selected|selection)\b/.test(t) || /\b(version|alternate|alternative world|remix)\b/.test(t) || /\bre-?theme\b/.test(t);
+  if (!asks) return null;
+  if (/\b(build|add|place|plant|put|create)\b/.test(t) && !/\b(world|version|everything)\b/.test(t)) return null;
+  return theme;
+}
+
 function numberIn(text: string, re: RegExp): number | null {
   const m = re.exec(text);
   if (!m) return null;
@@ -248,7 +298,7 @@ export function spreadPoints(v: WorldView, centre: readonly number[], n: number,
 }
 
 /** A track centre near `from` whose whole loop (radius `r`) stays on gentle, dry ground. */
-function trackSite(v: WorldView, from: readonly number[], r: number): V3 | null {
+export function trackSite(v: WorldView, from: readonly number[], r: number): V3 | null {
   const sea = v.terrain.heightfield.seaLevel;
   const half = v.terrain.heightfield.size / 2 - 8;
   let best: { p: V3; score: number } | null = null;
@@ -438,7 +488,9 @@ export function fixtureRepair(a: { failed: PlanStep; argsJson: string; code: str
   }
   if (a.code === "check_reachability" || a.code === "check_trackDriveable") {
     // Move the unreachable targets of the included placement step to walkable ground near the spawn.
-    const rows = ((a.details as { details?: unknown } | undefined)?.details ?? []) as Array<{ id?: string; reachable?: boolean }>;
+    // reachability reports one row per target; trackDriveable reports an object (no rows).
+    const raw = (a.details as { details?: unknown } | undefined)?.details;
+    const rows = (Array.isArray(raw) ? raw : []) as Array<{ id?: string; reachable?: boolean }>;
     const bad = rows.filter((r) => r.reachable === false).map((r) => r.id ?? "");
     const placer = a.plan.steps.find((s) => a.failed.dependsOn.includes(s.id) && s.tool === "placePrefab");
     if (placer && bad.length) {

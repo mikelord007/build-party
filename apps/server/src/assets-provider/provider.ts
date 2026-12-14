@@ -20,10 +20,18 @@ import { MeshyClient, MeshyError, type TaskRecord, type TaskStore } from "./mesh
 
 export type AssetProviderId = "procedural" | "meshy";
 
+/** Reference picture for image-to-3D (bytes already type-checked by magic bytes at upload). */
+export interface GenerateModelImage {
+  bytes: Uint8Array;
+  mime: "image/png" | "image/jpeg" | "image/webp";
+}
+
 export interface GenerateModelRequest {
   jobId: string;
   stepId: string;
   prompt: string;
+  /** Image-to-3D instead of text-to-3D (Meshy only; other providers fail with `missingDependency`). */
+  image?: GenerateModelImage;
   signal?: AbortSignal;
   deadlineAt: number;
   onProgress?: (fraction: number, label: string) => void;
@@ -79,7 +87,13 @@ class ProceduralAssetProvider implements AssetProvider {
   readonly id = "procedural" as const;
   readonly configured = false;
   constructor(private readonly why: string) {}
-  async generateModel(): Promise<GeneratedModel> {
+  async generateModel(req: GenerateModelRequest): Promise<GeneratedModel> {
+    if (req.image) {
+      throw new ToolError("missingDependency", `Image-to-3D needs ASSET_PROVIDER=meshy with MESHY_API_KEY set (${this.why}).`, {
+        hint: "image-to-3D is unavailable on this server: use placePrefab or generateStructure, or tell the player it needs the Meshy asset provider",
+        details: { needs: "ASSET_PROVIDER=meshy", feature: "imageTo3D" },
+      });
+    }
     throw new ToolError("providerNotConfigured", `text-to-3D is not available: ${this.why}`, {
       hint: "use placePrefab (library prefabs, rigged creatures) or generateStructure (procedural recipes)",
     });
@@ -119,8 +133,12 @@ class MeshyAssetProvider implements AssetProvider {
     const key = `meshy-${req.jobId}-${req.stepId}`;
     try {
       // Idempotent: a retry of this job/step resumes the recorded task instead of paying again.
-      const task = await client.textTo3D({ prompt: req.prompt.slice(0, 600), should_texture: true, target_formats: ["glb"], target_polycount: 20_000, origin_at: "bottom", moderation: true }, key, req.signal);
-      req.onProgress?.(0.05, "3D model requested");
+      // Image-to-3D sends the picture inline as a base64 data URI in `image_url` (no public URL of
+      // ours is exposed); the client keeps the data URI out of the persisted idempotency fingerprint.
+      const task = req.image
+        ? await client.imageTo3D({ image_url: `data:${req.image.mime};base64,${Buffer.from(req.image.bytes.buffer, req.image.bytes.byteOffset, req.image.bytes.byteLength).toString("base64")}`, should_texture: true, target_formats: ["glb"], target_polycount: 20_000 }, key, req.signal)
+        : await client.textTo3D({ prompt: req.prompt.slice(0, 600), should_texture: true, target_formats: ["glb"], target_polycount: 20_000, origin_at: "bottom", moderation: true }, key, req.signal);
+      req.onProgress?.(0.05, req.image ? "3D model requested from your picture" : "3D model requested");
       const done = await client.waitForTask(task.id, {
         deadlineAt: req.deadlineAt,
         ...(req.signal ? { signal: req.signal } : {}),

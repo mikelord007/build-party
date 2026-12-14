@@ -6,6 +6,10 @@ export const WEATHER_KINDS = ["clear", "rain", "snow", "fog"] as const;
 export const WeatherKind = z.enum(WEATHER_KINDS);
 export type WeatherKind = z.infer<typeof WeatherKind>;
 
+/** World palette themes (the same ids as @buildparty/procgen `THEMES`). */
+export const WORLD_THEMES = ["medieval", "scifi", "underwater", "tropical", "winter"] as const;
+export type WorldTheme = (typeof WORLD_THEMES)[number];
+
 export const Environment = z.strictObject({
   schemaVersion: z.literal(1),
   /** Hours in [0, 24). 12 = noon. */
@@ -40,6 +44,13 @@ export const Environment = z.strictObject({
    * while the weather is snow at intensity >= 0.5 (the simulation's rule); `true`/`false` force it.
    */
   lakeFrozen: z.union([z.boolean(), z.literal("auto")]).optional(),
+  /**
+   * Additive: palette theme of the world (procgen theme ids). Set by world creation and by the agent's
+   * `retheme` tool; absent = medieval. Renderers may tint terrain / water by it.
+   */
+  theme: z.enum(WORLD_THEMES).optional(),
+  /** Additive: water surface colour; absent = the renderer's default for the theme. */
+  waterColour: Colour.optional(),
 });
 export type Environment = z.infer<typeof Environment>;
 

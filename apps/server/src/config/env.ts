@@ -42,14 +42,16 @@ export const EnvSchema = z.object({
   STORAGE_PROVIDER: z.enum(["local", "archil"]).optional(),
   ARCHIL_API_KEY: z.string().optional(),
   ARCHIL_REGION: z.string().optional(),
-  STORAGE_GATEWAY_URL: z.url().optional(),
-  WORKER_IMAGE: z.string().optional(),
+  // STORAGE_GATEWAY_URL and WORKER_IMAGE were removed: nothing read them (the asset gateway runs
+  // in-process at /api/assets; tool workers run in-process / Archil sandboxes, not a container image).
 
   AI_PROVIDER: z.enum(["fixture", "anthropic", "openai"]).optional(),
   AI_MODEL: z.string().optional(),
   // --- agents (src/ai, src/orchestrator): cheaper/faster model for simple edits, repairs and summaries.
   AI_FAST_MODEL: z.string().optional(),
   AI_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+  /** Send the latest renderPreview PNG to the model in repair turns (default: on for anthropic). */
+  AI_SEND_PREVIEWS: bool.optional(),
   // --- end agents
   ANTHROPIC_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),

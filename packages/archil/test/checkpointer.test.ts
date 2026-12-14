@@ -10,7 +10,7 @@ import { delimiter, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ArchilCliCheckpointer, createOperationLog, defaultKeepWarmMs, markerSteps } from "../src/index.js";
 
-const sh = spawnSync("sh", ["-c", "printf ok"], { encoding: "utf8" });
+const sh = spawnSync("sh", ["-c", "printf ok"], { encoding: "utf8", windowsHide: true });
 const hasSh = sh.status === 0 && sh.stdout === "ok";
 
 let dir: string;

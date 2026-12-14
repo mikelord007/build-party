@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "customConditions": ["@buildparty/source"],
+    "types": ["node"],
+    "typeRoots": ["../apps/server/node_modules/@types"]
+  },
+  "include": ["serve.ts", "share.ts", "share-lib.ts", "link-preview.ts", "front-door-config.ts"]
+}

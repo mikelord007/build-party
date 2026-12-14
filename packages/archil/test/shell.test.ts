@@ -33,7 +33,7 @@ const HOSTILE = [
 ];
 
 /** `sh` is available on Linux/macOS and with Git for Windows; skip otherwise. */
-const sh = spawnSync("sh", ["-c", "printf ok"], { encoding: "utf8" });
+const sh = spawnSync("sh", ["-c", "printf ok"], { encoding: "utf8", windowsHide: true });
 const hasSh = sh.status === 0 && sh.stdout === "ok";
 
 describe("POSIX quoting (the one audited function)", () => {
@@ -53,7 +53,7 @@ describe("POSIX quoting (the one audited function)", () => {
   it.skipIf(!hasSh)("round-trips hostile arguments byte-for-byte through a real sh", () => {
     // printf '%s\0' prints each received argument followed by NUL: argv as the program saw it.
     const cmd = quoteArgv(["printf", "%s\\0", ...HOSTILE]);
-    const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8" });
+    const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8", windowsHide: true });
     expect(r.status).toBe(0);
     const got = r.stdout.split("\0").slice(0, -1);
     expect(got).toEqual(HOSTILE);
@@ -62,7 +62,7 @@ describe("POSIX quoting (the one audited function)", () => {
   it.skipIf(!hasSh)("no injected command runs", () => {
     const marker = `bp_injected_${Date.now()}`;
     const cmd = quoteArgv(["echo", `$(echo ${marker})`, `;echo ${marker}`, `\`echo ${marker}\``]);
-    const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8" });
+    const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8", windowsHide: true });
     // The marker appears only inside the literal (unexpanded) arguments, never on its own.
     expect(r.stdout.trim()).toBe(`$(echo ${marker}) ;echo ${marker} \`echo ${marker}\``);
   });

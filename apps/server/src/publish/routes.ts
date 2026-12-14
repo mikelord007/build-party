@@ -5,7 +5,7 @@
  *   GET  /api/worlds/:worldId/releases                 observe     releases of a world
  *   GET  /api/me/releases                              signed in   releases I published
  *   GET  /api/releases/:releaseId                      release     release card (404 when not visible)
- *   GET  /api/releases/:releaseId/thumbnail            release     thumbnail image (signed out: public releases only)
+ *   GET  /api/releases/:releaseId/thumbnail            release     thumbnail image (signed out: public + link releases)
  *   POST /api/releases/:releaseId/unpublish            world owner unpublish (files stay; play stops)
  *   POST /api/releases/:releaseId/remix                release     remix into a NEW world owned by the caller
  *   GET  /api/releases/:releaseId/lineage              release     lineage tree of the released world
@@ -138,13 +138,14 @@ export function publishRoutes(d: BranchingDeps): Router {
     res.json({ release: await dtoFor(db, row, a.user.id) });
   });
 
-  // Signed out: PUBLIC releases only (so anonymous gallery cards can show their thumbnails).
+  // Signed out: PUBLIC releases (anonymous gallery cards) and LINK releases (whoever holds the release
+  // id has the link; link-preview crawlers fetch the cover named in /play/:id's og:image). Never private.
   r.get("/releases/:releaseId/thumbnail", anonLimiter, async (req, res) => {
     let row: ReleaseRowFull;
     if (req.auth) row = await visibleRelease(String(req.params.releaseId), req.auth.user.id);
     else {
       const found = await getReleaseRow(db, String(req.params.releaseId));
-      if (!found || found.unpublishedAt || found.visibility !== "public") throw NOT_FOUND();
+      if (!found || found.unpublishedAt || (found.visibility !== "public" && found.visibility !== "link")) throw NOT_FOUND();
       row = found;
     }
     if (!row.thumbnailHash) throw new ApiError(404, "notFound", "No thumbnail.");

@@ -8,7 +8,7 @@ import "./http/context.js";
 import { ApiError, errorHandler } from "./http/errors.js";
 import { rateLimit } from "./http/rate-limit.js";
 import { cors, csrfOriginCheck, requestContext, requireJsonBody, securityHeaders } from "./http/security.js";
-import { systemRoutes } from "./system/routes.js";
+import { PUBLIC_HEALTH_PATH, publicHealthRoute, systemRoutes } from "./system/routes.js";
 import { historyRoutes } from "./worlds/history-routes.js";
 import { worldRoutes } from "./worlds/routes.js";
 
@@ -44,6 +44,10 @@ export function createApp(deps: AppDeps, options: CreateAppOptions = {}): App {
 
   app.use(requestContext(ctx.logger));
   app.use(securityHeaders(config));
+  // Front-door liveness (wildcard CORS, fixed body): before the strict allow-list so its preflight works.
+  const publicHealth = publicHealthRoute(ctx);
+  app.options(PUBLIC_HEALTH_PATH, ...publicHealth);
+  app.get(PUBLIC_HEALTH_PATH, ...publicHealth);
   app.use("/api", cors(config.allowedOrigins));
   // Immutable asset blobs: own rate limit and caching headers (mounted before the API-wide limits).
   app.use("/api/assets", assetRoutes(ctx));

@@ -1,7 +1,8 @@
 import { AVATAR_OPTIONS, DEFAULT_LIMITS, PLAYER_COLOURS } from "@buildparty/protocol";
-import { Router } from "express";
+import { type RequestHandler, Router } from "express";
 import type { ServerConfig } from "../config/config.js";
 import type { AppContext } from "../context.js";
+import { rateLimit } from "../http/rate-limit.js";
 
 const STARTED_AT = Date.now();
 
@@ -64,6 +65,35 @@ export function publicConfig(config: ServerConfig) {
     playerColours: PLAYER_COLOURS,
     avatarOptions: AVATAR_OPTIONS,
   };
+}
+
+/**
+ * `GET /api/health/public`: liveness for a separate static "front door" page (deploy/front-door) that
+ * tells visitors when this server (e.g. a PC behind a tunnel) is offline. It is the ONLY route with a
+ * wildcard `Access-Control-Allow-Origin`: it reveals nothing (fixed body, no DB, no cookies read, no
+ * credentials allowed) and is rate-limited per IP. Mounted in app.ts BEFORE the strict CORS
+ * allow-list so its preflight (`ngrok-skip-browser-warning` header) is answered here.
+ */
+export const PUBLIC_HEALTH_PATH = "/api/health/public";
+export function publicHealthRoute(ctx: AppContext): RequestHandler[] {
+  const headers: RequestHandler = (req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "ngrok-skip-browser-warning");
+      res.setHeader("Access-Control-Max-Age", "600");
+      res.status(204).end();
+      return;
+    }
+    next();
+  };
+  const limit = rateLimit(ctx.limiters.publicRead, (req) => [`health:ip:${req.ip}`]);
+  const answer: RequestHandler = (_req, res) => {
+    res.status(200).json({ ok: true, name: "Build Party" });
+  };
+  return [headers, limit, answer];
 }
 
 export function systemRoutes(ctx: AppContext): Router {

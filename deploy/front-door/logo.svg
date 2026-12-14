@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 96" role="img" aria-labelledby="bp-logo-dark-title">
+  <title id="bp-logo-dark-title">Build Party</title>
+  <desc>Build Party logo for dark backgrounds: the Snap Island symbol followed by the Build Party wordmark.</desc>
+  <g id="symbol">
+    <g id="rock">
+      <polygon id="rock-keel" points="48,81 39,94 63,88.15" fill="#4D3497" stroke="#4D3497" stroke-width="1" stroke-linejoin="round"/>
+      <polygon id="rock-left" points="13.56,63.78 48,81 39,94" fill="#8263D9" stroke="#8263D9" stroke-width="1" stroke-linejoin="round"/>
+      <polygon id="rock-right" points="48,81 82.44,63.78 63,88.15" fill="#6A4CC2" stroke="#6A4CC2" stroke-width="1" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-b">
+      <polygon id="piece-b-side" points="89,47.5 64.19,59.9 64.19,69.9 89,57.5" fill="#0A7269" stroke="#0A7269" stroke-width="1.6" stroke-linejoin="round"/>
+      <polygon id="piece-b-top" points="48,27 89,47.5 64.19,59.9 45.13,50.37 56.61,44.63 34.68,33.66" fill="#16B8A6" stroke="#16B8A6" stroke-width="1.6" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-a">
+      <polygon id="piece-a-side-left" points="7,47.5 48,68 48,78 7,57.5" fill="#E04E2E" stroke="#E04E2E" stroke-width="1.6" stroke-linejoin="round"/>
+      <polygon id="piece-a-side-right" points="61.33,61.34 48,68 48,78 61.33,71.34" fill="#B93A20" stroke="#B93A20" stroke-width="1.6" stroke-linejoin="round"/>
+      <polygon id="piece-a-top" points="31.81,35.1 50.87,44.63 39.39,50.37 61.33,61.34 48,68 7,47.5" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="1.6" stroke-linejoin="round"/>
+    </g>
+    <g id="pennant">
+      <rect id="pennant-pole" x="53.18" y="9.61" width="4.4" height="27" rx="2.2" fill="#FFC24B"/>
+      <polygon id="pennant-flag" points="59.08,10.11 80.08,18.11 59.08,26.11" fill="#FFC24B" stroke="#FFC24B" stroke-width="1.6" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <!-- Wordmark: custom monoline lettering stored as stroked paths. No font is needed. -->
+  <g id="wordmark" transform="translate(112 30) scale(0.62)" fill="none" stroke="#FFF6E9" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <g id="word-1-build">
+      <path id="w1-1-B" transform="translate(0 0)" d="M0 0V60M0 0H13a15 15 0 0 1 0 30H0M0 30H16a15 15 0 0 1 0 30H0"/>
+      <path id="w1-2-u" transform="translate(50.5 0)" d="M0 20V45a15 15 0 0 0 30 0V20M30 20V60"/>
+      <path id="w1-3-i" transform="translate(101 0)" d="M0 22V60"/>
+      <path id="w1-3-i-dot" transform="translate(101 0)" d="M0 -4.1L7.6 3.5L0 11.1L-7.6 3.5Z" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="2.4"/>
+      <path id="w1-4-l" transform="translate(121.5 0)" d="M0 0V51a9 9 0 0 0 9 9"/>
+      <path id="w1-5-d" transform="translate(150 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 0V60"/>
+    </g>
+    <g id="word-2-party">
+      <path id="w2-1-P" transform="translate(221 0)" d="M0 60V0H13a17 17 0 0 1 0 34H0"/>
+      <path id="w2-2-a" transform="translate(268.5 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 20V60"/>
+      <path id="w2-3-r" transform="translate(322 0)" d="M0 20V60M0 37a17 17 0 0 1 17-17"/>
+      <path id="w2-4-t" transform="translate(353.5 0)" d="M9 5V49a11 11 0 0 0 11 11h2M0 20H21"/>
+      <path id="w2-5-y" transform="translate(393 0)" d="M0 20V43a15 15 0 0 0 30 0V20M30 20V64a14 14 0 0 1-14 14H9"/>
+    </g>
+  </g>
+</svg>

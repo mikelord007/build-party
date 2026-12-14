@@ -32,7 +32,8 @@ import type { EntitiesDoc, RunToolResult, ToolArgs, ToolName } from "@buildparty
 import { z } from "zod";
 import type { AnyToolSpec } from "../ai/provider.js";
 import { ToolError } from "../ai/provider.js";
-import type { AssetProvider } from "../assets-provider/provider.js";
+import type { AssetProvider, GenerateModelImage } from "../assets-provider/provider.js";
+import type { ReferenceImageRef } from "./reference-images.js";
 import type { ServerPrefabs } from "../world/prefabs.js";
 import type { BehaviourCompiler } from "./behaviour.js";
 import { behaviourReadTools, decodeDocChanges, docChanges, expandTemplateInput, type TemplateInput } from "./behaviour-tools.js";
@@ -41,6 +42,7 @@ import { obstaclesFromWorld } from "@buildparty/simulation";
 import { type StepAnchorInfo, WorldView, aabbUnion } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
 import { alternativesFor } from "../alternatives/registry.js"; // --- branching/alternatives
+import { rethemeExec } from "./retheme.js";
 
 type V3 = [number, number, number];
 type Box = { min: V3; max: V3 };
@@ -100,6 +102,8 @@ export interface ExecCtx {
   signal: AbortSignal;
   deadlineAt: number;
   lastJob: { jobId: string; roots: string[]; inverse: Change[] } | null;
+  /** The reference image the player attached to this job (image-to-3D), if any. */
+  referenceImage?: ReferenceImageRef | null;
   progress(fraction: number, label: string | null): void;
 }
 
@@ -525,6 +529,22 @@ const placePrefab: Exec<"placePrefab"> = async (a, ctx) => {
   return out;
 };
 
+/** The job's own reference image ("job" or its hash; nothing else may be named) read from the world disk. */
+async function referenceImageBytes(want: string, ctx: ExecCtx): Promise<GenerateModelImage> {
+  const ref = ctx.referenceImage;
+  if (!ref) throw new ToolError("invalidInput", "no reference image is attached to this request", { hint: "drop referenceImage and describe the model in prompt" });
+  if (want !== "job" && want !== ref.hash) throw new ToolError("invalidInput", 'referenceImage must be "job" (the picture attached to this request)', { hint: 'use referenceImage:"job"' });
+  if (ctx.assets.id !== "meshy" || !ctx.assets.configured) {
+    // Fail before reading the bytes: only the Meshy provider can turn a picture into a model.
+    return { bytes: new Uint8Array(0), mime: ref.mime };
+  }
+  try {
+    return { bytes: await ctx.disk.getBlob(ref.hash, ref.blobKind), mime: ref.mime };
+  } catch {
+    throw new ToolError("missingDependency", "the attached reference image is no longer stored; upload it again", { details: { feature: "imageTo3D" } });
+  }
+}
+
 const generateModel: Exec<"generateModel"> = async (a, ctx) => {
   if (a.rideable) {
     // A generated static mesh is never rideable: use a rigged library creature/vehicle instead.
@@ -536,7 +556,8 @@ const generateModel: Exec<"generateModel"> = async (a, ctx) => {
     return out;
   }
   const pl0 = ctx.view.resolvePlacement(a.place, { footprintRadius: a.targetHeight * 0.6 + 1 });
-  const model = await ctx.assets.generateModel({ jobId: ctx.job.jobId, stepId: ctx.stepId, prompt: a.prompt, signal: ctx.signal, deadlineAt: ctx.deadlineAt, onProgress: (f, l) => ctx.progress(f * 0.7, l) });
+  const image = a.referenceImage ? await referenceImageBytes(a.referenceImage, ctx) : undefined;
+  const model = await ctx.assets.generateModel({ jobId: ctx.job.jobId, stepId: ctx.stepId, prompt: a.prompt, ...(image ? { image } : {}), signal: ctx.signal, deadlineAt: ctx.deadlineAt, onProgress: (f, l) => ctx.progress(f * 0.7, l) });
   const { r, files } = await runWorker(ctx, "optimiseModel", { input: "in/model.glb", targetHeight: a.targetHeight, triangleBudget: 8000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" }, { "in/model.glb": model.bytes });
   const res = r.result!;
   const doc = await readEntities(ctx.disk, res.files.entities.sha256);
@@ -1071,6 +1092,7 @@ export const ACT_TOOL_DEFS: { [K in ActTool]: ActToolDef<K> } = {
   renderPreview: { name: "renderPreview", permission: "generate", costly: false, args: ActArgs.renderPreview, publicLabel: () => "Rendering a preview", execute: renderPreview },
   proposeChanges: { name: "proposeChanges", permission: "propose", costly: false, args: ActArgs.proposeChanges, publicLabel: () => "Making changes", execute: proposeChanges },
   requestAlternatives: { name: "requestAlternatives", permission: "propose", costly: true, args: ActArgs.requestAlternatives, publicLabel: () => "Considering alternatives", execute: requestAlternatives },
+  retheme: { name: "retheme", permission: "generate", costly: false, args: ActArgs.retheme, publicLabel: (a) => `Turning the world ${a.theme === "scifi" ? "sci-fi" : a.theme}`, execute: (a, ctx) => rethemeExec(a, ctx) },
 };
 
 // ---------------------------------------------------------------------------------------------

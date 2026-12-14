@@ -7,8 +7,10 @@
  * fetch routes that host to the local fake server.
  */
 import http from "node:http";
+import { createId } from "@buildparty/protocol";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ToolError } from "../src/ai/provider.js";
+import { jobErrorFor } from "../src/orchestrator/failure-copy.js";
 import { buildGlb, validateGlb } from "../src/assets-provider/glb.js";
 import { MeshyClient, MeshyError, MemoryTaskStore } from "../src/assets-provider/meshy.js";
 import { createAssetProvider } from "../src/assets-provider/provider.js";
@@ -44,6 +46,12 @@ function cubeGlb(extra: Record<string, unknown> = {}): Uint8Array {
     },
     bin,
   );
+}
+
+/** FIXTURE: a 2x2 PNG header (signature + IHDR + IEND; CRCs not checked by the upload route). */
+function tinyPng(): Buffer {
+  const ihdr = Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ihdr, Buffer.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])]);
 }
 
 interface FakeTask {
@@ -136,16 +144,17 @@ class FakeMeshy {
       return;
     }
     if (auth !== "Bearer msy-fixture-key") return this.json(res, 401, { status: 401, code: "invalid_api_key", message: "bad key" });
-    if (req.method === "POST" && url.pathname === "/openapi/v2/text-to-3d") {
+    if (req.method === "POST" && (url.pathname === "/openapi/v2/text-to-3d" || url.pathname === "/openapi/v2/image-to-3d")) {
+      const type = url.pathname.slice("/openapi/v2/".length);
       const body = JSON.parse(raw);
       this.posts.push({ path: url.pathname, body, auth });
       const fail = this.script.createFail?.shift();
       if (fail) {
-        if (fail.createAnyway) this.newTask("text-to-3d", body);
+        if (fail.createAnyway) this.newTask(type, body);
         return this.json(res, fail.status, fail.body, fail.headers ?? {});
       }
       this.creates++;
-      const t = this.newTask("text-to-3d", body);
+      const t = this.newTask(type, body);
       return this.json(res, 202, { result: t.id });
     }
     if (req.method === "GET" && url.pathname === "/openapi/v2/tasks") {
@@ -299,6 +308,41 @@ describe("Meshy adapter (fake server fixture)", () => {
     expect(validateGlb(new Uint8Array([1, 2, 3])).ok).toBe(false);
   });
 
+  it("image-to-3D: POST /openapi/v2/image-to-3d with the picture as a data URI; key only in the API Authorization header", async () => {
+    const img = tinyPng();
+    const out = await provider().generateModel({ ...(await greq("job_img")), image: { bytes: new Uint8Array(img), mime: "image/png" } });
+    expect(out.report.ok).toBe(true);
+    expect(fake.creates).toBe(1);
+    expect(fake.posts).toHaveLength(1);
+    expect(fake.posts[0]!.path).toBe("/openapi/v2/image-to-3d");
+    expect(fake.posts[0]!.auth).toBe("Bearer msy-fixture-key");
+    expect(fake.posts[0]!.body).toEqual({ image_url: `data:image/png;base64,${img.toString("base64")}`, should_texture: true, target_formats: ["glb"], target_polycount: 20_000 });
+    expect(fake.assetRequests).toHaveLength(1);
+    expect(fake.assetRequests[0]!.auth).toBeUndefined();
+    const row = await database.db.query<{ r: string; status: string }>(`SELECT request::text AS r, status FROM provider_tasks WHERE id = 'meshy-job_img-model'`);
+    expect(row.rows[0]!.status).toBe("succeeded");
+    expect(row.rows[0]!.r).not.toContain("data:");
+    expect(row.rows[0]!.r).not.toContain(img.toString("base64"));
+    expect(row.rows[0]!.r).not.toContain("msy-fixture-key");
+    // A retry of the same job/step resumes the recorded task: no second paid create.
+    expect((await provider().generateModel({ ...(await greq("job_img")), image: { bytes: new Uint8Array(img), mime: "image/png" } })).taskId).toBe(out.taskId);
+    expect(fake.creates).toBe(1);
+  });
+
+  it("image-to-3D without the Meshy provider is a typed missingDependency with player-facing copy", async () => {
+    const img = { bytes: new Uint8Array(tinyPng()), mime: "image/png" as const };
+    for (const cfg of [{ provider: "procedural" as const, meshyApiKey: null }, { provider: "meshy" as const, meshyApiKey: null }]) {
+      const err = (await createAssetProvider({ assets: cfg }, { db: database.db }).generateModel({ ...(await greq("job_img_none")), image: img }).catch((e: unknown) => e)) as ToolError;
+      expect(err).toBeInstanceOf(ToolError);
+      expect(err.code).toBe("missingDependency");
+      expect(err.message).toMatch(/Image-to-3D needs ASSET_PROVIDER=meshy/);
+      const je = jobErrorFor({ code: err.code, message: err.message, retryable: err.retryable });
+      expect(je).toMatchObject({ code: "missingDependency", category: "missingDependency", retryable: false });
+      expect(je.message).toMatch(/^Turning a picture into 3D needs the Meshy asset provider \(ASSET_PROVIDER=meshy\)/);
+    }
+    expect(fake.posts).toHaveLength(0);
+  });
+
   it("cancelling deletes a still-pending task and tolerates 409 task_in_progress", async () => {
     const p = provider();
     const client = new MeshyClient({ apiKey: "msy-fixture-key", store: new MemoryTaskStore(), baseUrl: fake.base, fetch: fake.fetch, sleep: noSleep });
@@ -335,6 +379,36 @@ describe("generateModel through the agent (fixture planner + fake Meshy + real w
     expect(st.assets.some((a) => a.hash === root.assets.model)).toBe(true);
     const rows = await s.db.query<{ category: string; provider: string }>(`SELECT category, provider FROM usage_ledger WHERE job_id = $1`, [j.jobId]);
     expect(rows.rows.filter((r) => r.category.startsWith("asset:"))).toEqual([{ category: "asset:model", provider: "meshy" }]);
+  }, 120_000);
+
+  it("an attached reference image goes planner -> generateModel(referenceImage) -> image-to-3D -> commit", async () => {
+    const owner = await newGuest(s.baseUrl, "Photographer");
+    const w = await as(s.baseUrl, owner).post("/api/worlds", { title: "Photo" });
+    const lm = await landmarks(s, w.body.worldId);
+    const hit: [number, number, number] = [lm.spawn[0] + 5, lm.spawn[1], lm.spawn[2] + 5];
+    const img = tinyPng();
+    const up = await fetch(`${s.baseUrl}/api/worlds/${w.body.worldId}/branches/main/reference-images`, { method: "POST", headers: { authorization: `Bearer ${owner.token}`, "content-type": "image/png" }, body: img });
+    expect(up.status).toBe(201);
+    const { hash } = (await up.json()) as { hash: string };
+    const jobId = createId("job");
+    const r = await as(s.baseUrl, owner).post(`/api/worlds/${w.body.worldId}/jobs`, { jobId, worldId: w.body.worldId, branchId: "main", baseRevision: w.body.revision, prompt: "make my picture into a 3d model", selection: selection({ revision: w.body.revision, hit }), referenceImage: hash });
+    expect(r.status).toBe(202);
+    const pv = await waitJob(s.baseUrl, owner, w.body.worldId, jobId, ["preview", "applied"], 60_000);
+    if (pv.status === "preview") expect((await as(s.baseUrl, owner).post(`/api/worlds/${w.body.worldId}/jobs/${jobId}/decision`, { decision: "apply" })).status).toBe(200);
+    const job = await waitJob(s.baseUrl, owner, w.body.worldId, jobId, ["applied"], 60_000);
+    expect(job.referenceImage).toMatchObject({ hash, mime: "image/png" });
+    expect(fake.posts.map((p) => p.path)).toEqual(["/openapi/v2/image-to-3d"]);
+    expect(fake.posts[0]!.body.image_url).toBe(`data:image/png;base64,${img.toString("base64")}`);
+    const st = await stateOf(s, w.body.worldId);
+    const root = Object.values(st.state.entities).find((e) => e.parent === null && e.author.jobId === jobId)!;
+    expect(root.assets.model).toBeTruthy();
+    // The key and the inline image stay out of logs and the persisted provider task row.
+    const rows = await s.db.query<{ r: string }>(`SELECT request::text AS r FROM provider_tasks WHERE job_id = $1`, [jobId]);
+    expect(rows.rows.length).toBe(1);
+    expect(rows.rows[0]!.r).not.toContain("data:");
+    expect(rows.rows[0]!.r).not.toContain("msy-fixture-key");
+    expect(s.logs.join("\n")).not.toContain("msy-fixture-key");
+    expect(s.logs.join("\n")).not.toContain(img.toString("base64"));
   }, 120_000);
 
   it("a rideable request uses a rigged library prefab instead and says so", async () => {

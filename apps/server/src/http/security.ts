@@ -33,7 +33,7 @@ export function requestContext(logger: Logger): RequestHandler {
  * Content-Security-Policy for the web app (served by Vite in dev, by a CDN or this server later).
  * - `wasm-unsafe-eval`: Rapier compiles WebAssembly in the browser.
  * - `style-src 'unsafe-inline'`: React `style` attributes (no inline scripts are allowed).
- * - `connect-src`: the API/room origins (http + ws) and the storage gateway.
+ * - `connect-src`: the API/room origins (http + ws); assets come from the same origin (/api/assets).
  */
 export function contentSecurityPolicy(config: ServerConfig): Record<string, string[]> {
   const connect = new Set<string>(["'self'"]);
@@ -41,7 +41,6 @@ export function contentSecurityPolicy(config: ServerConfig): Record<string, stri
     connect.add(o);
     connect.add(o.replace(/^http/, "ws"));
   }
-  if (config.storage.gatewayUrl) connect.add(new URL(config.storage.gatewayUrl).origin);
   return {
     "default-src": ["'self'"],
     "script-src": ["'self'", "'wasm-unsafe-eval'"],
@@ -132,6 +131,14 @@ export function csrfOriginCheck(allowedOrigins: readonly string[], cookieName: s
   };
 }
 
+/**
+ * POST routes (relative to /api) that take a raw image body instead of JSON. image/* bodies are not
+ * CORS-safelisted, so a cross-site page needs a preflight (refused for unknown origins) and HTML forms
+ * cannot send them; the Origin check above still applies. The route checks auth, size and magic bytes.
+ */
+export const RAW_IMAGE_BODY_ROUTES: readonly RegExp[] = [/^\/worlds\/[^/]+\/branches\/[^/]+\/reference-images\/?$/];
+export const RAW_IMAGE_BODY_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/webp"];
+
 /** Reject request bodies that are not JSON (forms and text/plain cannot be used for CSRF). */
 export function requireJsonBody(): RequestHandler {
   return (req, _res, next) => {
@@ -139,6 +146,7 @@ export function requireJsonBody(): RequestHandler {
     const length = Number(req.get("content-length") ?? 0);
     const chunked = req.get("transfer-encoding") !== undefined;
     if ((length > 0 || chunked) && !req.is("application/json")) {
+      if (req.method === "POST" && RAW_IMAGE_BODY_ROUTES.some((r) => r.test(req.path)) && req.is([...RAW_IMAGE_BODY_TYPES])) return next();
       return next(new ApiError(415, "unsupportedMediaType", "Request bodies must be application/json."));
     }
     next();

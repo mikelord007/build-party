@@ -1,0 +1,30 @@
+# Secrets never enter the build context.
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output are produced inside the image.
+node_modules
+**/node_modules
+**/dist
+**/.vite
+**/*.tsbuildinfo
+
+# Local runtime data, caches, test output, VCS, editor files.
+.data
+.cache
+**/*.log
+**/test-results
+**/playwright-report
+**/blob-report
+**/coverage
+.git
+.idea
+.vscode
+.pnpm-install.lock
+*.tmp.mjs
+
+# Not needed to run the server.
+docs
+probes
+deploy

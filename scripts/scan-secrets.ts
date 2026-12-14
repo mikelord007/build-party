@@ -145,7 +145,7 @@ function* walk(p: string): Generator<string> {
 function buildWeb(): void {
   process.stdout.write("scan-secrets: building @buildparty/web ...\n");
   // Fixed command line, no user input.
-  const r = spawnSync("npx pnpm@10.34.10 --filter @buildparty/web build", { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"], shell: true });
+  const r = spawnSync("npx pnpm@10.34.10 --filter @buildparty/web build", { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"], shell: true, windowsHide: true });
   if (r.status !== 0) usage(`web build failed (exit ${r.status})`);
 }
 

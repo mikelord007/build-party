@@ -14,7 +14,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /** A dead pid: a child that already exited. */
 async function deadPid(): Promise<number> {
-  const c = spawn(process.execPath, ["-e", "0"], { stdio: "ignore" });
+  const c = spawn(process.execPath, ["-e", "0"], { stdio: "ignore", windowsHide: true });
   await new Promise((r) => c.once("exit", r));
   return c.pid!;
 }

@@ -6,6 +6,7 @@
  * step runs, and invalid arguments are a machine-readable error the repair turn sees.
  */
 import { TEMPLATE_IDS, templateCatalogueText, vocabularyText } from "@buildparty/game-sdk";
+import { WORLD_THEMES } from "@buildparty/protocol";
 import { z } from "zod";
 
 export const ACT_TOOLS = [
@@ -24,6 +25,7 @@ export const ACT_TOOLS = [
   "renderPreview",
   "proposeChanges",
   "requestAlternatives",
+  "retheme",
 ] as const;
 export type ActTool = (typeof ACT_TOOLS)[number];
 
@@ -170,6 +172,8 @@ export const ActArgs = {
     targetHeight: z.number().min(0.1).max(100).default(2),
     rideable: z.boolean().default(false),
     place: Placement,
+    /** Image-to-3D from the player's attached picture: "job" (or that image's sha256 hash). */
+    referenceImage: z.union([z.literal("job"), z.string().regex(/^sha256:[0-9a-f]{64}$/)]).optional(),
   }),
   optimiseModel: z.strictObject({ fromStep: z.string().regex(/^[a-z][a-z0-9-]{0,23}$/), targetHeight: z.number().min(0.05).max(200).optional(), triangleBudget: z.number().int().min(12).max(200_000).default(8000) }),
   editEntities: z.strictObject({
@@ -222,6 +226,11 @@ export const ActArgs = {
   renderPreview: z.strictObject({ steps: z.array(z.string()).max(8).default([]) }),
   proposeChanges: z.strictObject({ changesJson: z.string().min(2).max(64_000) }),
   requestAlternatives: z.strictObject({ count: z.number().int().min(2).max(4).default(2), reason: z.string().max(200).default("") }),
+  retheme: z.strictObject({
+    theme: z.enum(WORLD_THEMES),
+    target: z.string().min(1).max(120).default("all").describe('"all" (default) or a target ref (selected, tag:<tag>, entity:<id>, lastJob)'),
+    environment: z.boolean().default(true).describe("also re-colour sky, fog and water for the theme"),
+  }),
 } as const satisfies Record<ActTool, z.ZodType>;
 
 export type ActArgsOf<T extends ActTool> = z.output<(typeof ActArgs)[T]>;
@@ -293,7 +302,8 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
   Fails with gapViolation when parts are closer than minGap; widen offsets and retry.
 - placePrefab {prefab, params?, place, count?=1, spacing?=4, name?, places?:[place,...]}  Library prefabs: dragon, horse, whale (rideable, rigged), treasure-chest, kart, cottage, shop, tavern, windmill, farm, tower, drawbridge, castle, flag, checkpoint-gate, npc-villager, carousel, ...
   places: one placement per instance (spread things out, e.g. chests hidden around the island); then count = places.length.
-- generateModel {prompt, targetHeight?=2, rideable?=false, place}  Text-to-3D (only when ASSET_PROVIDER=meshy). Static meshes are never rideable: rideable creatures use placePrefab.
+- generateModel {prompt, targetHeight?=2, rideable?=false, place, referenceImage?:"job"}  Text-to-3D (only when ASSET_PROVIDER=meshy). Static meshes are never rideable: rideable creatures use placePrefab.
+  referenceImage:"job" turns the picture the player attached to this request into the model (image-to-3D); only when the context says a reference image is attached. prompt then names the subject.
 - optimiseModel {fromStep, targetHeight?, triangleBudget?}
 - editEntities {edits:[{target, colour?:"#RRGGBB", scale? (multiplier), move?:{x,y,z}, moveTo?, rotateYawDeg?, rename?, delete?}]}
   Targets: selected, selected:left, selected:right, selected:nearest, selected:<n>, entity:<id>, tag:<tag>, lastJob, step:<id>.
@@ -308,6 +318,7 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
 - renderPreview {steps:[stepIds]}
 - proposeChanges {changesJson}  Raw protocol changes (advanced).
 - requestAlternatives {count?, reason?}  Variants are not generated yet; returns a typed "not available".
+- retheme {theme:${WORLD_THEMES.map((t) => `"${t}"`).join("|")}, target?="all", environment?=true}  Alternate world: rebuilds the themed variant of existing structures, prefabs and trees IN PLACE (same positions, footprints, behaviours and rules; sci-fi trees become antennae, underwater ones kelp/coral) and re-colours sky, fog and water. One undoable change. "make this world sci-fi" / "underwater version" = one retheme step.
 Place refs: hit (the point the player aimed at when they asked, frozen), selection, player, landmark:<hilltop|lakeCentre|villageSite|spawn|forest0|beach0>, entity:<id>[#anchor], tag:<tag>[#anchor], step:<stepId>[#anchor], xz:<x>,<z>.
 Gameplay placement (chests, checkpoints, tracks) must be validated: add simulate {test:"reachability", include:[the placing step], from:"landmark:spawn"}; a race track also gets simulate {test:"trackDriveable", subject:<track step>} (a kart laps it through the checkpoints).
 `.trim();

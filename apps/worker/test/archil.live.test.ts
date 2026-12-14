@@ -68,7 +68,7 @@ if (!live) {
     let leftovers: { disks: number; sandboxes: number } | null = null;
 
     beforeAll(async () => {
-      execFileSync(process.execPath, [join(PKG, "scripts", "bundle.mjs")], { cwd: PKG, stdio: "pipe" });
+      execFileSync(process.execPath, [join(PKG, "scripts", "bundle.mjs")], { cwd: PKG, stdio: "pipe", windowsHide: true });
       meta = JSON.parse(readFileSync(join(PKG, "dist", "worker.bundle.json"), "utf8"));
       storage = new ArchilStorageProvider({ ...opts, log, checkpointer: false });
       sandboxes = new ArchilSandboxProvider({ client: storage.client, log, secretValues: [opts.apiKey] });

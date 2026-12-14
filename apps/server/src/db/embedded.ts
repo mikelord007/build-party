@@ -15,7 +15,10 @@ import type { Logger } from "../log/logger.js";
  * hook when imported) is loaded dynamically only when a cluster has to be initialised.
  *
  * Lifecycle choices (Windows-driven):
- * - `initdb` runs through `EmbeddedPostgres.initialise()` (password file handling, locale).
+ * - `initdb` runs through `EmbeddedPostgres.initialise()` (password file handling, locale), except on
+ *   Windows, where the same invocation is spawned here with `windowsHide` (the library cannot hide it).
+ * - Every child process is spawned with `windowsHide: true` and never `detached` (on Windows a detached
+ *   process has no console, so the console programs it starts open visible windows).
  * - The server is started and stopped with `pg_ctl` rather than the library's `start()/stop()`: on
  *   Windows the library stops the server with `taskkill /f /t` (an unclean, forced kill that leaves
  *   crash recovery for the next start), whereas `pg_ctl stop -m fast` shuts down cleanly.
@@ -81,7 +84,12 @@ async function loadBinaries(): Promise<PgBinaries> {
 function run(cmd: string, args: string[], timeoutMs: number): Promise<number> {
   return new Promise((resolve, reject) => {
     // stdio 'ignore': pg_ctl's grandchild (postgres) would otherwise inherit our pipes and keep them open.
-    const child = spawn(cmd, args, { stdio: "ignore", windowsHide: true, detached: os.platform() === "win32" });
+    // Not `detached`: on Windows that is DETACHED_PROCESS, which overrides windowsHide's CREATE_NO_WINDOW,
+    // so pg_ctl ran without a console and the `cmd.exe /C postgres` it starts allocated a new, VISIBLE
+    // console window for the life of the server. windowsHide + no inherited stdio gives pg_ctl its own
+    // hidden console instead; postgres inherits it, and it stays separate from the caller's console
+    // (a Ctrl+C in the terminal still does not reach the server).
+    const child = spawn(cmd, args, { stdio: "ignore", windowsHide: true });
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`${path.basename(cmd)} ${args[0]} timed out after ${timeoutMs} ms`));
@@ -95,6 +103,39 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<number> {
       resolve(code ?? -1);
     });
   });
+}
+
+/**
+ * `initdb` exactly as `EmbeddedPostgres.initialise()` runs it on Windows (same flags, password file in
+ * the temp dir, LC_MESSAGES=C), but with `windowsHide` so neither initdb nor the postgres processes it
+ * starts open a console window.
+ */
+async function initdbHidden(initdb: string, o: { dataDir: string; user: string; password: string; flags: string[]; logger?: Logger }): Promise<void> {
+  const locale = "C"; // the library's choice on Windows (`locale -a` does not exist there)
+  const passwordFile = path.join(os.tmpdir(), `pg-password-${randomBytes(6).readUIntLE(0, 6).toString(36)}`);
+  writeFileSync(passwordFile, `${o.password}\n`, { mode: 0o600 });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        initdb,
+        [`--pgdata=${o.dataDir}`, "--auth=scram-sha-256", `--username=${o.user}`, `--pwfile=${passwordFile}`, `--lc-messages=${locale}`, ...o.flags],
+        { env: { ...process.env, LC_MESSAGES: locale }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      );
+      let stderr = "";
+      child.stdout.on("data", (b: Buffer) => o.logger?.debug("initdb", { out: b.toString("utf8").trim() }));
+      child.stderr.on("data", (b: Buffer) => {
+        const m = b.toString("utf8");
+        stderr += m;
+        o.logger?.debug("initdb", { out: `[STDERR] ${m}`.trim() });
+      });
+      child.on("error", reject);
+      child.on("close", (code, signal) =>
+        code === 0 ? resolve() : reject(new Error(`Postgres init script failed (code: ${code ?? "null"}, signal: ${signal ?? "null"}). ERROR OUTPUT: ${stderr}`)),
+      );
+    });
+  } finally {
+    rmSync(passwordFile, { force: true });
+  }
 }
 
 export function findFreePort(host = "127.0.0.1"): Promise<number> {
@@ -164,18 +205,25 @@ export async function startEmbeddedPostgres(options: EmbeddedPostgresOptions): P
       throw new Error(`${dataDir} exists but is not a PostgreSQL cluster (no PG_VERSION). Move it away or delete it.`);
     }
     const t0 = Date.now();
-    const { default: EmbeddedPostgres } = await import("embedded-postgres");
-    const ep = new EmbeddedPostgres({
-      databaseDir: dataDir,
-      user: creds.user,
-      password: creds.password,
-      authMethod: "scram-sha-256",
-      persistent: true,
-      initdbFlags: ["--encoding=UTF8", "--locale=C", ...(options.fast ? ["--no-sync"] : [])],
-      onLog: (m: string) => log?.debug("initdb", { out: m.trim() }),
-      onError: (e: unknown) => log?.warn("initdb stderr", { err: e }),
-    });
-    await ep.initialise();
+    const initdbFlags = ["--encoding=UTF8", "--locale=C", ...(options.fast ? ["--no-sync"] : [])];
+    if (os.platform() === "win32") {
+      // The library spawns initdb without windowsHide (and has no option for it); initdb in turn runs
+      // postgres several times. Same invocation as EmbeddedPostgres.initialise() on Windows, hidden.
+      await initdbHidden(bins.initdb, { dataDir, user: creds.user, password: creds.password, flags: initdbFlags, logger: log });
+    } else {
+      const { default: EmbeddedPostgres } = await import("embedded-postgres");
+      const ep = new EmbeddedPostgres({
+        databaseDir: dataDir,
+        user: creds.user,
+        password: creds.password,
+        authMethod: "scram-sha-256",
+        persistent: true,
+        initdbFlags,
+        onLog: (m: string) => log?.debug("initdb", { out: m.trim() }),
+        onError: (e: unknown) => log?.warn("initdb stderr", { err: e }),
+      });
+      await ep.initialise();
+    }
     initMs = Date.now() - t0;
     log?.info("embedded postgres initialised", { dataDir, ms: initMs });
   }
@@ -396,7 +444,7 @@ export function postgresChildrenOf(ppid: number): PostgresChild[] {
       if (r.status !== 0 || typeof r.stdout !== "string") return [];
       return parseChildLines(r.stdout);
     }
-    const r = spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm=,lstart="], { encoding: "utf8", timeout: 10_000 });
+    const r = spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm=,lstart="], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
     if (r.status !== 0 || typeof r.stdout !== "string") return [];
     const out: PostgresChild[] = [];
     for (const line of r.stdout.split(/\r?\n/)) {
@@ -434,7 +482,7 @@ function postgresStartMarkers(): Map<number, string | null> | null {
       if (r.status !== 0 || typeof r.stdout !== "string") return null;
       return new Map(parseChildLines(r.stdout).map((c) => [c.pid, c.started] as const));
     }
-    const r = spawnSync("ps", ["-A", "-o", "pid=,comm=,lstart="], { encoding: "utf8", timeout: 10_000 });
+    const r = spawnSync("ps", ["-A", "-o", "pid=,comm=,lstart="], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
     if (r.status !== 0 || typeof r.stdout !== "string") return null;
     const out = new Map<number, string | null>();
     for (const line of r.stdout.split(/\r?\n/)) {

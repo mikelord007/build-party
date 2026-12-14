@@ -264,6 +264,12 @@ export const JobSubmitRequest = z.strictObject({
    * and `details.estimate` ({@link HighCostEstimate}); show it, then resubmit with this set.
    */
   confirmHighCost: z.boolean().optional(),
+  /**
+   * Additive: a picture for image-to-3D, as the `hash` ("sha256:<hex>") returned by
+   * `POST /api/worlds/:worldId/branches/:branchId/reference-images` for this world and user.
+   * An unknown / foreign hash is refused with 400 `invalidRequest`, `details.reason: "unknownReferenceImage"`.
+   */
+  referenceImage: z.string().max(80).nullable().optional(),
 });
 export type JobSubmitRequest = z.infer<typeof JobSubmitRequest>;
 

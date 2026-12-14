@@ -25,7 +25,7 @@ import {
 import { type AgentProviderBundle } from "../ai/factory.js";
 import { modelFor } from "../ai/models.js";
 import { estimateCostMicros } from "../ai/models.js";
-import { AgentError, type AgentTurnResult, type ChatMessage, ToolError, addUsage, emptyUsage, type TokenUsage } from "../ai/provider.js";
+import { AgentError, type AgentTurnResult, type ChatImage, type ChatMessage, MAX_TURN_IMAGE_BYTES, ToolError, addUsage, emptyUsage, type TokenUsage } from "../ai/provider.js";
 import type { AssetProvider } from "../assets-provider/provider.js";
 import type { BranchHost } from "../commit/registry.js";
 import type { CommitAsset, OpResult } from "../commit/commit-service.js";
@@ -169,6 +169,8 @@ const AGENT_UNAVAILABLE_KINDS: ReadonlySet<string> = new Set(["not_configured", 
 /** Cap on persisted `work` label events per job run (labels change rarely; this bounds a chatty worker). */
 const MAX_PERSISTED_WORK_LABELS = 200;
 
+/** Providers whose adapters send ChatMessage images to the model. */
+const IMAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
 const NON_REPAIRABLE = new Set(["cancelled", "agentUnavailable", "highCostConfirmationRequired", "dailySpendUser", "dailySpendGlobal","providerNotConfigured","permissionDenied", "deadlineExceeded", "dependencyMissing", "worldUnavailable", "nothingToUndo", "noSelection", "noHitPoint"]);
 
 /**
@@ -552,7 +554,7 @@ export class AgentOrchestrator {
       const [thread, memory] = await Promise.all([listThread(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, limit: 12 }), getMemory(db, { userId: job.creatorId, worldId: job.worldId, branchId: job.branchId })]);
       const adjustOf = st.options.adjusts ? await getAgentState(db, st.options.adjusts) : null;
       const extra = adjustOf?.plan ? `The player is adjusting your previous plan (job ${st.options.adjusts}). Reuse it and change only what they ask:\n${JSON.stringify(adjustOf.plan.steps)}` : null;
-      const ctx = buildContext({ job, view, thread, memory, extra, budgetTokens: 5000 });
+      const ctx = buildContext({ job, view, thread, memory, extra, budgetTokens: 5000, referenceImage: !!st.options.referenceImage });
       const messages: ChatMessage[] = [{ role: "user", text: job.prompt }];
       if (st.clarification) {
         messages.push({ role: "assistant", text: st.clarification.question });
@@ -584,7 +586,7 @@ export class AgentOrchestrator {
         const res: AgentTurnResult<Plan> = await ai.provider.run<Plan>({
           ...(mp.model ? { model: mp.model } : {}),
           effort: mp.effort,
-          ...(ai.provider.id === "fixture" ? { fixture: fixturePlanner({ prompt: job.prompt, answer: st.clarification?.answer ?? null, view, inProduction }) } : {}),
+          ...(ai.provider.id === "fixture" ? { fixture: fixturePlanner({ prompt: job.prompt, answer: st.clarification?.answer ?? null, view, inProduction, referenceImage: !!st.options.referenceImage }) } : {}),
           system: PLANNER_SYSTEM,
           context: ctx.text,
           messages: msgs,
@@ -778,7 +780,7 @@ export class AgentOrchestrator {
         throw new JobFailure(te.code, te.message, te.retryable, te.details, r.id);
       }
       const t0 = Date.now();
-      const repair = await this.repairTurn(run, plan, step, cp.args[r.id] ?? step.argsJson, te, attempts);
+      const repair = await this.repairTurn(run, plan, step, cp.args[r.id] ?? step.argsJson, te, attempts, outputs);
       cp.repairsUsed += 1;
       const outcome = repair.action === "retry" ? "pending" : repair.action === "abort" ? "failed" : "skipped";
       run.st.planMeta?.repairs.push({ stepId: r.id, code: te.code, action: repair.action, reason: repair.reason, ms: Date.now() - t0, target: byId.has(repair.stepId) ? repair.stepId : r.id, outcome });
@@ -841,6 +843,7 @@ export class AgentOrchestrator {
       signal: run.ctl.signal,
       deadlineAt: run.deadlineAt,
       lastJob: lastJob?.result ? { jobId: lastJob.jobId, roots: lastJob.result.roots, inverse: lastJob.result.inverse as Change[] } : null,
+      referenceImage: run.st.options.referenceImage ?? null,
       progress: (f, label) => {
         const now = Date.now();
         const lbl = label ? label.slice(0, 120) : null;
@@ -860,11 +863,54 @@ export class AgentOrchestrator {
       },
     };
     const out = await (def.execute as (a: unknown, c: ExecCtx) => Promise<StepOutput>)(parsed.value, ctx);
+    this.tagProducedRoots(run, out);
     await this.o.hooks?.afterStep?.(job.jobId, step.id);
     if (step.tool === "generateModel" && out.flags.expensive) {
       await recordUsage(this.o.db, { jobId: job.jobId, category: `asset:${step.id}`.slice(0, 40), userId: job.creatorId, worldId: job.worldId, provider: this.o.assets.id, estimatedCostMicros: Math.round(this.o.config.quotas.assetGenerationCostUsd * 1_000_000) }).catch(() => undefined);
     }
     return out;
+  }
+
+  /**
+   * A job that declares it produces exactly one tag (e.g. a world piece "ships") marks the new roots
+   * of its steps with that tag, so other jobs' `waitFor` can find them: library prefabs carry only
+   * their own template tags otherwise.
+   */
+  private tagProducedRoots(run: Run, out: StepOutput): void {
+    const produces = run.st.plan?.produces ?? [];
+    if (produces.length !== 1) return;
+    const tag = produces[0]!.toLowerCase().slice(0, 32);
+    for (const e of out.adds) {
+      if (e.parent != null || !out.rootIds.includes(e.id)) continue;
+      const tags = e.tags ?? [];
+      if (!tags.includes(tag) && tags.length < 16) (e as { tags: string[] }).tags = [...tags, tag];
+    }
+    for (const p of out.prefabAdds) {
+      if (p.parent != null) continue;
+      const base = p.tags ?? this.o.services.prefabs.resolve(p.prefab, (p.params ?? {}) as never, { rootId: p.id })?.tags ?? [];
+      if (!base.includes(tag) && base.length < 16) p.tags = [...base, tag];
+    }
+  }
+
+  /**
+   * The latest renderPreview PNG of this job, for a model that takes images (AI_SEND_PREVIEWS, default
+   * on for anthropic). Only the image bytes go to the model (no hashes, paths or metadata), bounded by
+   * MAX_TURN_IMAGE_BYTES; null when disabled, unsupported, absent, too large or unreadable.
+   */
+  private async previewForModel(run: Run, outputs: ReadonlyMap<string, StepOutput>): Promise<{ name: string; image: ChatImage } | null> {
+    const ai = this.o.ai;
+    if ("error" in ai || !this.o.config.ai.sendPreviews || !IMAGE_PROVIDERS.has(ai.provider.id)) return null;
+    const last = [...outputs.values()].reverse().find((o) => o.tool === "renderPreview" && o.preview?.images.length);
+    const img = last?.preview?.images.find((i) => /iso/i.test(i.name)) ?? last?.preview?.images[0];
+    if (!img || !run.host) return null;
+    try {
+      const bytes = await run.host.service.disk.getBlob(img.hash);
+      const png = bytes.byteLength > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+      if (!png || bytes.byteLength > MAX_TURN_IMAGE_BYTES) return null;
+      return { name: img.name.replace(/[^A-Za-z0-9 _.-]/g, "").slice(0, 40) || "preview", image: { mime: "image/png", bytes } };
+    } catch {
+      return null;
+    }
   }
 
   private async waitForTag(run: Run, step: PlanStep, tag: string): Promise<void> {
@@ -896,14 +942,21 @@ export class AgentOrchestrator {
    * steps; invalid ones go back to the model once, with the errors naming the allowed values, before
    * the job fails with repairInvalid.
    */
-  private async repairTurn(run: Run, plan: Plan, step: PlanStep, argsJson: string, err: ToolError, attempt: number): Promise<Repair> {
+  private async repairTurn(run: Run, plan: Plan, step: PlanStep, argsJson: string, err: ToolError, attempt: number, outputs?: ReadonlyMap<string, StepOutput>): Promise<Repair> {
     const ai = this.o.ai;
     if ("error" in ai) throw new JobFailure(err.code, err.message, err.retryable);
     const failed = { stepId: step.id, tool: step.tool, argsJson, error: { code: err.code, message: err.message, hint: err.hint ?? null, details: err.details ?? null } };
     const mp = modelFor(ai.models, "fast");
     const byId = new Map(plan.steps.map((s) => [s.id, s]));
     const view = this.view(run);
-    const messages: ChatMessage[] = [{ role: "user", text: `Step ${step.id} failed with ${err.code}. Return one repair.` }];
+    const preview = outputs ? await this.previewForModel(run, outputs) : null;
+    const messages: ChatMessage[] = [
+      {
+        role: "user",
+        text: `Step ${step.id} failed with ${err.code}. Return one repair.${preview ? ` The attached image is the latest preview render (${preview.name}) of this job's work.` : ""}`,
+        ...(preview ? { images: [preview.image] } : {}),
+      },
+    ];
     let lastError = "";
     let lastRepair: Repair | null = null;
     for (let round = 0; round < 2; round++) {

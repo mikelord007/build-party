@@ -67,7 +67,7 @@ export interface BuiltContext {
  * Build the volatile context block under a hard token budget. Sections are added in priority order
  * and shrunk (nearby objects, catalogue, history) until the block fits.
  */
-export function buildContext(a: { job: JobRecord; view: WorldView; thread: ThreadMessage[]; memory: string; budgetTokens?: number; extra?: string | null }): BuiltContext {
+export function buildContext(a: { job: JobRecord; view: WorldView; thread: ThreadMessage[]; memory: string; budgetTokens?: number; extra?: string | null; referenceImage?: boolean }): BuiltContext {
   const { job, view } = a;
   const budget = a.budgetTokens ?? 5_000;
   const st = view.state;
@@ -115,6 +115,7 @@ export function buildContext(a: { job: JobRecord; view: WorldView; thread: Threa
   if (sel.player) selLines.push(`Player at (${sel.player.position.map(r1).join(", ")}), facing ${Math.round(sel.player.facingYawDeg)} deg.`);
   const others = view.avatars.filter((p) => !sel.player || Math.hypot(p[0] - sel.player.position[0], p[2] - sel.player.position[2]) > 0.05);
   if (others.length) selLines.push(`Other players (${others.length}, keep builds off them): ${others.slice(0, 8).map((p) => `${view.bearing(p)}`).join("; ")}.`);
+  if (a.referenceImage) selLines.push(`The player attached a reference image to this request; to turn it into a 3D model use generateModel with referenceImage:"job".`);
   sections.push({ key: "selection", lines: selLines, shrinkable: false });
 
   const l = view.terrain.landmarks;

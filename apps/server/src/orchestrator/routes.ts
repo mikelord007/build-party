@@ -14,7 +14,7 @@
  *   GET  /worlds/:worldId/agent/usage               the caller's usage today + quotas
  */
 import { createId, Id, type JobRecord, JobSubmitRequest } from "@buildparty/protocol";
-import { type Request, type Response, Router } from "express";
+import express, { type Request, type Response, Router } from "express";
 import { z } from "zod";
 import { auth, requireAuth } from "../auth/session.js";
 import type { AppContext } from "../context.js";
@@ -22,8 +22,11 @@ import { applyJobEvent, getJob, listJobEvents } from "../db/repos/jobs.js";
 import { dailyUsage } from "../db/repos/usage.js";
 import { getBranch } from "../db/repos/worlds.js";
 import { ApiError } from "../http/errors.js";
+import { createRateLimiter, rateLimit } from "../http/rate-limit.js";
+import { RAW_IMAGE_BODY_TYPES } from "../http/security.js";
 import { authorize, worldAccess } from "../worlds/authorize.js";
 import type { AgentOrchestrator, HubEvent } from "./orchestrator.js";
+import { checkReferenceImage, recordReferenceImage, REFERENCE_IMAGE_MAX_BYTES, referenceBlobKind, type ReferenceImageRef, resolveReferenceImage } from "./reference-images.js";
 import { addThreadMessage, type AgentJobState, getAgentState, listProgress, listThread, listWorkLabels, patchAgentState } from "./store.js";
 import { checkActiveQuotas, checkAgentAvailable, checkQuotas, createAgentJob, estimateCost, estimateJobCost, normalisePrompt, requireHighCostConfirmation, withQuotaLock } from "./submit.js";
 
@@ -99,6 +102,7 @@ export function ownJobView(job: JobRecord, st: AgentJobState | null, sets?: Read
     fence: job.fence,
     groupId: st?.groupId ?? null,
     kind: st?.kind ?? "prompt",
+    referenceImage: st?.options.referenceImage ? { hash: st.options.referenceImage.hash, mime: st.options.referenceImage.mime, width: st.options.referenceImage.width, height: st.options.referenceImage.height } : null,
     waitingOn: st?.waitingOn ?? null,
     plan: st?.plan
       ? {
@@ -114,7 +118,7 @@ export function ownJobView(job: JobRecord, st: AgentJobState | null, sets?: Read
     preview: st?.preview ?? null,
     result: st?.result ? { roots: st.result.roots, notes: st.result.notes, summary: st.result.summary, revision: st.result.revision, firstVisibleMs: (st.result as unknown as { firstVisibleMs?: number }).firstVisibleMs ?? null, bounds: st.result.bounds ?? null, displaced: st.result.displaced ?? [] } : null,
     planner: meta
-      ? { source: meta.source, provider: meta.provider, model: meta.model, latencyMs: meta.latencyMs, firstTokenMs: meta.firstTokenMs, toolRounds: meta.toolRounds, toolCalls: meta.toolCalls.length, usage: meta.usage, fastPath: meta.fastPath, contextTokens: meta.contextTokens, repairs: meta.repairs, repairTurns: meta.repairTurns ?? null }
+      ? { source: meta.source, provider: meta.provider, model: meta.model, latencyMs: meta.latencyMs, firstTokenMs: meta.firstTokenMs, toolRounds: meta.toolRounds, toolCalls: meta.toolCalls.length, usage: meta.usage, fastPath: meta.fastPath, contextTokens: meta.contextTokens, repairs: meta.repairs, repairTurns: meta.repairTurns ?? null, fallbackReason: meta.fallbackReason ?? null }
       : null,
   };
 }
@@ -134,11 +138,42 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     return { job, st, user: a.user, world, role: worldAccess(req).role };
   };
 
+  // Reference image for image-to-3D: raw PNG/JPEG/WebP body (type by magic bytes), <= 4 MiB, stored
+  // content-addressed on the world disk. Same permission as a job submit; its own per-user limit.
+  const uploadLimiter = createRateLimiter({ capacity: 20, refillPerSec: 20 / 3600 });
+  r.post(
+    "/worlds/:worldId/branches/:branchId/reference-images",
+    requireAuth,
+    authorize(db, "prompt"),
+    rateLimit(uploadLimiter, (req) => [req.auth ? `refimg:${req.auth.user.id}` : null]),
+    express.raw({ type: [...RAW_IMAGE_BODY_TYPES], limit: REFERENCE_IMAGE_MAX_BYTES }),
+    async (req, res) => {
+      const a = auth(req);
+      const { world } = worldAccess(req);
+      const branchId = String(req.params.branchId ?? "");
+      if (!Id.safeParse(branchId).success || !(await getBranch(db, world.id, branchId))) throw new ApiError(404, "notFound", "This branch does not exist.");
+      if (!Buffer.isBuffer(req.body)) throw new ApiError(415, "unsupportedMediaType", "Send the image as the raw request body with Content-Type image/png, image/jpeg or image/webp.");
+      const bytes = new Uint8Array(req.body.buffer, req.body.byteOffset, req.body.byteLength);
+      const img = checkReferenceImage(bytes, req.get("content-type"));
+      const services = ctx.services;
+      if (!services) throw new ApiError(503, "agentUnavailable", "World storage is not available on this server.");
+      const blobKind = referenceBlobKind(img.mime);
+      const put = await services.storage.open(world.storageDiskId).putBlob(blobKind, bytes, blobKind === "preview" ? { mime: img.mime } : {});
+      const ref: ReferenceImageRef = { hash: put.hash, mime: img.mime, blobKind, bytes: bytes.byteLength, width: img.width, height: img.height };
+      await recordReferenceImage(db, { ...ref, worldId: world.id, branchId, userId: a.user.id });
+      res.status(201).json({ hash: ref.hash, mime: ref.mime, bytes: ref.bytes, width: ref.width, height: ref.height });
+    },
+  );
+
   r.post("/worlds/:worldId/jobs", requireAuth, authorize(db, "prompt"), async (req, res) => {
     const a = auth(req);
     const { world, role } = worldAccess(req);
-    const body = JobSubmitRequest.parse({ ...(req.body ?? {}), worldId: req.body?.worldId ?? world.id });
+    // `referenceImage` (JobSubmitRequest.referenceImage): a hash the caller uploaded to this world's
+    // reference-images route; resolved (and refused with unknownReferenceImage) here, not by the schema.
+    const { referenceImage: rawRef, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+    const body = JobSubmitRequest.parse({ ...rest, worldId: rest.worldId ?? world.id });
     if (body.worldId !== world.id) throw new ApiError(400, "invalidRequest", "worldId does not match the URL.");
+    const referenceImage = rawRef === undefined || rawRef === null ? null : await resolveReferenceImage(db, { worldId: world.id, userId: a.user.id, hash: rawRef });
     const branch = await getBranch(db, world.id, body.branchId);
     if (!branch) throw new ApiError(404, "notFound", "This branch does not exist.");
     if (body.baseRevision > branch.headRevision) throw new ApiError(400, "invalidRequest", "baseRevision is ahead of the branch head.");
@@ -169,7 +204,7 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
         provider: orc.providerLabel,
         kind: "prompt",
         groupId: body.groupId ?? `grp_${body.jobId}`.slice(0, 64),
-        options: { ...(body.preview ? { preview: true } : {}), ...(body.confirmHighCost ? { highCostConfirmed: true } : {}), role },
+        options: { ...(body.preview ? { preview: true } : {}), ...(body.confirmHighCost ? { highCostConfirmed: true } : {}), ...(referenceImage ? { referenceImage } : {}), role },
         idempotencyKey: body.jobId,
         publicLabel: "Agent is thinking",
         deadlineSec: Q.jobDeadlineSec,

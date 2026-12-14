@@ -8,6 +8,7 @@ import type { DisplacedAvatar, JobRecord, JobResultBounds } from "@buildparty/pr
 import type { Db, Queryable } from "../db/db.js";
 import type { LeasedJob } from "../db/repos/jobs.js";
 import type { Plan } from "./plan.js";
+import type { ReferenceImageRef } from "./reference-images.js";
 import type { StepOutput } from "./tools.js";
 
 export type AgentJobKind = "prompt" | "world_create" | "world_piece";
@@ -25,6 +26,8 @@ export interface JobOptions {
   adjusts?: string | null;
   /** The user confirmed a high-cost request at submit (`confirmHighCost`); runs may fan out. */
   highCostConfirmed?: boolean;
+  /** Reference image the player attached at submit (image-to-3D via generateModel referenceImage). */
+  referenceImage?: ReferenceImageRef;
 }
 
 export interface PlanMeta {
@@ -46,6 +49,8 @@ export interface PlanMeta {
    */
   repairs: Array<{ stepId: string; code: string; action: string; reason: string; ms: number; target?: string; outcome?: "pending" | "succeeded" | "failed" | "skipped" }>;
   /** Repair turns, kept apart from the planning numbers above. */
+  /** World creation: why the model plan was not used and the template ran instead (absent otherwise). */
+  fallbackReason?: string;
   repairTurns?: { count: number; models: string[]; latencyMs: number; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; requests: number } };
 }
 

@@ -7,7 +7,7 @@
  * Steps: prototypes -> layout -> entities -> preview.
  */
 import { type BuiltAsset, type PreviewItem, fromTRS, mul, previewItemsFromBuilt } from "@buildparty/procgen";
-import { DEFAULT_MATERIAL, type EntityContent, quatFromYawDeg } from "@buildparty/protocol";
+import { DEFAULT_MATERIAL, type EntityContent, canonicalHashInput, quatFromYawDeg } from "@buildparty/protocol";
 import { type Corridor, type KeepOut, approachCorridor, createRng, derive, heightAt, isBlocked, isInsideTerrain, obstaclesFromWorld, scatterPoints, slopeTanAt } from "@buildparty/simulation";
 import type { z } from "zod";
 import { ScatterInstancesArgs, ScatterInstancesResult } from "../contracts.js";
@@ -85,6 +85,10 @@ async function run(ctx: ToolContext, a: Args, env: ToolEnv): Promise<Result> {
     for (let i = 0; i < a.prototypes.length; i++) {
       const b = getProto(i);
       const f = await w.write(`prototypes/${i}-${slug(b.recipe.kind)}.glb`, glbFor(b, 1, ctx.limits), { kind: "model", mime: "model/gltf-binary" });
+      // The prototype's recipe document, referenced by the batch entity (`assets.recipe`) so the
+      // server can rebuild a themed variant in place (retheme).
+      const rf = await w.write(`prototypes/${i}-${slug(b.recipe.kind)}.recipe.json`, canonicalHashInput(b.recipe), { kind: "recipe", mime: "application/json" });
+      if (rf.sha256 !== b.recipeHash) throw new WorkerError("internal", "prototype recipe document hash differs from recipeHash");
       out.push({
         kind: b.recipe.kind,
         recipeHash: b.recipeHash,
@@ -187,6 +191,7 @@ async function run(ctx: ToolContext, a: Args, env: ToolEnv): Promise<Result> {
     const rootBounds: Box = all.length
       ? { min: [0, 1, 2].map((k) => Math.min(...all.map((b) => b.min[k]!))) as V3, max: [0, 1, 2].map((k) => Math.max(...all.map((b) => b.max[k]!))) as V3 }
       : { min: [0, 0, 0], max: [0, 0, 0] };
+    const recipeOf = (batch: string) => protos.find((p) => p.batch === batch)!.recipeHash as `sha256:${string}`;
     const base = { group: null, material: DEFAULT_MATERIAL, behaviours: [], anchors: {}, transform: { position: [0, 0, 0] as V3, rotation: [0, 0, 0, 1] as [number, number, number, number], scale: [1, 1, 1] as V3 } };
     const list: EntityContent[] = [
       { ...base, id: rootId, parent: null, type: "group", name: a.groupName, bounds: rootBounds, tags: ["scatter"], assets: {}, collision: { shape: { kind: "none" }, mode: "solid", friction: 0.6 } },
@@ -198,12 +203,12 @@ async function run(ctx: ToolContext, a: Args, env: ToolEnv): Promise<Result> {
         name: `${b.prototype} (${b.count})`.slice(0, 80),
         bounds: b.bounds ?? rootBounds,
         tags: ["instanced", slug(b.prototype)],
-        assets: { model: b.model.sha256 as `sha256:${string}`, instancing: { batch: b.batch } },
+        assets: { model: b.model.sha256 as `sha256:${string}`, recipe: recipeOf(b.batch), instancing: { batch: b.batch } },
         collision: { shape: { kind: "none" as const }, mode: "solid" as const, friction: 0.6 },
       })),
     ];
     const doc = { schemaVersion: 1 as const, kind: "entity-tree" as const, rootId, entities: list, models: {}, instances: Object.fromEntries(layout.batches.map((b) => [b.batch, b.instances.sha256])) };
-    const deps = layout.batches.flatMap((b) => [b.model.sha256, b.instances.sha256]);
+    const deps = layout.batches.flatMap((b) => [b.model.sha256, b.instances.sha256, recipeOf(b.batch)]);
     const f = await w.write("entities.json", entitiesBytes(doc as never), { kind: "object", mime: "application/json", dependsOn: deps });
     return { file: ref(f), bounds: all.length ? { min: rootBounds.min.map(r4) as V3, max: rootBounds.max.map(r4) as V3 } : null };
   });

@@ -33,8 +33,10 @@ import {
   assertToolSet,
   emptyUsage,
   executeToolCalls,
+  imagePlaceholder,
   parseFinalOutput,
   renderUserTurn,
+  turnImage,
   turnSignal,
 } from "./provider.js";
 import { supportsRefusalFallback } from "./models.js";
@@ -143,7 +145,8 @@ export class AnthropicProvider implements AgentProvider {
     transcript.push({
       kind: "request",
       iteration: 0,
-      body: { model, effort, system: req.system, tools: tools.map((t) => t.name), output: req.output.name, messages: structuredClone(messages) },
+      // Images are replaced by a "[image <mime>, <n> bytes]" placeholder: transcripts never hold image data.
+      body: { model, effort, system: req.system, tools: tools.map((t) => t.name), output: req.output.name, messages: toMessages(req, { redactImages: true }) },
     });
 
     try {
@@ -269,12 +272,18 @@ export class AnthropicProvider implements AgentProvider {
   }
 }
 
-function toMessages<P>(req: AgentTurnRequest<P>): BetaMessageParam[] {
+function toMessages<P>(req: AgentTurnRequest<P>, o: { redactImages?: boolean } = {}): BetaMessageParam[] {
   const lastUser = req.messages.map((m) => m.role).lastIndexOf("user");
-  return req.messages.map((m, i) => ({
-    role: m.role,
-    content: i === lastUser ? renderUserTurn(req.context, m.text) : m.text,
-  }));
+  // At most one image per request: the first in-bounds image of the last user message.
+  const img = turnImage(req.messages);
+  return req.messages.map((m, i) => {
+    const text = i === lastUser ? renderUserTurn(req.context, m.text) : m.text;
+    if (!img || i !== img.index) return { role: m.role, content: text };
+    const image = o.redactImages
+      ? { type: "text" as const, text: imagePlaceholder(img.image) }
+      : { type: "image" as const, source: { type: "base64" as const, media_type: img.image.mime, data: Buffer.from(img.image.bytes).toString("base64") } };
+    return { role: m.role, content: [image, { type: "text" as const, text }] };
+  });
 }
 
 function usageFrom(message: BetaMessage): Partial<TokenUsage> {

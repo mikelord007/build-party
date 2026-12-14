@@ -301,7 +301,7 @@ describe("secrets never leave the control plane", () => {
     // Config errors and the startup table (printed by main.ts) never show values.
     let configError = "";
     try {
-      loadConfig({ NODE_ENV: "production", APP_ORIGIN, ...FAKE, SESSION_SECRET: `short${hex(4)}`, PORT: FAKE.MESHY_API_KEY!, AI_PROVIDER: FAKE.OPENAI_API_KEY!, STORAGE_GATEWAY_URL: FAKE.ARCHIL_API_KEY! }, { persistDevSecret: false });
+      loadConfig({ NODE_ENV: "production", APP_ORIGIN, ...FAKE, SESSION_SECRET: `short${hex(4)}`, PORT: FAKE.MESHY_API_KEY!, AI_PROVIDER: FAKE.OPENAI_API_KEY!, DATABASE_POOL_MAX: FAKE.ARCHIL_API_KEY! }, { persistDevSecret: false });
     } catch (e) {
       expect(e).toBeInstanceOf(ConfigError);
       configError = String((e as Error).message);

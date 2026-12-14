@@ -37,9 +37,7 @@ export interface ServerConfig {
     explicit: boolean;
     archilApiKey: string | null;
     archilRegion: string | null;
-    gatewayUrl: string | null;
   };
-  worker: { image: string | null };
   ai: {
     provider: AiProvider;
     explicit: boolean;
@@ -48,6 +46,8 @@ export interface ServerConfig {
     fastModel: string | null;
     /** Agents: planning effort (AI_EFFORT); null = orchestrator default. */
     effort: "low" | "medium" | "high" | "xhigh" | "max" | null;
+    /** AI_SEND_PREVIEWS: attach the latest preview image to repair turns (default on for anthropic). */
+    sendPreviews: boolean;
     anthropicApiKey: string | null;
     openaiApiKey: string | null;
   };
@@ -96,8 +96,6 @@ export const FEATURE_UNLOCKS: Record<string, string> = {
   SESSION_SECRET: "Stable session, recovery and room-ticket signing across restarts and machines",
   ARCHIL_API_KEY: "Archil managed world disks, sandboxes, checkpoints and branches (STORAGE_PROVIDER=archil)",
   ARCHIL_REGION: "Region for Archil disks (STORAGE_PROVIDER=archil)",
-  STORAGE_GATEWAY_URL: "Authenticated asset gateway in front of world disks",
-  WORKER_IMAGE: "Container image for sandboxed tool workers",
   ANTHROPIC_API_KEY: "Personal agents planning with Claude (AI_PROVIDER=anthropic)",
   OPENAI_API_KEY: "Personal agents planning with OpenAI models (AI_PROVIDER=openai)",
   MESHY_API_KEY: "Text/image to 3D models via Meshy (ASSET_PROVIDER=meshy)",
@@ -221,8 +219,6 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
     { variable: "SESSION_SECRET", present: !!e.SESSION_SECRET, unlocks: FEATURE_UNLOCKS.SESSION_SECRET!, active: !!e.SESSION_SECRET },
     { variable: "ARCHIL_API_KEY", present: !!e.ARCHIL_API_KEY, unlocks: FEATURE_UNLOCKS.ARCHIL_API_KEY!, active: storageProvider === "archil" },
     { variable: "ARCHIL_REGION", present: !!e.ARCHIL_REGION, unlocks: FEATURE_UNLOCKS.ARCHIL_REGION!, active: storageProvider === "archil" },
-    { variable: "STORAGE_GATEWAY_URL", present: !!e.STORAGE_GATEWAY_URL, unlocks: FEATURE_UNLOCKS.STORAGE_GATEWAY_URL!, active: !!e.STORAGE_GATEWAY_URL },
-    { variable: "WORKER_IMAGE", present: !!e.WORKER_IMAGE, unlocks: FEATURE_UNLOCKS.WORKER_IMAGE!, active: !!e.WORKER_IMAGE },
     { variable: "ANTHROPIC_API_KEY", present: !!e.ANTHROPIC_API_KEY, unlocks: FEATURE_UNLOCKS.ANTHROPIC_API_KEY!, active: aiProvider === "anthropic" },
     { variable: "OPENAI_API_KEY", present: !!e.OPENAI_API_KEY, unlocks: FEATURE_UNLOCKS.OPENAI_API_KEY!, active: aiProvider === "openai" },
     { variable: "MESHY_API_KEY", present: !!e.MESHY_API_KEY, unlocks: FEATURE_UNLOCKS.MESHY_API_KEY!, active: assetProvider === "meshy" },
@@ -275,15 +271,14 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
       explicit: e.STORAGE_PROVIDER !== undefined,
       archilApiKey: e.ARCHIL_API_KEY ?? null,
       archilRegion: e.ARCHIL_REGION ?? null,
-      gatewayUrl: e.STORAGE_GATEWAY_URL ?? null,
     },
-    worker: { image: e.WORKER_IMAGE ?? null },
     ai: {
       provider: aiProvider,
       explicit: e.AI_PROVIDER !== undefined,
       model: e.AI_MODEL ?? null,
       fastModel: e.AI_FAST_MODEL ?? null,
       effort: e.AI_EFFORT ?? null,
+      sendPreviews: e.AI_SEND_PREVIEWS ?? aiProvider === "anthropic",
       anthropicApiKey: e.ANTHROPIC_API_KEY ?? null,
       openaiApiKey: e.OPENAI_API_KEY ?? null,
     },

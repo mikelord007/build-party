@@ -15,7 +15,9 @@
     "dev": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/dev.ts",
     "setup": "pnpm install && pnpm run build && node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/setup.ts",
     "start": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/serve.ts",
-    "e2e": "pnpm --filter @buildparty/web run e2e",
+    "share": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/share.ts",
+    "front-door:config": "node apps/server/node_modules/tsx/dist/cli.mjs scripts/front-door-config.ts",
+    "e2e":"pnpm --filter @buildparty/web run e2e",
     "scan:secrets": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/scan-secrets.ts"
   },
   "devDependencies": {

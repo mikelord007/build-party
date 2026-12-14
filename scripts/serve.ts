@@ -10,8 +10,12 @@
  * names the current hashes); other public files (brand, fonts) cache for an hour. Unknown non-file
  * paths fall back to index.html (client-side routes like /w/:id, /join). The server's global
  * security headers (CSP with `wasm-unsafe-eval` for Rapier, frame-ancestors none...) apply to all.
+ *
+ * Link previews: index.html is served with absolute Open Graph / Twitter tags built from APP_ORIGIN;
+ * `/play/:releaseId` of a public or link release carries its title, description and cover, invite
+ * links a generic "Join me" card (scripts/link-preview.ts; one DB lookup with a short timeout).
  */
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +24,7 @@ import { loadDotEnv } from "../apps/server/src/config/dotenv.ts";
 import { SECRET_ENV_VARS } from "../apps/server/src/config/env.ts";
 import { createRedactor } from "../apps/server/src/log/redact.ts";
 import { startServer } from "../apps/server/src/server.ts";
+import { previewFor, type ReleasePreview, releaseIdFromPath, renderIndex } from "./link-preview.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -41,11 +46,58 @@ const TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+export interface StaticAppOptions {
+  /** Public origin (APP_ORIGIN): index.html gets absolute Open Graph / Twitter tags (see link-preview.ts). */
+  appOrigin?: string;
+  /** Live PUBLIC or LINK release card for `/play/:id` previews; null for anything else. */
+  lookupRelease?: (releaseId: string) => Promise<ReleasePreview | null>;
+  /** Give up on the release lookup after this long and serve generic tags (default 1500 ms). */
+  lookupTimeoutMs?: number;
+}
+
 /** Static file + SPA fallback handler for a Vite `dist` directory. Never touches /api or /rooms. */
-export function staticApp(distDir: string) {
+export function staticApp(distDir: string, opts: StaticAppOptions = {}) {
   const root = path.resolve(distDir);
   const index = path.join(root, "index.html");
   if (!existsSync(index)) throw new Error(`No built web app at ${root} (run: pnpm --filter @buildparty/web run build)`);
+  // index.html template, re-read only when the file changes (a rebuild while running).
+  let template: { mtimeMs: number; html: string } | null = null;
+  const readTemplate = () => {
+    const st = statSync(index);
+    if (!template || template.mtimeMs !== st.mtimeMs) template = { mtimeMs: st.mtimeMs, html: readFileSync(index, "utf8") };
+    return template.html;
+  };
+  const findRelease = async (id: string): Promise<ReleasePreview | null> => {
+    if (!opts.lookupRelease) return null;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        opts.lookupRelease(id),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), opts.lookupTimeoutMs ?? 1500);
+        }),
+      ]);
+    } catch {
+      return null; // DB down / slow: generic tags, never an error page
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const sendIndex = async (req: IncomingMessage, res: ServerResponse, pathname: string) => {
+    const origin = opts.appOrigin;
+    if (!origin) return send(req, res, index, "no-cache");
+    const releaseId = releaseIdFromPath(pathname);
+    const release = releaseId ? await findRelease(releaseId) : null;
+    const body = Buffer.from(renderIndex(readTemplate(), previewFor(pathname, origin, release, releaseId)), "utf8");
+    res.statusCode = 200;
+    res.setHeader("Content-Type", TYPES[".html"]!);
+    res.setHeader("Content-Length", String(body.length));
+    // Same bytes for every visitor of this path (no cookies read): revalidate, never store privately.
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (req.method === "HEAD") return void res.end();
+    res.end(body);
+  };
   const send = (req: IncomingMessage, res: ServerResponse, file: string, cache: string) => {
     const st = statSync(file);
     res.statusCode = 200;
@@ -69,8 +121,9 @@ export function staticApp(distDir: string) {
     }
     const file = path.resolve(root, `.${rel}`);
     if (!file.startsWith(root + path.sep) && file !== root) return next();
+    if (rel === "/index.html") return void sendIndex(req, res, "/").catch(next);
     if (rel !== "/" && existsSync(file) && statSync(file).isFile()) {
-      const cache = rel.startsWith("/assets/") ? "public, max-age=31536000, immutable" : rel === "/index.html" ? "no-cache" : "public, max-age=3600";
+      const cache = rel.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "public, max-age=3600";
       return send(req, res, file, cache);
     }
     // A missing file with an extension is a real 404 (don't answer /missing.js with HTML).
@@ -79,16 +132,32 @@ export function staticApp(distDir: string) {
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
       return void res.end("Not found");
     }
-    return send(req, res, index, "no-cache");
+    return void sendIndex(req, res, p).catch(next);
+  };
+}
+
+/** Link-preview lookup: one indexed query, live public/link releases of non-deleted worlds only. */
+export function releasePreviewLookup(db: { query: (sql: string, params: unknown[]) => Promise<{ rows: any[] }> }) {
+  return async (releaseId: string): Promise<ReleasePreview | null> => {
+    const r = await db.query(
+      `SELECT r.title, r.description, r.creator_name AS "creatorName", r.thumbnail_hash IS NOT NULL AS "hasCover"
+         FROM releases r JOIN worlds w ON w.id = r.world_id
+        WHERE r.id = $1 AND r.unpublished_at IS NULL AND w.deleted_at IS NULL AND r.visibility IN ('public', 'link')`,
+      [releaseId],
+    );
+    const row = r.rows[0];
+    return row ? { title: String(row.title ?? ""), description: String(row.description ?? ""), creatorName: row.creatorName ?? null, hasCover: row.hasCover === true } : null;
   };
 }
 
 export async function serve(env: NodeJS.ProcessEnv = process.env, opts: { distDir?: string; quiet?: boolean } = {}) {
   const { config, diagnostics } = loadConfig(env);
   const dist = opts.distDir ?? env["WEB_DIST"] ?? path.join(ROOT, "apps", "web", "dist");
-  const handler = staticApp(dist);
+  let lookup: ((id: string) => Promise<ReleasePreview | null>) | null = null;
+  const handler = staticApp(dist, { appOrigin: config.appOrigin, lookupRelease: (id) => (lookup ? lookup(id) : Promise.resolve(null)) });
   const running = await startServer(config, diagnostics, {
     beforeListen: (_server, app) => {
+      lookup = releasePreviewLookup(app.ctx.db);
       app.app.use(handler);
     },
   });

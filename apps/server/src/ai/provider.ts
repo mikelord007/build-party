@@ -37,9 +37,37 @@ export interface ToolSpec<I extends z.ZodObject = z.ZodObject, O = unknown> {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyToolSpec = ToolSpec<any, unknown>;
 
+export interface ChatImage {
+  mime: "image/png" | "image/jpeg" | "image/webp";
+  /** Raw image bytes (never logged: transcripts keep only "[image <mime>, <n> bytes]"). */
+  bytes: Uint8Array;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  /**
+   * Images for this user message (e.g. the latest renderPreview PNG in a repair turn). Adapters send
+   * at most ONE image per request (the first image of the last user message) and drop images over
+   * {@link MAX_TURN_IMAGE_BYTES}; providers without image input ignore them.
+   */
+  images?: ChatImage[];
+}
+
+/** Largest image sent to a model in one request (bytes). */
+export const MAX_TURN_IMAGE_BYTES = 512 * 1024;
+
+/** The single image a request may carry: the first in-bounds image of the last user message. */
+export function turnImage(messages: readonly ChatMessage[]): { index: number; image: ChatImage } | null {
+  const index = messages.map((m) => m.role).lastIndexOf("user");
+  if (index < 0) return null;
+  const image = messages[index]!.images?.find((i) => i.bytes.byteLength > 0 && i.bytes.byteLength <= MAX_TURN_IMAGE_BYTES);
+  return image ? { index, image } : null;
+}
+
+/** Transcript placeholder for an image (no bytes, no metadata beyond type and size). */
+export function imagePlaceholder(i: ChatImage): string {
+  return `[image ${i.mime}, ${i.bytes.byteLength} bytes]`;
 }
 
 export interface TurnLimits {

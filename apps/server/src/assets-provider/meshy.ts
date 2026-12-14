@@ -259,9 +259,17 @@ export function checkAssetUrl(url: string, allowedHosts: string[]): URL {
   return u;
 }
 
+/**
+ * Primitive fields of a create body, persisted with the intent and compared with a task's echoed
+ * `input` on reconcile. Inline images (`data:` URIs, megabytes of base64) and other very long
+ * strings are left out: they would bloat the `provider_tasks` row, and the echo is not documented.
+ */
 function fingerprintOf(body: Record<string, unknown>): Record<string, string | number | boolean> {
   const fp: Record<string, string | number | boolean> = {};
-  for (const [k, v] of Object.entries(body)) if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") fp[k] = v;
+  for (const [k, v] of Object.entries(body)) {
+    if (typeof v === "string" && (v.startsWith("data:") || v.length > 2000)) continue;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") fp[k] = v;
+  }
   return fp;
 }
 

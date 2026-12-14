@@ -8,6 +8,8 @@ then run on the pinned Node 22.24).
 | First time: install, build, migrate, seed an example world | `npx pnpm@10.34.10 run setup` (`pnpm setup` is a pnpm builtin, so `run` is needed) |
 | Develop (server :2567 + Vite :5173, one command) | `npx pnpm@10.34.10 dev` |
 | Production-style, one process, one port | `npx pnpm@10.34.10 --filter @buildparty/web run build` then `npx pnpm@10.34.10 start` |
+| Share from this PC through a tunnel (see below) | `npx pnpm@10.34.10 share` |
+| Container (see below) | `docker build -t buildparty .` |
 | Multi-browser e2e (real server, temp data dir, fixture agent) | `npx pnpm@10.34.10 --filter @buildparty/web run build` then `npx pnpm@10.34.10 e2e` |
 
 ### The seeded example world: "Dragon Keep"
@@ -115,3 +117,87 @@ Caddy does all of this with `reverse_proxy 127.0.0.1:2567`.
 One process per world shard: a world's live room and its commit lease live in one server process.
 Run more processes only with a shared `DATABASE_URL` and storage; the lease moves a world between
 them (clients see "This world moved to another server. Rejoining…").
+
+- Link previews: `index.html` is served with absolute Open Graph / Twitter tags built from
+  `APP_ORIGIN` (chat apps ignore relative `og:image` URLs). `/play/:releaseId` of a live **public**
+  or **link** release carries the release title, description and cover (`/api/releases/:id/thumbnail`,
+  which signed-out crawlers may fetch for public and link releases); invite links (`/join`,
+  `/join/:code`) get a generic "Join me in Build Party" card that never names the world; private,
+  unpublished and unknown releases get the generic card. One indexed DB lookup with a 1.5 s
+  timeout; the page never depends on cookies, so it stays `no-cache` and cache-safe
+  (`scripts/link-preview.ts`).
+
+## Share from your PC
+
+`npx pnpm@10.34.10 share` runs the game on this PC and shares it through a tunnel
+(`scripts/share.ts`, pure rules in `scripts/share-lib.ts`). It:
+
+1. builds `apps/web/dist` when it is missing or older than any file in `apps/web/{src,public}`,
+   `apps/web/index.html`, `vite.config.ts`, `package.json` or `packages/*/src` (`--no-build` skips this);
+2. runs the one-process server (`scripts/serve.ts`, same launcher as `pnpm start`) with
+   `NODE_ENV=production`, `HOST=127.0.0.1`, `TRUST_PROXY=1`, `APP_ORIGIN=<the public https URL>`,
+   `ALLOWED_ORIGINS` empty, and **non-hosted** mode with the **embedded PostgreSQL in `.data`**
+   (`HOSTED` and `DATABASE_URL` are blanked for the server even if `.env` sets them);
+3. uses `SESSION_SECRET` from the environment / `.env`, or else the persisted development secret
+   `<DATA_DIR>/session-secret` (created if missing), so sessions survive restarts;
+4. sets `DAILY_SPEND_CAP_GLOBAL_USD=2` for this command when it is not set anywhere (an explicit
+   value wins), then prints the real storage / AI / asset modes and spend caps from the server's
+   own config loader (never values of secrets);
+5. starts the tunnel, and on Ctrl+C stops the tunnel and the server (clean stop through the
+   server's stdin, which also stops the embedded PostgreSQL; `taskkill /T /F` on the process tree
+   after 20 s).
+
+| Tunnel | Command | Notes |
+| --- | --- | --- |
+| ngrok, static domain | `share --url https://<your-name>.ngrok-free.dev` (or `.app`; `--tunnel ngrok` is implied) | Runs `ngrok http --url=<host> 127.0.0.1:<port>`. Install: `winget install ngrok.ngrok` (or `choco install ngrok`, or https://ngrok.com/download), then `ngrok config add-authtoken <token>`. If `ngrok` is not on PATH yet (shell opened before the install), `%LOCALAPPDATA%\Programs\ngrok\ngrok.exe` and the WinGet links folder are tried. |
+| Cloudflare quick tunnel | `share --tunnel cloudflare` (default without a URL) | Runs `cloudflared tunnel --url http://127.0.0.1:<port>`, reads the printed `https://*.trycloudflare.com` URL and only then starts the server with it. New URL every run. Install: `winget install Cloudflare.cloudflared` (or `choco install cloudflared`). |
+| Your own tunnel / proxy | `share --tunnel none --url https://your.host` | Point it at `http://127.0.0.1:<port>` and forward WebSocket upgrades for `/rooms`. |
+
+Put `SHARE_URL=https://<your-name>.ngrok-free.dev` in `.env` and plain `npx pnpm@10.34.10 share`
+uses ngrok with it. Other flags: `--port` (or `PORT`, default 2567), `--front-door <url>` (or
+`SHARE_FRONT_DOOR`; only printed), `--no-build`, `--help`. The URL must be an https origin (no path).
+
+**Free ngrok domains**: browsers see a one-time ngrok notice page ("You are about to visit…") before
+the game. Visitors click through once; the front door's health check skips it with the
+`ngrok-skip-browser-warning` header.
+
+What makes this work through a tunnel (verified in code and tests):
+
+- Cookies: an https `APP_ORIGIN` gives the `__Host-bp_session` cookie with `Secure; HttpOnly;
+  SameSite=Lax; Path=/` (config.ts `cookieSecure`), whatever the tunnel speaks to the server locally.
+- Origin checks: the tunnel keeps the browser's `Origin` (`https://<tunnel host>`), which equals
+  `APP_ORIGIN`, so CORS and the CSRF origin check pass; nothing else is allowed.
+- WebSockets: the client connects to `wss://<tunnel host>/rooms/...` (`location.origin`); ngrok and
+  cloudflared forward upgrades. Room joins are authorised by short-lived signed tickets from the API.
+- Client IPs: `TRUST_PROXY=1` trusts exactly one `X-Forwarded-For` hop (the local tunnel agent),
+  so per-IP rate limits see the visitor's address.
+
+### Front door (when the PC is off)
+
+`deploy/front-door/` is a tiny static page (no build step) for Vercel or any static host. It calls
+`<game>/api/health/public` (the only wildcard-CORS route: fixed body `{ok:true,name:"Build Party"}`,
+`no-store`, rate-limited per IP) with a 6 s timeout. When the game is up it forwards immediately
+(`location.replace`), keeping a safe same-game path from `?to=/play/<id>` or the path it was opened
+at (`/join#token`, `/play/<id>`); when it is down it shows a "taking a nap" card, re-checks every
+15 s and forwards by itself when the game is back. Point it at the game with
+`npx pnpm@10.34.10 run front-door:config https://<your-name>.ngrok-free.dev` (writes `config.js`),
+then deploy the folder (`vercel deploy --prod` inside it). Designer hooks: `#mascot`, and
+`is-checking` / `is-up` / `is-down` on `<body>`. The game's CSP is unaffected (the front door is
+its own origin and needs no API access beyond the health route).
+
+## Container
+
+The root `Dockerfile` builds the same one-process server (multi-stage: `node:22.24.0-bookworm-slim`,
+pnpm 10.34.10 via corepack, `pnpm install --frozen-lockfile`, web build) and runs
+`scripts/serve.ts` exactly like `pnpm start`, as the unprivileged `node` user, with
+`NODE_ENV=production`, `HOST=0.0.0.0`, `PORT=2567` and `DATA_DIR=/data` (a volume). No secrets are
+baked in: `.dockerignore` excludes `.env`, `.data`, `node_modules` and build output.
+
+```
+docker build -t buildparty .
+docker run --rm -p 2567:2567 --env-file .env -e APP_ORIGIN=https://your.host -e TRUST_PROXY=1 \
+  -v buildparty-data:/data buildparty
+```
+
+Without `DATABASE_URL` the embedded PostgreSQL runs inside the container (non-hosted mode); for
+`HOSTED=true` pass `DATABASE_URL` and the explicit providers. The image has not been built in CI yet.

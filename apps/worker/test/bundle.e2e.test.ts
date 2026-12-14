@@ -17,7 +17,7 @@ const BUNDLE = join(PKG, "dist", "worker.bundle.mjs");
 let meta: { bytes: number; sha256: string };
 
 beforeAll(() => {
-  execFileSync(process.execPath, [join(PKG, "scripts", "bundle.mjs")], { cwd: PKG, stdio: "pipe" });
+  execFileSync(process.execPath, [join(PKG, "scripts", "bundle.mjs")], { cwd: PKG, stdio: "pipe", windowsHide: true });
   meta = JSON.parse(readFileSync(join(PKG, "dist", "worker.bundle.json"), "utf8"));
 }, 120_000);
 
@@ -95,7 +95,7 @@ describe("bundle end to end", () => {
 
   it.skipIf(process.platform === "win32")("exits 5 on SIGTERM", async () => {
     const dir = await makeJob({ tool: "scatterInstances", args: { prototypes: [{ recipe: { kind: "plant" } }], area: { kind: "circle", centre: [0, 0], radius: 100 }, count: 6000, minSpacing: 1.2, terrain: { descriptor: islandTerrain() }, preview: { size: 512 } }, limits: { protocol: { maxInstancesPerBatch: 20000 } } });
-    const child = spawn(process.execPath, [BUNDLE, "run", "--job", dir], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BUNDLE, "run", "--job", dir], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     child.stdout.on("data", (b: Buffer) => {
       if (b.toString().includes('"status":"done"')) child.kill("SIGTERM");
     });
