@@ -1,14 +1,53 @@
 {
   "cleanUrls": true,
-  "rewrites": [{ "source": "/((?!config\\.js$|door\\.js$|logo\\.svg$|favicon\\.svg$).*)", "destination": "/index.html" }],
+  "rewrites": [
+    {
+      "source": "/((?!config\\.js$|door\\.js$|logo\\.svg$|favicon\\.svg$|oauth/).*)",
+      "destination": "/index.html"
+    }
+  ],
   "headers": [
-    { "source": "/(config|door)\\.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },
+    {
+      "source": "/oauth/(.*)\\.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300"
+        },
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "*"
+        }
+      ]
+    },
+    {
+      "source": "/(config|door)\\.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "Referrer-Policy", "value": "no-referrer" }
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        }
       ]
     }
   ]

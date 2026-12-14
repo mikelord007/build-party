@@ -1,0 +1,9 @@
+{
+  "client_id": "https://build-party.vercel.app/oauth/build-party-client.json",
+  "client_name": "Build Party (self-hosted)",
+  "redirect_uris": ["http://127.0.0.1/callback", "http://localhost/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "scope": "storyboard:user storyboard:execute"
+}
