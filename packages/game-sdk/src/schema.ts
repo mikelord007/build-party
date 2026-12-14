@@ -258,7 +258,7 @@ export type Action =
   | { type: "npcIdle"; target: Target }
   | { type: "npcReact"; target: Target; radius: Expr; reaction: "face" | "approach" | "flee" | "none" }
   | { type: "disposition"; target: Target; hostile: boolean }
-  | { type: "makeMountable"; target: Target; model: MountModel; seat: string; seats?: Expr | undefined }
+  | { type: "makeMountable"; target: Target; model: MountModel; seat: string; seats?: Expr | undefined; preset?: Expr | undefined }
   // Rounds
   | { type: "makeCheckpoint"; target: Target; index: Expr; finish?: boolean | undefined }
   | { type: "makeSpawnPoint"; target: Target; anchor?: string | undefined; vehicle?: string | undefined }
@@ -328,7 +328,7 @@ export const Action: z.ZodType<Action> = z.lazy(() => {
     T("npcIdle", { target: Target }),
     T("npcReact", { target: Target, radius: Expr, reaction: z.enum(["face", "approach", "flee", "none"]) }),
     T("disposition", { target: Target, hostile: z.boolean() }),
-    T("makeMountable", { target: Target, model: z.enum(MOUNT_MODELS), seat: NameKey, seats: Expr.optional() }),
+    T("makeMountable", { target: Target, model: z.enum(MOUNT_MODELS), seat: NameKey, seats: Expr.optional(), preset: Expr.optional() }),
     T("makeCheckpoint", { target: Target, index: Expr, finish: z.boolean().optional() }),
     T("makeSpawnPoint", { target: Target, anchor: NameKey.optional(), vehicle: z.string().min(1).max(64).optional() }),
     T("makeRespawnPoint", { target: Target }),

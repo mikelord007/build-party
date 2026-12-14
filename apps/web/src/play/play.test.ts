@@ -78,6 +78,17 @@ describe("interaction prompts", () => {
     expect(promptFor(it0({ kind: "crop", params: { crop: "carrot", stages: 4 } }), { ...base, cropStage: 3 }).text).toBe("Harvest the carrots");
   });
 
+  it("vehicle wording by kind: drive / ride / sail / fly", () => {
+    const v = (name: string, kind?: string) => it0({ kind: "vehicle", name, flies: false, params: kind ? { kind } : {} });
+    expect(promptFor(v("Tractor", "tractor"), base).text).toBe("Drive the tractor");
+    expect(promptFor(v("Go-kart"), base).text).toBe("Drive the go-kart");
+    expect(promptFor(v("Motorbike", "motorbike"), base).text).toBe("Ride the motorbike");
+    expect(promptFor(v("Rowing boat", "boat"), base).text).toBe("Sail the rowing boat");
+    expect(promptFor(v("Plane", "plane"), base).text).toBe("Fly the plane");
+    expect(promptFor(v("Tractor", "tractor"), { ...base, riderName: "Priya" })).toEqual({ text: "Priya is driving", action: "mount", disabled: true });
+    expect(promptFor(v("Tractor", "tractor"), { ...base, ridingThis: true })).toEqual({ text: "Get out", action: "dismount", disabled: false });
+  });
+
   it("picks the nearest thing in reach that you face", () => {
     const a = it0({ id: "a", bounds: { min: [-0.5, 0, 1], max: [0.5, 2, 2] } }); // ahead (+z)
     const b = it0({ id: "b", bounds: { min: [-0.5, 0, -2], max: [0.5, 2, -1.5] } }); // behind

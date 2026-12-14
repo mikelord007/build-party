@@ -10,7 +10,7 @@
  * perch when someone comes close), the kinematic drawbridge (pose = the procgen clip evaluated at
  * the authority's clock) and opened chests.
  */
-import { type CharacterState, type MountDef, type MountState, type PhysicsWorld, DEFAULT_TIMESTEP, DRAGON_DEF, HORSE_DEF, INTERACTION_REACH, KART_DEF, type MoveInput, canFly, createCharacterState, createMountState, dismount, mount, seatRider, stepCharacter, stepMount, teleportCharacter } from "@buildparty/simulation";
+import { type CharacterState, type MountDef, type MountState, type PhysicsWorld, DEFAULT_TIMESTEP, DRAGON_DEF, HORSE_DEF, INTERACTION_REACH, KART_DEF, type MoveInput, canFly, createCharacterState, createMountState, dismount, mount, seatRider, stepCharacter, stepMount, teleportCharacter, vehiclePreset } from "@buildparty/simulation";
 import { type Entity, type WorldState, flightGrantFor, worldTransform } from "@buildparty/protocol";
 import type { AnimationClipData, AnimationSet, Vec3 } from "../engine/sources";
 import { axisAngle, evaluateClip, qmul, type Quat } from "../engine/animation";
@@ -123,8 +123,10 @@ export function mountConfigs(state: WorldState): MountConfig[] {
     const anchor = e.anchors["saddle"] ?? e.anchors["seat"];
     if (!anchor) continue;
     const fly = e.behaviours.some((b) => b.key === "mount" && (b.params as Record<string, unknown>)["fly"] === true) || e.tags.includes("flying");
-    const kind: MountKind = isVehicle ? "vehicle" : fly ? "flyer" : "ground";
-    out.push({ id: e.id, kind, def: kind === "vehicle" ? KART_DEF : kind === "flyer" ? DRAGON_DEF : HORSE_DEF, seat: [anchor.position[0], anchor.position[1], anchor.position[2]] });
+    // Vehicle presets (tractor, sports-car, boat, plane...) as on the server; aircraft fly.
+    const preset = vehiclePreset(String((e.behaviours.find((b) => b.key === "vehicle")?.params as Record<string, unknown> | undefined)?.["kind"] ?? ""));
+    const kind: MountKind = isVehicle ? (preset?.model === "dragon" ? "flyer" : "vehicle") : fly ? "flyer" : "ground";
+    out.push({ id: e.id, kind, def: isVehicle && preset ? preset.def : kind === "vehicle" ? KART_DEF : kind === "flyer" ? DRAGON_DEF : HORSE_DEF, seat: [anchor.position[0], anchor.position[1], anchor.position[2]] });
   }
   return out.sort((a, b) => (a.id < b.id ? -1 : 1));
 }

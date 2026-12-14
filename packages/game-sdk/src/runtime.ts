@@ -1064,7 +1064,8 @@ export class Runtime {
         return true;
       case "makeMountable": {
         const seats = Math.floor(clamp(a.seats !== undefined ? this.num(inst, a.seats, ctx) : 1, 1, 16));
-        eachT(a.target, (id) => this.perform(inst, { op: "mountable", id, model: a.model, seat: a.seat, seats: a.seats !== undefined ? seats : 0 }));
+        const preset = a.preset !== undefined ? this.eval(inst, a.preset, ctx) : undefined;
+        eachT(a.target, (id) => this.perform(inst, { op: "mountable", id, model: a.model, seat: a.seat, seats: a.seats !== undefined ? seats : 0, ...(typeof preset === "string" && preset ? { preset } : {}) }));
         return true;
       }
       case "makeCheckpoint": {

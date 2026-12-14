@@ -5,6 +5,7 @@ export * from "./world.js";
 export * from "./character.js";
 export * from "./prediction.js";
 export * from "./mounts.js";
+export * from "./vehicles.js";
 export * from "./npc.js";
 export * from "./triggers.js";
 export * from "./dynamic.js";

@@ -73,6 +73,12 @@ export interface VehicleDef {
   gravity: number;
   stepHeight: number;
   maxSlopeDeg: number;
+  /**
+   * Boat: floats on (unfrozen) water and cannot leave it under power; on land (e.g. placed on a
+   * beach) it only crawls at `landSpeed` (default 2 m/s) so it can be pushed into the water.
+   */
+  water?: boolean;
+  landSpeed?: number;
 }
 
 export type MountDef = FlyerDef | GroundMountDef | VehicleDef;
@@ -356,8 +362,11 @@ function stepVehicle(world: PhysicsWorld, d: VehicleDef, state: MountState, inpu
   const steer = clampN(input.move[0], -1, 1);
   const throttle = clampN(input.move[1], -1, 1);
   const pre = world.probeGround(s.position, size, 0.2, ex);
-  const onGround = s.grounded && pre !== null;
-  const tr = onGround && pre ? traction(pre.friction) : 0;
+  // Boats: afloat when on the water surface (they float there and steer with full traction).
+  const wl0 = d.water ? world.liquidLevelAt(s.position[0], s.position[2]) : null;
+  const afloat = wl0 !== null && s.position[1] <= wl0 + 0.3;
+  const onGround = afloat || (s.grounded && pre !== null);
+  const tr = afloat ? 1 : onGround && pre ? traction(pre.friction) : 0;
 
   // Steering: speed-dependent yaw rate (none when stopped, softer at very high speed).
   const sp = Math.abs(s.speed);
@@ -369,7 +378,7 @@ function stepVehicle(world: PhysicsWorld, d: VehicleDef, state: MountState, inpu
   let vf = s.velocity[0] * f[0] + s.velocity[2] * f[2];
   let vl = s.velocity[0] * r[0] + s.velocity[2] * r[2];
   if (onGround) {
-    const top = input.sprint ? d.boostSpeed : d.maxSpeed;
+    const top = d.water && !afloat ? Math.min(d.landSpeed ?? 2, d.maxSpeed) : input.sprint ? d.boostSpeed : d.maxSpeed;
     if (input.jump) vf = approach(vf, 0, d.brakeDecel * tr * dt); // handbrake
     else if (throttle > 0) vf = vf < -0.1 ? approach(vf, 0, d.brakeDecel * tr * dt) : approach(vf, top * throttle, d.accel * tr * dt);
     else if (throttle < 0) vf = vf > 0.1 ? approach(vf, 0, d.brakeDecel * tr * dt) : approach(vf, d.reverseSpeed * throttle, d.accel * tr * dt);
@@ -399,6 +408,27 @@ function stepVehicle(world: PhysicsWorld, d: VehicleDef, state: MountState, inpu
     // Bump (wall or too-steep slope): keep only the movement that happened, plus a speed penalty.
     hx = (mv.movement[0] / dt) * 0.8;
     hz = (mv.movement[2] / dt) * 0.8;
+  }
+  if (d.water) {
+    let wl = world.liquidLevelAt(s.position[0], s.position[2]);
+    if (afloat && wl === null) {
+      // Under power a boat never leaves the water: it stops at the shoreline.
+      s.position = [state.position[0], s.position[1], state.position[2]];
+      hx = 0;
+      hz = 0;
+      wl = wl0;
+    }
+    if (wl !== null && s.position[1] <= wl + 0.3) {
+      s.position = [s.position[0], wl, s.position[2]];
+      s.velocity = [hx, 0, hz];
+      s.speed = hx * f[0] + hz * f[2];
+      s.grounded = true;
+      s.airTime = 0;
+      s.surface = "water";
+      s.pitch = 0;
+      s.roll = 0;
+      return s;
+    }
   }
   const post = world.probeGround(s.position, size, 0.15, ex);
   s.grounded = vy <= 0.01 && (mv.grounded || (post !== null && post.distance < 0.08));

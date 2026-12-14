@@ -54,7 +54,8 @@ export type HostOp =
   | { op: "npc"; id: string; mode: NpcMode }
   | { op: "react"; id: string; radius: number; reaction: "face" | "approach" | "flee" | "none" }
   | { op: "disposition"; id: string; hostile: boolean }
-  | { op: "mountable"; id: string; model: MountModel; seat: string; seats: number }
+  /** `preset`: vehicle kind (simulation `vehiclePreset`) that tunes the model; absent = the model's default tuning. */
+  | { op: "mountable"; id: string; model: MountModel; seat: string; seats: number; preset?: string }
   | { op: "spawnPoint"; id: string; anchorPrefix: string | null; vehicle: string | null }
   | { op: "respawnPoint"; userId: string; position: V3 };
 

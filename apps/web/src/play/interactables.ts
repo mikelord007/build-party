@@ -6,6 +6,7 @@
  */
 import type { Entity, WorldState } from "@buildparty/protocol";
 import { worldBounds } from "@buildparty/protocol";
+import { vehicleVerb } from "@buildparty/simulation";
 import type { Vec3 } from "../engine/sources";
 
 export type InteractAction = "use" | "mount" | "dismount" | "collect" | "talk" | "open";
@@ -81,14 +82,18 @@ export interface Prompt {
 
 /** The prompt shown for a target ("Ride the dragon", "Priya is riding"). */
 export function promptFor(it: Interactable, s: PromptState): Prompt {
-  if (s.ridingThis) return { text: it.kind === "ride" ? "Get off the ride" : "Get off", action: "dismount", disabled: false };
+  if (s.ridingThis) return { text: it.kind === "ride" ? "Get off the ride" : it.kind === "vehicle" && vehicleVerb(typeof it.params["kind"] === "string" ? (it.params["kind"] as string) : null) === "drive" ? "Get out" : "Get off", action: "dismount", disabled: false };
   switch (it.kind) {
     case "mount":
       if (s.riderName) return { text: `${s.riderName} is riding`, action: "mount", disabled: true };
       return { text: `Ride ${the(it.name)}`, action: "mount", disabled: false };
-    case "vehicle":
-      if (s.riderName) return { text: `${s.riderName} is driving`, action: "mount", disabled: true };
-      return { text: `Drive ${the(it.name)}`, action: "mount", disabled: false };
+    case "vehicle": {
+      // Wording by vehicle kind: drive the tractor, ride the motorbike, sail the boat, fly the plane.
+      const verb = vehicleVerb(typeof it.params["kind"] === "string" ? (it.params["kind"] as string) : null);
+      const doing = { drive: "driving", ride: "riding", sail: "sailing", fly: "flying" }[verb];
+      if (s.riderName) return { text: `${s.riderName} is ${doing}`, action: "mount", disabled: true };
+      return { text: `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${the(it.name)}`, action: "mount", disabled: false };
+    }
     case "ride":
       return { text: `Board ${the(it.name)}`, action: "mount", disabled: false };
     case "chest":

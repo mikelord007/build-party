@@ -42,6 +42,7 @@ import { assetProviderLine, buildContext, PLANNER_SYSTEM, REPAIR_SYSTEM } from "
 import { doneLine, jobErrorFor, previewLine, stripIdsAndCoords, uniqueLines } from "./failure-copy.js";
 import { fixturePlanner, fixtureRepair } from "./fixture-planner.js";
 import { ACT_TOOLS, parseActArgs, Plan, type PlanStep, Repair, repairSchemaFor, STEP_ID_RE } from "./plan.js";
+import { ensureDrivableVehicles } from "./vehicles.js";
 import {
   addThreadMessage,
   type AgentJobState,
@@ -608,8 +609,14 @@ export class AgentOrchestrator {
         await this.billTurn(run, `plan${attempt ? `-${attempt}` : ""}${st.clarification ? "-c" : ""}`, res);
         // The fixture planner is scripted (its generateModel rules exercise the provider errors).
         errors = validatePlan(res.output, run.role, ai.provider.id === "fixture" ? {} : { textTo3D });
-        if (errors.length === 0) plan = res.output;
-        else this.o.logger.warn("plan rejected", { jobId: job.jobId, errors: errors.slice(0, 5) });
+        if (errors.length === 0) {
+          // Anything you would ride or drive is drivable by default (deterministic rule, validated steps).
+          const v = ensureDrivableVehicles(res.output);
+          if (v.added.length && validatePlan(v.plan, run.role).length === 0) {
+            plan = v.plan;
+            this.o.logger.info("vehicle rule", { jobId: job.jobId, steps: v.added, kinds: v.kinds });
+          } else plan = v.added.length ? res.output : v.plan;
+        } else this.o.logger.warn("plan rejected", { jobId: job.jobId, errors: errors.slice(0, 5) });
       }
       if (!plan) throw new JobFailure("planInvalid", `The plan could not be validated: ${errors.slice(0, 3).join("; ")}`.slice(0, 480), true);
 

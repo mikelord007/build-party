@@ -558,6 +558,7 @@ class Checker {
       case "makeMountable":
         this.target(a.target, P("target"));
         if (a.seats !== undefined) this.bound(a.seats, P("seats"), 16, "seats", "invalidValue");
+        if (a.preset !== undefined) this.expr(a.preset, P("preset"));
         return 0;
       case "makeCheckpoint":
         this.target(a.target, P("target"));

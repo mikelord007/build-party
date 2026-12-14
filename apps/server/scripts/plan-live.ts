@@ -21,6 +21,7 @@ import { Plan, parseActArgs } from "../src/orchestrator/plan.js";
 import { shapesBounds } from "@buildparty/procgen";
 import { readTools } from "../src/orchestrator/tools.js";
 import { WorldView } from "../src/orchestrator/world-view.js";
+import { ensureDrivableVehicles } from "../src/orchestrator/vehicles.js";
 
 const args = process.argv.slice(2);
 let saveDir: string | null = null;
@@ -78,7 +79,9 @@ for (const prompt of prompts) {
       output: { name: "plan", schema: Plan },
       limits: { maxToolCalls: 8, maxOutputTokens: 16000, maxIterations: 6, deadlineAt: Date.now() + 180_000 },
     });
-    const plan = res.output;
+    // Same post-planning rule as the orchestrator (vehicles drivable by default).
+    const rule = ensureDrivableVehicles(res.output);
+    const plan = rule.plan;
     const errors = validatePlan(plan, "builder");
     const steps = plan.steps.map((s) => {
       let a: Record<string, unknown> = {};
@@ -109,7 +112,7 @@ for (const prompt of prompts) {
       } else summary["args"] = s.argsJson.length > 300 ? `${s.argsJson.slice(0, 300)}...` : s.argsJson;
       return summary;
     });
-    console.log(JSON.stringify({ prompt, model: res.model, apiAccepted: true, intent: plan.intent, reply: plan.reply, clarification: plan.clarification, steps, validationErrors: errors, toolCalls: res.toolCalls.map((c) => c.name), tokens: { input: res.usage.inputTokens, output: res.usage.outputTokens, cacheRead: res.usage.cacheReadTokens, cacheWrite: res.usage.cacheWriteTokens }, requests: res.usage.requests, wallMs: Date.now() - t0 }, null, 2));
+    console.log(JSON.stringify({ prompt, model: res.model, apiAccepted: true, intent: plan.intent, reply: plan.reply, vehicleRule: { added: rule.added, kinds: rule.kinds, modelReply: res.output.reply }, clarification: plan.clarification, steps, validationErrors: errors, toolCalls: res.toolCalls.map((c) => c.name), tokens: { input: res.usage.inputTokens, output: res.usage.outputTokens, cacheRead: res.usage.cacheReadTokens, cacheWrite: res.usage.cacheWriteTokens }, requests: res.usage.requests, wallMs: Date.now() - t0 }, null, 2));
   } catch (err) {
     const e = err as { kind?: string; message?: string };
     console.log(JSON.stringify({ prompt, apiAccepted: !/invalid_request/.test(String(e.kind ?? e.message)), error: { kind: e.kind ?? null, message: String(e.message ?? err).slice(0, 400) }, wallMs: Date.now() - t0 }, null, 2));

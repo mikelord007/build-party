@@ -4,7 +4,7 @@
  * generated castles, tracks, rides, farms and pickups work without any custom graph.
  */
 import { contentHashOfJson, type ContentHashString } from "./hash.js";
-import { type BehaviourDoc, SDK_VERSION, type ParamDecl, type Rule, type VarDecl } from "./schema.js";
+import { type BehaviourDoc, SDK_VERSION, type ParamDecl, type Pred, type Rule, type VarDecl } from "./schema.js";
 
 export const BUILTIN_NAMES = [
   "drawbridge",
@@ -176,6 +176,12 @@ function mountDoc(name: "mount" | "vehicle"): BehaviourDoc {
         toggle,
       ],
     });
+  // `kind` names a simulation vehicle preset (tractor, car, sports-car, truck, boat, plane...) that
+  // tunes the model; unknown kinds drive like a kart. Aircraft use the flyer model (dragon physics),
+  // boats float on water only, everything else is a ground vehicle.
+  const kindIs = (k: string): Pred => ({ type: "compare", op: "==", a: { param: "kind" }, b: k });
+  const flies: Pred = { type: "or", any: [kindIs("plane"), kindIs("helicopter")] };
+  const preset = { param: "kind" };
   return doc("vehicle", {
     description: "Driveable vehicle: interact to drive / get out.",
     params: [str("kind", "kart"), str("seat", "seat")],
@@ -185,13 +191,38 @@ function mountDoc(name: "mount" | "vehicle"): BehaviourDoc {
         do: [
           {
             type: "if",
-            cond: { type: "compare", op: "==", a: { param: "kind" }, b: "hover-kart" },
+            cond: kindIs("hover-kart"),
             then: [{ type: "makeMountable", target: "self", model: "hoverKart", seat: "seat" }],
-            else: [{ type: "if", cond: { type: "compare", op: "==", a: { param: "kind" }, b: "boat" }, then: [{ type: "makeMountable", target: "self", model: "boat", seat: "seat" }], else: [{ type: "makeMountable", target: "self", model: "kart", seat: "seat" }] }],
+            else: [
+              {
+                type: "if",
+                cond: kindIs("boat"),
+                then: [{ type: "makeMountable", target: "self", model: "boat", seat: "seat", preset }],
+                else: [{ type: "if", cond: flies, then: [{ type: "makeMountable", target: "self", model: "dragon", seat: "seat", preset }], else: [{ type: "makeMountable", target: "self", model: "kart", seat: "seat", preset }] }],
+              },
+            ],
           },
         ],
       },
       toggle,
+      {
+        on: { type: "mounted" },
+        do: [
+          {
+            type: "if",
+            cond: flies,
+            then: [{ type: "toast", players: "event", text: "Fly with W / S for speed and A / D to turn, Space / Shift to climb or dive. Press E to get off.", kind: "info" }],
+            else: [
+              {
+                type: "if",
+                cond: kindIs("boat"),
+                then: [{ type: "toast", players: "event", text: "Sail with W / S and A / D (boats only move on water). Press E to get off.", kind: "info" }],
+                else: [{ type: "toast", players: "event", text: "Drive with W to go, S to brake or reverse, A / D to steer, Shift to boost. Press E to get out.", kind: "info" }],
+              },
+            ],
+          },
+        ],
+      },
     ],
   });
 }

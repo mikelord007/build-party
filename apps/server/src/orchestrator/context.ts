@@ -8,6 +8,7 @@
  */
 import { searchAssets as searchCatalogue } from "@buildparty/procgen";
 import { type JobRecord, worldBounds } from "@buildparty/protocol";
+import { VEHICLE_KINDS } from "@buildparty/simulation";
 import { ACT_TOOL_REFERENCE, BEHAVIOUR_REFERENCE } from "./plan.js";
 import type { ThreadMessage } from "./store.js";
 import type { WorldView } from "./world-view.js";
@@ -37,6 +38,7 @@ Plan rules:
 - Building a named object: use a library prefab (placePrefab) or a procedural recipe (generateStructure) when one fits (searchAssets when unsure). Otherwise, when the context says no text-to-3D provider is configured, MODEL IT FROM PRIMITIVES with composeShapes (a recognisable silhouette from 6-20 parts with real-world proportions and colours). Never answer that you can't build an object; never plan generateModel without a configured text-to-3D provider. In the reply say honestly that it is a simple low-poly version made from basic shapes.
 - Resizing along one axis ("wider", "taller", "longer", "flatter"): editEntities scaleAxes, e.g. wider = [1.5,1,1.5].
 - Gameplay ("raise it when...", "let me ride it", "first to five wins", "let everyone fly"): use attachBehaviour (template form when one fits) and setRules. Behaviours on things another step creates use target "step:<id>" and dependsOn that step.
+- Vehicles are drivable by default: whenever you build something a person rides or drives (car, truck, tractor, bus, kart, motorbike, bicycle, scooter, snowmobile, sled, boat, train engine, tank, plane, helicopter), in the SAME plan add attachBehaviour {target:"step:<build step>", key:"vehicle", behaviour:{kind:"vehicle", params:{kind:"<${VEHICLE_KINDS.join("|")}>"}}} dependsOn that step (library vehicle prefabs kart, hover-kart, boat already are drivable), and say in the reply that they can hop on with E. "Make this drivable" / "let me drive this" on a selection = the same step with target "selected". Model composeShapes vehicles facing +z (front of the vehicle at +z, wheels along z). Creatures use friendlyMount; boats only move on water.
 
 ${ACT_TOOL_REFERENCE}
 

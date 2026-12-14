@@ -477,7 +477,7 @@ function MountBar({ client, ps, touch }: { client: GameplayClient; ps: PlayState
   const kmh = Math.round(r.speed * 3.6);
   return (
     <div className="play-mount glass" data-testid="mount-bar" data-mount={r.id} data-kind={r.kind}>
-      <span className="play-mount__name">Riding {r.name.toLowerCase()}</span>
+      <span className="play-mount__name">{{ drive: "Driving", ride: "Riding", sail: "Sailing", fly: "Flying" }[r.verb] ?? "Riding"} {r.name.toLowerCase()}</span>
       {r.kind !== "seat" && (
         <span className="play-mount__speed mono" data-testid="speed" aria-label={`Speed ${kmh} kilometres per hour`}>
           {kmh} <small>km/h</small>

@@ -59,6 +59,7 @@ import {
   followEntity,
   avoidObstacles,
   type TriggerEvent,
+  vehiclePreset,
 } from "@buildparty/simulation";
 import { bindBehaviour, type BoundInstance, type Program, worldIndexFromState } from "./compiler.js";
 import type { Diagnostic } from "./errors.js";
@@ -775,6 +776,13 @@ export class GameSession implements GameHost {
       case "mountable": {
         const a = this.ensureActor(op.id, op.model);
         if (!a) return { ok: false, reason: "missing" };
+        // Vehicle preset (tractor, sports car, boat, plane...): same model, its own tuning. Never
+        // swapped under a rider; a re-attached behaviour with another kind applies on the next ride.
+        if (a.riders.every((r) => r === null)) {
+          const preset = op.preset ? vehiclePreset(op.preset) : null;
+          a.model = op.model;
+          a.def = preset && preset.model === op.model ? preset.def : this.defFor(op.model);
+        }
         this.configureMount(op.id, op.seat, op.model === "seat" ? Math.max(1, op.seats) : 1);
         return { ok: true };
       }
@@ -968,6 +976,14 @@ export class GameSession implements GameHost {
     })();
   }
 
+  /** Half the sideways (local x) extent of an entity's own bounds, scaled; dismount steps off past it. */
+  private halfWidth(id: string): number {
+    const e = this.entity(id);
+    if (!e) return 0;
+    const sx = Math.abs(this.authored(id)?.scale[0] ?? 1);
+    return Math.min(6, Math.max(Math.abs(e.bounds.min[0]), Math.abs(e.bounds.max[0])) * sx);
+  }
+
   private excludeFor(a: Actor): string[] {
     return this.descendants(a.id);
   }
@@ -1011,7 +1027,9 @@ export class GameSession implements GameHost {
       const pose = this.pose(a.id) as Pose;
       const ms: MountState = a.mount ?? createMountState(a.def ?? HORSE_DEF, v3(this.seatPosition(a, p.seat)), yawDegFromQuat(pose.rotation), false);
       if (!a.mount) ms.grounded = true;
-      const r = dismountRider(this.physics, { ...char, mountId: null }, ms, { excludeIds: this.excludeFor(a), ...(a.def ? { def: a.def } : {}) });
+      // Step off beside the body: at least half its real width (big vehicles), not just the collision radius.
+      const def = a.def ? { ...a.def, radius: Math.max(a.def.radius, this.halfWidth(a.id)) } : null;
+      const r = dismountRider(this.physics, { ...char, mountId: null }, ms, { excludeIds: this.excludeFor(a), ...(def ? { def } : {}) });
       out = r.character;
       if (r.spot === "none") out = teleportCharacter(out, this.physics.safeSpawn());
       a.riders[p.seat] = null;

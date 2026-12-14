@@ -8,7 +8,7 @@
  * pitch, roll and signed speed. Not replicated (air time, held jump; pitch / roll from older servers)
  * is carried over from the client's own prediction.
  */
-import { DRAGON_DEF, HORSE_DEF, KART_DEF, type MountDef, type MountState, type MoveInput, type PhysicsWorld, createMountState, stepMount } from "@buildparty/simulation";
+import { DRAGON_DEF, HORSE_DEF, KART_DEF, type MountDef, type MountState, type MoveInput, type PhysicsWorld, type VehicleVerb, createMountState, stepMount, vehiclePreset } from "@buildparty/simulation";
 import type { WorldState } from "@buildparty/protocol";
 import type { Vec3 } from "../engine/sources";
 import { DYN, type DynRow, type Quat } from "./roomView";
@@ -18,8 +18,13 @@ export { bodyRotation };
 
 export type MountModel = "dragon" | "horse" | "kart" | "hoverKart" | "boat" | "seat";
 
-/** Same table as the server's session `defFor` (game-sdk). */
-export function defForModel(model: MountModel): MountDef | null {
+/**
+ * Same table as the server's session `defFor` (game-sdk); a vehicle preset (the `vehicle`
+ * behaviour's `kind`: tractor, sports-car, boat, plane...) replaces the model's default tuning.
+ */
+export function defForModel(model: MountModel, preset?: string | null): MountDef | null {
+  const p = preset ? vehiclePreset(preset) : null;
+  if (p && p.model === model) return p.def;
   switch (model) {
     case "dragon":
       return DRAGON_DEF;
@@ -44,11 +49,27 @@ export function modelOf(state: WorldState, id: string): MountModel | null {
     if (b.enabled === false) continue;
     const p = (b.params ?? {}) as Record<string, unknown>;
     if (b.key === "mount") return p["fly"] === true ? "dragon" : p["swim"] === true ? "boat" : "horse";
-    if (b.key === "vehicle") return p["kind"] === "hover-kart" ? "hoverKart" : p["kind"] === "boat" ? "boat" : "kart";
+    if (b.key === "vehicle") return p["kind"] === "hover-kart" ? "hoverKart" : p["kind"] === "boat" ? "boat" : vehiclePreset(String(p["kind"] ?? ""))?.model === "dragon" ? "dragon" : "kart";
     if (b.key === "ride") return "seat";
   }
   if (e.tags.includes("vehicle")) return "kart";
   return null;
+}
+
+/** Vehicle preset kind of a rideable entity (its `vehicle` behaviour's `kind`), null otherwise. */
+export function presetOf(state: WorldState, id: string): string | null {
+  const b = state.entities[id]?.behaviours.find((x) => x.key === "vehicle" && x.enabled !== false);
+  const k = (b?.params as Record<string, unknown> | undefined)?.["kind"];
+  return typeof k === "string" ? k : null;
+}
+
+/** What you do with it: drive (cars, tractors), ride (bikes, creatures), sail (boats), fly (aircraft). */
+export function verbOf(state: WorldState, id: string): VehicleVerb {
+  const preset = presetOf(state, id);
+  if (preset !== null) return vehiclePreset(preset)?.verb ?? (preset === "boat" ? "sail" : "drive");
+  const model = modelOf(state, id);
+  // Creatures (dragon, horse, whale) are ridden, even the flying ones.
+  return model === "kart" || model === "hoverKart" ? "drive" : "ride";
 }
 
 export function lookKind(model: MountModel | null): "flyer" | "ground" | "vehicle" | "seat" | null {

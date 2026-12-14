@@ -1,7 +1,7 @@
-import { DYNAMIC_FLAGS } from "@buildparty/simulation";
+import { DYNAMIC_FLAGS, vehiclePreset } from "@buildparty/simulation";
 import { describe, expect, it } from "vitest";
 import { applyExpansion, expandTemplate, expansionAssets } from "../src/index.js";
-import { ent, game, world } from "./helpers.js";
+import { ent, game, inst, world } from "./helpers.js";
 
 describe("mount replication (dynamic registry)", () => {
   it("an idle riderless mount has an entry; ridden flight replicates pitch / roll / speed; landing sets grounded", async () => {
@@ -44,5 +44,33 @@ describe("mount replication (dynamic registry)", () => {
     expect(down.flags & DYNAMIC_FLAGS.grounded).toBe(DYNAMIC_FLAGS.grounded);
     expect(down.flags & DYNAMIC_FLAGS.airborne).toBe(0);
     expect(Math.abs(down.speed!)).toBeLessThan(0.5);
+  });
+
+  it("a built tractor (vehicle builtin, kind tractor) drives slowly along its +Z and drops the rider beside it", async () => {
+    const st0 = world([ent("tractor", { position: [0, 0, 0], half: [1.1, 1.2, 1.6], anchors: { seat: { position: [0, 1.1, 0.3] } } as never, behaviours: [inst("vehicle", "vehicle", { kind: "tractor" })] })]);
+    const g = await game(st0);
+    g.run(3);
+    g.addPlayer("u1", { position: [3, 0, 0] });
+    g.run(2);
+    expect(g.interact("u1", "tractor").ok).toBe(true);
+    g.run(2);
+    expect(g.session.player("u1")?.mountedOn).toBe("tractor");
+    expect(g.session.dynamic.get("tractor")!.kind).toBe("vehicle");
+    g.setInput("u1", { move: [0, 1], sprint: false });
+    g.run(180);
+    const m = g.session.actorState("tractor")!.mount!;
+    const top = (vehiclePreset("tractor")!.def as { maxSpeed: number }).maxSpeed;
+    expect(m.speed).toBeGreaterThan(top * 0.8);
+    expect(m.speed).toBeLessThanOrEqual(top + 0.01);
+    expect(m.position[2]).toBeGreaterThan(8);
+    expect(Math.abs(m.position[0])).toBeLessThan(0.5);
+    g.setInput("u1", { move: [0, 0] });
+    g.run(120);
+    expect(g.interact("u1", "tractor").ok).toBe(true);
+    g.run(2);
+    const p = g.session.player("u1")!;
+    expect(p.mountedOn).toBeNull();
+    const t = g.session.actorState("tractor")!.npc.position;
+    expect(Math.hypot(p.position[0] - t[0], p.position[2] - t[2])).toBeGreaterThan(1.1);
   });
 });

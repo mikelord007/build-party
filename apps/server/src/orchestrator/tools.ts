@@ -38,7 +38,7 @@ import type { ServerPrefabs } from "../world/prefabs.js";
 import type { BehaviourCompiler } from "./behaviour.js";
 import { behaviourReadTools, decodeDocChanges, docChanges, expandTemplateInput, type TemplateInput } from "./behaviour-tools.js";
 import { type ActArgsOf, ActArgs, ACT_TOOLS, type ActTool, parseActArgs } from "./plan.js";
-import { obstaclesFromWorld } from "@buildparty/simulation";
+import { classifyVehicle, obstaclesFromWorld, vehiclePreset, vehicleSeat } from "@buildparty/simulation";
 import { type StepAnchorInfo, WorldView, aabbUnion } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
 import { alternativesFor } from "../alternatives/registry.js"; // --- branching/alternatives
@@ -619,8 +619,9 @@ async function referenceImageBytes(want: string, ctx: ExecCtx): Promise<Generate
 }
 
 const generateModel: Exec<"generateModel"> = async (a, ctx) => {
-  if (a.rideable) {
-    // A generated static mesh is never rideable: use a rigged library creature/vehicle instead.
+  if (a.rideable && !classifyVehicle(a.prompt)) {
+    // A generated static mesh is never a rideable creature: use a rigged library creature instead.
+    // (Generated vehicles stay as generated: the plan's vehicle behaviour makes them drivable.)
     const hit = searchCatalogue(a.prompt, { tags: ["rideable"], limit: 1 })[0] ?? searchCatalogue("rideable mount", { limit: 1 })[0];
     if (!hit) throw new ToolError("noRideablePrefab", "no rigged rideable prefab matches", { hint: "use placePrefab with dragon, horse or whale" });
     const out = await placePrefab({ prefab: hit.id, params: {}, place: a.place, count: 1, spacing: 4 }, ctx);
@@ -820,18 +821,66 @@ async function attachTemplate(a: TemplateInput, ctx: ExecCtx): Promise<StepOutpu
   return out;
 }
 
+/** Vehicle kind of an entity from its name, then its tags ("Red tractor", tag `sports-car`); null when it names none. */
+export function vehicleKindOf(e: { name: string; tags: readonly string[] }): string | null {
+  return classifyVehicle(e.name) ?? e.tags.map((t) => classifyVehicle(t.replace(/-/g, " "))).find((k) => k !== null) ?? null;
+}
+
+/**
+ * The `vehicle` built-in on a built object: its kind (explicit param, else from its name, else
+ * "car") and, when it has none, a `seat` anchor from its own bounds (on / in the body, never in the
+ * ground). Returns the instance params.
+ */
+function prepareVehicle(out: StepOutput, committed: WorldState, provisional: WorldState, id: string, params: Record<string, unknown>): Record<string, unknown> {
+  const ent = getEntity(provisional, id);
+  if (!ent) return params;
+  const given = typeof params["kind"] === "string" && params["kind"] !== "" ? (params["kind"] as string) : null;
+  const kind = given ?? vehicleKindOf(ent) ?? "car";
+  if (!ent.anchors["seat"]) {
+    const seat = vehicleSeat(vehiclePreset(kind)?.kind ?? "car", ent.bounds);
+    out.changes.push({ op: "set", id, field: "anchors.seat", before: null, value: { position: seat } } as Change);
+    out.inverse.push({ op: "set", id, field: "anchors.seat", value: null } as Change);
+    const c = getEntity(committed, id);
+    if (c) out.reads.push({ id, field: "anchors", version: c.fieldVersions.anchors });
+  }
+  return { ...params, kind };
+}
+
 const attachBehaviour: Exec<"attachBehaviour"> = async (a, ctx) => {
-  if ("template" in a) return attachTemplate(a as TemplateInput, ctx);
+  if ("template" in a) {
+    // "Let me ride it" on a built vehicle (no saddle: not a creature) is the vehicle behaviour, not a creature mount.
+    const t = a as TemplateInput;
+    if (t.template === "friendlyMount" && t.target) {
+      const prov = provisionalState(ctx);
+      const ids = ctx.view.withState(prov).resolveTargets(t.target, ctx.lastJob?.roots ?? []);
+      const ents = ids.map((id) => getEntity(prov, id)).filter((e): e is NonNullable<typeof e> => !!e);
+      if (ents.length && ents.every((e) => !e.anchors["saddle"] && (vehicleKindOf(e) !== null || !e.anchors["seat"]))) {
+        return attachBehaviour({ target: t.target, key: "vehicle", behaviour: { kind: "vehicle", params: {} } }, ctx);
+      }
+    }
+    return attachTemplate(t, ctx);
+  }
   const provisional = provisionalState(ctx);
   const ids = ctx.view.withState(provisional).resolveTargets(a.target, ctx.lastJob?.roots ?? []);
   const compiled = await ctx.behaviours.compile({ kind: a.behaviour.kind, params: a.behaviour.params, ...(a.behaviour.document !== undefined ? { document: a.behaviour.document } : {}) });
   await ctx.disk.putBlob("behaviour", compiled.bytes, { mime: "application/json" });
-  const out = emptyOutput("attachBehaviour", `Adding a ${prettyKind(a.behaviour.kind)} behaviour`, ctx.head.revision);
+  const vehicle = compiled.builtin && a.behaviour.kind === "vehicle";
+  const out = emptyOutput("attachBehaviour", vehicle ? "Making it drivable" : `Adding a ${prettyKind(a.behaviour.kind)} behaviour`, ctx.head.revision);
   const key = a.key ?? (a.behaviour.kind.replace(/[^A-Za-z0-9_-]/g, "").replace(/^[^a-z]+/, "").slice(0, 32) || "behaviour");
-  for (const id of ids) attachChange(out, ctx.view.state, provisional, id, key, compiled.ref, a.behaviour.params);
+  const kinds: string[] = [];
+  for (const id of ids) {
+    const params = vehicle ? prepareVehicle(out, ctx.view.state, provisional, id, a.behaviour.params) : a.behaviour.params;
+    if (vehicle) kinds.push(String(params["kind"]));
+    attachChange(out, ctx.view.state, provisional, id, key, compiled.ref, params);
+  }
   out.assets = [{ hash: compiled.ref, kind: "behaviour" }];
   out.rootIds = ids;
-  out.summary = `${a.behaviour.kind} on ${ids.length} object(s)${compiled.builtin ? " (built-in hook)" : " (document compiled by the game SDK)"}`;
+  out.summary = `${a.behaviour.kind}${kinds.length ? ` (${[...new Set(kinds)].join(", ")})` : ""} on ${ids.length} object(s)${compiled.builtin ? " (built-in hook)" : " (document compiled by the game SDK)"}`;
+  if (vehicle && ids.length) {
+    const verb = vehiclePreset(kinds[0])?.verb ?? "drive";
+    const name = getEntity(provisional, ids[0]!)?.name.toLowerCase() ?? "it";
+    out.note = `Hop on with E: in Play mode walk up to the ${name} and press E to ${verb} it (WASD to move, E again to get ${verb === "drive" ? "out" : "off"}).`.slice(0, 300);
+  }
   return out;
 };
 

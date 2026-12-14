@@ -28,7 +28,8 @@ import { PLAYER_FLAGS, type NetPlayHooks, type NetPlayerRow } from "../net/netPl
 import { slotOfColour } from "../net/look";
 import { DynamicsMirror, quatYaw } from "./dynamics";
 import { type Interactable, type Prompt, interactablesOf, pickTarget, promptFor } from "./interactables";
-import { MountPredictor, defForModel, lookKind, modelOf, type MountModel } from "./mount";
+import { MountPredictor, defForModel, lookKind, modelOf, presetOf, verbOf, type MountModel } from "./mount";
+import type { VehicleVerb } from "@buildparty/simulation";
 import { EMPTY_ROUND, type EnvView, type HostLockView, type RoundView, mayControlRound, readDynamic, readEnv, readHostLock, readRound, rowAirborne, rowSpeed, withHostLock } from "./roomView";
 import { formatRaceTime, refusalCopy, sortScores } from "./rules";
 import { GameAudio } from "../audio/bridge";
@@ -61,6 +62,8 @@ export interface RidingInfo {
   model: MountModel;
   kind: "flyer" | "ground" | "vehicle" | "seat";
   name: string;
+  /** drive / ride / sail / fly (mount bar wording). */
+  verb: VehicleVerb;
   /** Forward speed m/s. */
   speed: number;
   airborne: boolean;
@@ -710,7 +713,7 @@ export class GameplayClient {
       return;
     }
     const model = modelOf(s, mountId) ?? "horse";
-    const def = defForModel(model);
+    const def = defForModel(model, presetOf(s, mountId));
     const row = this.dynamics.row(mountId);
     if (def && (!this.predictor || this.predictor.id !== mountId)) {
       const fallback: Vec3 = mine ? [mine.x, mine.y - 1, mine.z] : [0, 0, 0];
@@ -724,8 +727,10 @@ export class GameplayClient {
     const info: RidingInfo = {
       id: mountId,
       model,
-      kind: lookKind(model) ?? "ground",
+      // A preset's own movement model wins (a preset boat steers like a vehicle, a plane flies).
+      kind: def?.model === "vehicle" ? "vehicle" : def?.model === "flyer" ? "flyer" : (lookKind(model) ?? "ground"),
       name,
+      verb: verbOf(s, mountId),
       speed: ms ? Math.round(Math.abs(ms.speed) * 10) / 10 : row ? Math.round(rowSpeed(row) * 10) / 10 : 0,
       airborne: ms ? !ms.grounded : row ? rowAirborne(row) : false,
       altitude: ms ? Math.round(ms.position[1]) : 0,
