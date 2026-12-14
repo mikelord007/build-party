@@ -53,6 +53,20 @@ export class RecipeStore {
     this.models.set(hash, bytes);
   }
 
+  private readonly recipeModels = new Map<string, string>();
+
+  /**
+   * A prefab root carries both its recipe hash and the GLB of the whole part tree; its part entities
+   * carry only the recipe hash. Remember which model draws a recipe's parts.
+   */
+  linkRecipeModel(recipeHash: string, modelHash: string): void {
+    this.recipeModels.set(recipeHash, modelHash);
+  }
+
+  modelForRecipe(recipeHash: string | undefined): string | undefined {
+    return recipeHash ? this.recipeModels.get(recipeHash) : undefined;
+  }
+
   lookup(entityId: string | undefined): EntityRef | undefined {
     return entityId ? this.entities.get(entityId) : undefined;
   }
@@ -143,6 +157,17 @@ export function animationSetOf(asset: BuiltAsset): AnimationSet | undefined {
   };
 }
 
+/** Part key of a procgen part entity (`assets.prefab.params.part`). */
+function partOf(req: MeshRequest): string | null {
+  const p = (req.assets as { prefab?: { params?: { part?: unknown } } }).prefab?.params?.part;
+  return typeof p === "string" && p ? p : null;
+}
+
+/** A root whose model is a procgen part-tree GLB (recipe + model; not a part, not an instancing batch). */
+function isTreeRoot(req: MeshRequest): boolean {
+  return !!req.assets.model && !!req.assets.recipe && !req.assets.instancing && !partOf(req);
+}
+
 /** MeshProvider over a RecipeStore, with a fallback for everything else. */
 export class ProcgenMeshProvider implements MeshProvider {
   private readonly converted = new Map<string, MeshData>();
@@ -168,8 +193,24 @@ export class ProcgenMeshProvider implements MeshProvider {
       const mk = this.meshKeyOf(ref);
       return mk ? `pg:${ref.asset.recipeHash}${ref.salt}:${mk}` : `pg-none:${ref.asset.recipeHash}${ref.salt}:${ref.key}`;
     }
-    if (req.assets.model && this.store.model(req.assets.model)) return `model:${req.assets.model}`;
+    if (req.assets.model && this.store.model(req.assets.model)) return `model:${req.assets.model}${isTreeRoot(req) ? "#tree" : ""}`;
+    // A part-tree root still downloading: nothing yet (its bounds box would cover the whole asset).
+    if (req.assets.model && isTreeRoot(req)) return `model-pending:${req.assets.model}#tree`;
+    const part = partOf(req);
+    if (part) {
+      const m = this.store.modelForRecipe(req.assets.recipe);
+      // A part of a model-backed prefab: its node of the root's GLB, or nothing until the GLB is here
+      // (never a bounds-sized placeholder box: those swallowed players on race tracks and mounts).
+      if (m) return this.store.model(m) ? `model:${m}#${part}` : `part-pending:${m}#${part}`;
+    }
     return this.fallback.keyFor(req);
+  }
+
+  pending(req: MeshRequest): boolean {
+    if (this.store.lookup(req.entityId)) return false;
+    if (req.assets.model) return !this.store.model(req.assets.model);
+    const m = partOf(req) ? this.store.modelForRecipe(req.assets.recipe) : undefined;
+    return !!m && !this.store.model(m);
   }
 
   private convert(key: string, mesh: PgMesh): MeshData {
@@ -205,7 +246,16 @@ export class ProcgenMeshProvider implements MeshProvider {
       return { kind: "mesh", cacheKey, data, ...(lods.length ? { lods } : {}), ...(animations ? { animations } : {}) };
     }
     const bytes = this.store.model(req.assets.model);
-    if (bytes) return { kind: "glb", cacheKey: `model:${req.assets.model}`, bytes: bytes.slice(0), colourSpace: "linear" };
+    if (bytes) return { kind: "glb", cacheKey: `model:${req.assets.model}`, bytes: bytes.slice(0), colourSpace: "linear", ...(isTreeRoot(req) ? { tree: true } : {}) };
+    if (req.assets.model && isTreeRoot(req)) return { kind: "none", cacheKey: `model-pending:${req.assets.model}#tree` };
+    const part = partOf(req);
+    const m = part ? this.store.modelForRecipe(req.assets.recipe) : undefined;
+    if (part && m) {
+      const tree = this.store.model(m);
+      // Same cacheKey as the root: one parsed GLB container shared by the root and all its parts.
+      if (tree) return { kind: "glb", cacheKey: `model:${m}`, bytes: tree.slice(0), colourSpace: "linear", node: part };
+      return { kind: "none", cacheKey: `part-pending:${m}#${part}` };
+    }
     this.stats.fallbacks++;
     return this.fallback.resolve(req);
   }

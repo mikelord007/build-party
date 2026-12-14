@@ -136,6 +136,8 @@ const Session = guard<SessionInfo>((v) => has(v, "identity", "avatar") && Sessio
 const Profile = guard<Omit<SessionInfo, "session">>((v) => has(v, "identity", "avatar"), "profile");
 const Worlds = guard<{ worlds: RecentWorld[] }>(listOf("worlds"), "world list");
 const World = guard<WorldInfo>((v) => has(v, "world", "branches"), "world");
+const WorldUpdated = guard<{ world: WorldInfo["world"] }>((v) => has(v, "world"), "world");
+const Transferred = guard<{ worldId: string; ownerId: string }>((v) => has(v, "worldId", "ownerId"), "ownership");
 const Members = guard<{ members: Member[] }>(listOf("members"), "member list");
 const Invites = guard<{ invites: InviteInfo[] }>(listOf("invites"), "invite list");
 const InviteOne = guard<{ invite: InviteInfo }>((v) => has(v, "invite"), "invite");
@@ -230,6 +232,12 @@ export interface ApiClient {
   createWorld(req: CreateWorldRequest, opts?: CreateWorldOptions): Promise<CreateWorldResult>;
   listWorlds(): Promise<RecentWorld[]>;
   world(worldId: string): Promise<WorldInfo>;
+  /** PATCH /worlds/:id. Title is 1-80 characters; visibility is owner only. */
+  updateWorld(worldId: string, patch: { title?: string; description?: string; visibility?: string }): Promise<WorldInfo["world"]>;
+  /** DELETE /worlds/:id (owner only; the server keeps it soft-deleted). */
+  deleteWorld(worldId: string): Promise<void>;
+  /** Hand the world to another member. The caller stays on as a member. */
+  transferOwnership(worldId: string, userId: string): Promise<{ worldId: string; ownerId: string }>;
   members(worldId: string): Promise<Member[]>;
   setMemberRole(worldId: string, userId: string, role: InvitableRole): Promise<{ userId: string; role: Role }>;
   removeMember(worldId: string, userId: string): Promise<void>;
@@ -390,6 +398,15 @@ export class HttpApiClient implements ApiClient {
   }
   world(worldId: string) {
     return this.call("GET", `/worlds/${enc(worldId)}`, World);
+  }
+  async updateWorld(worldId: string, patch: { title?: string; description?: string; visibility?: string }) {
+    return (await this.call("PATCH", `/worlds/${enc(worldId)}`, WorldUpdated, patch)).world;
+  }
+  async deleteWorld(worldId: string) {
+    await this.call("DELETE", `/worlds/${enc(worldId)}`, Anything);
+  }
+  transferOwnership(worldId: string, userId: string) {
+    return this.call("POST", `/worlds/${enc(worldId)}/transfer-ownership`, Transferred, { userId });
   }
   async members(worldId: string) {
     return (await this.call("GET", `/worlds/${enc(worldId)}/members`, Members)).members;

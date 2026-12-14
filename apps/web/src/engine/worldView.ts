@@ -9,7 +9,7 @@ import { pc, Resources } from "./pc";
 import { Emitter } from "./emitter";
 import { Disposables, bumpCounter } from "./disposables";
 import type { EditResult, EditSink, InputSink, MeshProvider, PlayerSource, Vec3, WorldEvent, WorldSource } from "./sources";
-import { type Rig, type WorldPalette, DEFAULT_PALETTE, hexToRgb, lerpRig, mixRgb, playerColour, rigForHour, scaleRgb } from "./palette";
+import { type Rig, type WorldPalette, DEFAULT_PALETTE, hexToRgb, lerpRig, mixRgb, playerColour, rigForHour, scaleRgb, withWaterColour } from "./palette";
 import { Sky, sunDirection } from "./sky";
 import { Glints, OuterOcean, WaterBody } from "./water";
 import { WeatherVfx } from "./weather";
@@ -166,7 +166,7 @@ export interface WorldView {
   setSensitivity(s: number, invertY: boolean): void;
   readonly touch: {
     move(x: number, y: number, run: boolean): void;
-    button(which: "jump" | "interact", down: boolean): void;
+    button(which: "jump" | "interact" | "flyUp" | "flyDown", down: boolean): void;
     look(dxPx: number, dyPx: number): void;
     zoom(factor: number): void;
   };
@@ -660,9 +660,11 @@ class WorldViewImpl {
     fog.end = rig.fogEnd * fogEndScale;
     this.cameraEntity.camera!.clearColor = new pc.Color(fogCol[0], fogCol[1], fogCol[2]);
     const ice = this.palette.albedos.ice;
-    this.sea?.setRig(rig, ice);
-    this.lake?.setRig(rig, ice);
-    this.ocean?.setRig(rig);
+    // A re-themed world brings its own water colour (environment.waterColour).
+    const waterRig = withWaterColour(rig, (this.env as { waterColour?: string }).waterColour);
+    this.sea?.setRig(waterRig, ice);
+    this.lake?.setRig(waterRig, ice);
+    this.ocean?.setRig(waterRig);
   }
 
   // ------------------------------------------------------------------------------------- frame

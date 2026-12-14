@@ -459,6 +459,18 @@ export function providerBadge(p: JobProvider | null): { kind: "fixture" | "local
   return { kind: "cloud", text: p.model ? p.model : p.name, title: `Made with ${p.name}${p.model ? ` (${p.model})` : ""} in the cloud.` };
 }
 
+/**
+ * Template provenance from the job's own fields (`provider.name` / `planner.source`), never from the
+ * prompt text, and the plain reason when the template stood in for a model.
+ */
+export function templateInfo(m: Pick<JobModel, "provider" | "own">): { template: boolean; reason: string | null } {
+  const planner = m.own?.planner ?? null;
+  const template = m.provider?.name.toLowerCase() === "template" || planner?.source === "template";
+  const raw = planner?.fallbackReason;
+  const reason = template && typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  return { template, reason };
+}
+
 /** Record a label as shown (bounded, deduplicated in order). */
 export function noteShown(m: JobModel, label: string): JobModel {
   if (!label || m.shown[m.shown.length - 1] === label || m.shown.includes(label)) return m;

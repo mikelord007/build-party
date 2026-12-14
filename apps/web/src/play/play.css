@@ -106,7 +106,8 @@
 
 .play-touch-hover {
   position: absolute;
-  right: calc(var(--inset) + 96px + env(safe-area-inset-right));
+  /* Clear of the HUD's Fly up / Fly down column (right inset + 60..116 px). */
+  right: calc(var(--inset) + 132px + env(safe-area-inset-right));
   bottom: calc(var(--inset) + var(--conv-h, 72px) + 96px + env(safe-area-inset-bottom));
   width: 72px;
   height: 48px;

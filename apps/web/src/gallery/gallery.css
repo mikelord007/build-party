@@ -62,6 +62,20 @@
   color: var(--c-ink);
   text-shadow: var(--text-shadow-world);
 }
+.gal-cover[data-placeholder] {
+  grid-template-rows: 1fr auto;
+}
+.gal-cover[data-placeholder] .gal-cover__initial {
+  align-self: end;
+}
+.gal-cover__glyph {
+  align-self: start;
+  margin-top: var(--space-1);
+  width: clamp(28px, 18cqi, 56px);
+  height: auto;
+  color: var(--c-ink);
+  filter: drop-shadow(0 1px 1px rgb(10 5 20 / 0.35));
+}
 .gal-cover.is-gone {
   filter: grayscale(1);
   opacity: 0.5;
@@ -253,6 +267,37 @@
 }
 .gal-tile .tile__meta .badge {
   margin-left: var(--space-1);
+}
+/* Owner tile "More" menu: a sibling of the tile link (never nested in it), over the cover's top right. */
+.tile-wrap {
+  position: relative;
+}
+.tile-menu__btn {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-glass-strong);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.tile-menu__btn:hover {
+  background: var(--surface-hover);
+}
+.tile-menu__btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.tile-menu__menu {
+  top: calc(var(--space-1) + 48px);
+  left: auto;
+  right: var(--space-1);
+  width: 180px;
 }
 
 /* ----------------------------------------------------------------------------- play page */

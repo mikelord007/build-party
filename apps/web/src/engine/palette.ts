@@ -235,6 +235,16 @@ export function mixHex(a: string, b: string, t: number): string {
   return rgbToHex(mixRgb(hexToRgb(a), hexToRgb(b), t));
 }
 
+/**
+ * The world's own water colour (`environment.waterColour`, set by a re-theme) over the time-of-day
+ * rig: shallow is the colour itself lit a little, deep sinks towards the rig's deep tone so dusk
+ * and night still darken it. Absent or malformed: the rig unchanged.
+ */
+export function withWaterColour<R extends { waterShallow: string; waterDeep: string }>(rig: R, colour: string | undefined): R {
+  if (!colour || !/^#[0-9a-f]{6}$/i.test(colour)) return rig;
+  return { ...rig, waterShallow: mixHex(colour, rig.waterShallow, 0.25), waterDeep: mixHex(colour, rig.waterDeep, 0.55) };
+}
+
 export function scaleRgb(a: Rgb, s: number): [number, number, number] {
   return [a[0] * s, a[1] * s, a[2] * s];
 }

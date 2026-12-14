@@ -63,7 +63,10 @@ export interface OwnJob extends PublicJob {
   /** `bounds`: solid parts only (null when none / older servers); `displaced`: avatars moved out of the build. */
   result: { roots: string[]; notes: string[]; summary: string; revision: number | null; firstVisibleMs: number | null; bounds?: JobResultBounds | null; displaced?: DisplacedAvatar[] } | null;
   planner: {
+    /** `model` (planned by an AI model) or `template` (a built-in plan; see `fallbackReason`). */
     source: string;
+    /** Why a template was used instead of the model (null / absent when it wasn't a fallback). */
+    fallbackReason?: string | null;
     provider: string;
     model: string | null;
     latencyMs: number;
@@ -75,6 +78,8 @@ export interface OwnJob extends PublicJob {
     contextTokens: number;
     repairs: { stepId: string; code: string; action: string; reason: string; ms: number; target?: string; outcome?: "pending" | "succeeded" | "failed" | "skipped" }[];
   } | null;
+  /** Reference image the job was given for model generation (absent / null when none). */
+  referenceImage?: { hash: string; mime: string; width: number; height: number } | null;
   /** Job detail only (GET /jobs/:jobId): persisted work-step labels, so step history survives a refresh. */
   workLabels?: WorkLabel[];
 }
@@ -127,6 +132,17 @@ export interface SubmitRequest {
   preview?: boolean;
   costHint?: "free" | "cheap" | "standard" | "expensive";
   groupId?: string;
+  /** Uploaded reference image for model generation (`sha256:<hex>`, from `uploadReferenceImage`). */
+  referenceImage?: string;
+}
+
+/** `POST /api/worlds/:worldId/branches/:branchId/reference-images` answer. */
+export interface ReferenceImage {
+  hash: string;
+  mime: string;
+  bytes: number;
+  width: number;
+  height: number;
 }
 
 /** Shared, prompt-free summary from the room state (`jobs` map). */

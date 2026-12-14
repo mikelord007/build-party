@@ -9,6 +9,7 @@ import { Discover } from "../gallery/Discover";
 import { MyWorlds } from "../gallery/MyWorlds";
 import { emptyWorldTitle } from "../gallery/model";
 import { CreateProgress } from "../gallery/CreateProgress";
+import { HomeAbout } from "./HomeAbout";
 import type { WorldCreateStep } from "@buildparty/protocol";
 
 const HomeLook = lazy(() => import("./HomeLook"));
@@ -147,6 +148,22 @@ export function Home() {
 
   return (
     <div className="home">
+      <div className="skip-links" data-testid="home-skip-links">
+        <a
+          href="#home-prompt"
+          className="skip-link"
+          onClick={(e) => {
+            e.preventDefault();
+            field.current?.focus();
+          }}
+          data-testid="skip-to-prompt"
+        >
+          Skip to prompt
+        </a>
+        <a href="#discover" className="skip-link" data-testid="skip-to-discover">
+          Skip to Discover
+        </a>
+      </div>
       <div className="home__backdrop" aria-hidden="true" />
       <header className="home__header">
         <Link href="/" aria-label="Build Party home" className="home__logo">
@@ -188,6 +205,7 @@ export function Home() {
           <div className="prompt-card">
             <textarea
               ref={field}
+              id="home-prompt"
               className="prompt-card__field"
               aria-label="Describe your world"
               placeholder="Describe a game or a place. A castle siege, a snowy race, a quiet fishing island…"
@@ -257,6 +275,8 @@ export function Home() {
         <MyWorlds />
 
         <Discover />
+
+        <HomeAbout />
       </main>
       {lookOpen && (
         <Suspense fallback={null}>

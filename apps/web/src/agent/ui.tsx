@@ -13,7 +13,7 @@ import { Icon } from "../ui/icons";
 import type { WorldCtx } from "../world/hud";
 import { type AgentController, type WorkArea, agentFor } from "./controller";
 import { boxCentre } from "./freeze";
-import { type JobModel, RUNNING, currentLabel, failureView, progressGroup, providerBadge, shortState, stepHistory, uiState } from "./model";
+import { type JobModel, RUNNING, currentLabel, failureView, progressGroup, providerBadge, shortState, stepHistory, templateInfo, uiState } from "./model";
 import { provenanceOf } from "../lib/provenance";
 import { type FailureView, failureNames, pastTense, repairLine, stripIdsAndCoords, uniqueRepairs } from "./failureCopy";
 import type { Box, ThreadMessage } from "./types";
@@ -62,7 +62,16 @@ function viewOf(agent: AgentController, m: JobModel): JobView {
 }
 
 /** Provider badge: nothing until the server reports the provider (review P2-04); one badge, no wrapper border (P2-02). */
-export function ProviderBadge({ m }: { m: Pick<JobModel, "provider"> }) {
+export function ProviderBadge({ m }: { m: Pick<JobModel, "provider"> & Partial<Pick<JobModel, "own">> }) {
+  if (!m.provider && !m.own?.planner) return null;
+  if (templateInfo({ provider: m.provider, own: m.own ?? null }).template) {
+    const pb = providerBadge({ name: "template" });
+    return (
+      <span className="agent-provider" title={pb.title} data-testid="agent-provider" data-kind="template">
+        <Badge kind="local">Template</Badge>
+      </span>
+    );
+  }
   if (!m.provider) return null;
   const pb = providerBadge(m.provider);
   return (
@@ -111,8 +120,18 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
       </header>
       <div className="agent-job__meta">
         <ProviderBadge m={m} />
-        {m.own?.planner && m.own.planner.latencyMs >= 500 && providerBadge(m.provider).kind !== "fixture" && <span className="muted">planned in {(m.own.planner.latencyMs / 1000).toFixed(1)} s</span>}
+        {m.own?.planner && m.own.planner.latencyMs >= 500 && providerBadge(m.provider).kind !== "fixture" && !templateInfo(m).template && <span className="muted">planned in {(m.own.planner.latencyMs / 1000).toFixed(1)} s</span>}
       </div>
+      {m.own?.referenceImage && (
+        <p className="muted" data-testid="agent-job-reference">
+          With your reference picture ({m.own.referenceImage.width}×{m.own.referenceImage.height})
+        </p>
+      )}
+      {templateInfo(m).reason && (
+        <p className="muted agent-job__fallback" data-testid="agent-template-reason">
+          Built from a template: {templateInfo(m).reason}
+        </p>
+      )}
       {running && st !== "needs-input" && (
         <div className="agent-job__now" aria-live="off" data-testid="agent-job-label">
           {label}

@@ -2,7 +2,7 @@
  * HTTP client for the agent job API (same origin, session cookie). Errors keep the server's code and
  * `details.reason` so the UI can say exactly why a prompt was refused (spec 0.2, 4.8).
  */
-import type { AgentEvent, AgentUsage, OwnJob, PublicJob, SubmitRequest, ThreadMessage } from "./types";
+import type { AgentEvent, AgentUsage, OwnJob, PublicJob, ReferenceImage, SubmitRequest, ThreadMessage } from "./types";
 
 export type AgentErrorKind = "offline" | "rateLimited" | "forbidden" | "notConfigured" | "notFound" | "conflict" | "invalid" | "server";
 
@@ -30,6 +30,19 @@ export function kindOf(status: number, reason: string | null): AgentErrorKind {
   if (status === 409) return "conflict";
   if (status === 400 || status === 422) return "invalid";
   return "server";
+}
+
+/** Largest reference image the server takes (bytes). */
+export const REFERENCE_IMAGE_MAX = 4 * 1024 * 1024;
+export const REFERENCE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+
+/** Plain sentence for a reference image that could not be attached (client check or 413 / 415 / 429). */
+export function referenceImageCopy(e: AgentApiError | { status: number | null; kind?: string; retryAfterSec?: number | null }): string {
+  if (e.status === 413) return "That picture is too big. Use one under 4 MB.";
+  if (e.status === 415) return "That file isn't a picture we can use. Try a PNG, JPEG or WebP image.";
+  if (e.status === 429) return `That's a lot of pictures at once. Try again in ${e.retryAfterSec ?? 30} seconds.`;
+  if (e.kind === "offline") return "You're offline, so the picture wasn't attached.";
+  return "The picture couldn't be attached this time. Try again.";
 }
 
 /**
@@ -98,6 +111,30 @@ export class AgentApi {
       throw new AgentApiError(kindOf(res.status, reason), err.message ?? res.statusText, res.status, err.code ?? null, reason, Number.isFinite(ra) && ra > 0 ? ra : null, details);
     }
     return { status: res.status, data: json as T };
+  }
+
+  /** Upload a reference image (raw PNG / JPEG / WebP body, at most 4 MiB). */
+  async uploadReferenceImage(branchId: string, file: Blob): Promise<ReferenceImage> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(this.url(`/branches/${encodeURIComponent(branchId)}/reference-images`), { method: "POST", credentials: "include", headers: { "Content-Type": file.type || "application/octet-stream", Accept: "application/json" }, body: file });
+    } catch {
+      throw new AgentApiError("offline", "network unavailable", null, null, null, null, null);
+    }
+    let json: unknown = null;
+    try {
+      json = await res.json();
+    } catch {
+      /* not JSON */
+    }
+    if (!res.ok) {
+      const err = ((json as { error?: unknown } | null)?.error ?? {}) as { code?: string; message?: string };
+      const ra = Number(res.headers.get("Retry-After"));
+      throw new AgentApiError(kindOf(res.status, null), err.message ?? res.statusText, res.status, err.code ?? null, null, Number.isFinite(ra) && ra > 0 ? ra : null, null);
+    }
+    const r = json as Partial<ReferenceImage> | null;
+    if (!r || typeof r.hash !== "string") throw new AgentApiError("server", "unexpected response", res.status, null, null, null, null);
+    return { hash: r.hash, mime: String(r.mime ?? file.type), bytes: Number(r.bytes ?? file.size), width: Number(r.width ?? 0), height: Number(r.height ?? 0) };
   }
 
   async submit(req: SubmitRequest): Promise<{ job: OwnJob; duplicate: boolean; status: number }> {

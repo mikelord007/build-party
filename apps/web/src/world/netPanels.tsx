@@ -13,6 +13,8 @@ import type { NetSession } from "../net/session";
 import type { ConflictCard } from "../net/netWorld";
 import { slotOfColour } from "../net/look";
 import { NAP_COPY } from "../net/outage";
+import { signOut } from "../net/identity";
+import { SIGN_OUT_COPY } from "../net/signOutCopy";
 import { colourName, fieldWords } from "./colourName";
 
 const ROLE_LABEL: Record<Role, string> = { owner: "Owner", builder: "Builder", player: "Player", spectator: "Watching" };
@@ -43,6 +45,7 @@ export function NetSharePanel({ session, worldName, onClose }: { session: NetSes
   const [invites, setInvites] = useState<InviteInfo[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [recovery, setRecovery] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   const reload = async () => {
     if (!isOwner) return;
@@ -222,10 +225,12 @@ export function NetSharePanel({ session, worldName, onClose }: { session: NetSes
           );
         })}
       </ul>
-      {role === "owner" && (
+      {
         <>
-          <h3 className="subhead">Keep your owner access</h3>
-          <p className="muted">You're signed in as a guest on this browser. A recovery link signs you back in as the owner on another browser or after clearing cookies. Keep it private.</p>
+          <h3 className="subhead">{role === "owner" ? "Keep your owner access" : "Keep this guest"}</h3>
+          <p className="muted">
+            You're signed in as a guest on this browser. A recovery link signs you back in{role === "owner" ? " as the owner" : ""} on another browser, after clearing cookies or after signing out. Keep it private.
+          </p>
           <div className="share__link">
             <input readOnly className="mono-field" aria-label="Recovery link" value={recovery ?? ""} placeholder="Create a recovery link" onFocus={(e) => e.currentTarget.select()} data-testid="recovery-link" />
             <Button
@@ -245,7 +250,29 @@ export function NetSharePanel({ session, worldName, onClose }: { session: NetSes
             </Button>
           </div>
         </>
-      )}
+      }
+      <h3 className="subhead">Sign out</h3>
+      <p className="muted" data-testid="world-sign-out-copy">
+        {SIGN_OUT_COPY}
+      </p>
+      <Button
+        variant="danger"
+        size="sm"
+        busy={signingOut}
+        data-testid="world-sign-out"
+        onClick={async () => {
+          setSigningOut(true);
+          try {
+            await signOut(api);
+            location.assign("/");
+          } catch (err) {
+            toast(errorCopy(err));
+            setSigningOut(false);
+          }
+        }}
+      >
+        <Icon.LogOut size={16} /> Sign out
+      </Button>
     </Dialog>
   );
 }

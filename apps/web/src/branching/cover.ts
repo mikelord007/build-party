@@ -51,3 +51,28 @@ export async function uploadCover(state: Pick<WorldState, "worldId" | "branchId"
     return null; // a save or a release without a picture is still a save or a release
   }
 }
+
+/**
+ * Publish always tries hard to ship a picture: the shown cover (retried once), then a fresh 3D
+ * picture, then the top-down map. Returns the uploaded hash and its source, or null when every
+ * attempt failed (the release then goes out without a cover rather than not at all).
+ */
+export async function uploadCoverForPublish(
+  view: WorldView | null | undefined,
+  state: WorldState,
+  revision: number,
+  shown: CoverImage | null,
+  upload: (img: CoverImage) => Promise<string | null> = (img) => uploadCover(state, revision, img),
+): Promise<{ hash: string; source: CoverSource } | null> {
+  const tried = new Set<CoverImage>();
+  const attempt = async (img: CoverImage | null, times = 1): Promise<{ hash: string; source: CoverSource } | null> => {
+    if (!img || tried.has(img)) return null;
+    tried.add(img);
+    for (let i = 0; i < times; i++) {
+      const hash = await upload(img);
+      if (hash) return { hash, source: img.source };
+    }
+    return null;
+  };
+  return (await attempt(shown, 2)) ?? (await attempt(await liveCover(view))) ?? (await attempt(await mapCover(state)));
+}

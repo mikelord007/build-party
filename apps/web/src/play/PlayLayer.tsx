@@ -493,17 +493,18 @@ function MountBar({ client, ps, touch }: { client: GameplayClient; ps: PlayState
           ))}
         </ul>
       )}
-      {touch && r.kind !== "seat" && (
+      {/* Flyers climb / descend with the HUD's Fly up / Fly down buttons; this one boosts ground mounts. */}
+      {touch && r.kind !== "seat" && r.kind !== "flyer" && (
         <button
           type="button"
           className="touch__btn play-touch-dive"
-          aria-label={r.kind === "flyer" ? "Dive" : "Boost"}
+          aria-label="Boost"
           onPointerDown={() => (client.touchSprint = true)}
           onPointerUp={() => (client.touchSprint = false)}
           onPointerCancel={() => (client.touchSprint = false)}
           data-testid="touch-dive"
         >
-          {r.kind === "flyer" ? "Dive" : "Boost"}
+          Boost
         </button>
       )}
     </div>
@@ -586,6 +587,27 @@ function Effects({ effects, reduced }: { effects: PlayState["effects"]; reduced:
 
 // ============================================================================================ race marker
 
+/** The marker (ring + label, drawn above its point) is about this tall. */
+const GATE_MARKER_H = 64;
+
+/**
+ * Keep the gate marker from sliding under the objective bar: when it would overlap the bar, it
+ * rests just below it at the same x (still pointing the right way across the screen).
+ */
+export function gateMarkerY(x: number, y: number, bar: { left: number; right: number; bottom: number } | null = objectiveBarRect()): number {
+  if (!bar) return y;
+  const pad = 8;
+  const overlapsX = x + 60 > bar.left && x - 60 < bar.right;
+  const minY = bar.bottom + pad + GATE_MARKER_H;
+  return overlapsX && y < minY ? minY : y;
+}
+
+function objectiveBarRect(): { left: number; right: number; bottom: number } | null {
+  if (typeof document === "undefined") return null;
+  const r = document.querySelector("[data-testid=objective]")?.getBoundingClientRect();
+  return r && r.width > 0 ? r : null;
+}
+
 function NextGateMarker({ client, ctx }: { client: GameplayClient; ctx: WorldCtx }) {
   const [m, setM] = useState<{ x: number; y: number; n: number; d: number; finish: boolean } | null>(null);
   useEffect(() => {
@@ -595,7 +617,7 @@ function NextGateMarker({ client, ctx }: { client: GameplayClient; ctx: WorldCtx
       if (!g || !me) return setM(null);
       const p = ctx.view.project([g.position[0], g.position[1] + 2, g.position[2]]);
       const d = Math.round(Math.hypot(g.position[0] - me[0], g.position[2] - me[2]));
-      setM(p ? { x: p.x, y: p.y, n: g.number, d, finish: g.finish } : null);
+      setM(p ? { x: p.x, y: gateMarkerY(p.x, p.y), n: g.number, d, finish: g.finish } : null);
     }, 100);
     return () => clearInterval(t);
   }, [client, ctx.view]);

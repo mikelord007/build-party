@@ -58,6 +58,9 @@ export class MockApiClient implements ApiClient {
     return [];
   }
   world = notHere("Opening a world");
+  updateWorld = notHere("Renaming a world");
+  deleteWorld = notHere("Deleting a world");
+  transferOwnership = notHere("Transferring a world");
   async members() {
     return [];
   }

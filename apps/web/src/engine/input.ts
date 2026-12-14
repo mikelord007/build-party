@@ -92,6 +92,8 @@ export class InputController {
     this.pressed.clear();
     this.touchJump = false;
     this.touchInteract = false;
+    this.touchFlyUp = false;
+    this.touchFlyDown = false;
     this.h.keysCleared();
   }
 
@@ -115,10 +117,16 @@ export class InputController {
     this.touchRun = run;
   }
 
-  touchButton(which: "jump" | "interact", down: boolean): void {
+  touchButton(which: "jump" | "interact" | "flyUp" | "flyDown", down: boolean): void {
     if (which === "jump") this.touchJump = down;
+    else if (which === "flyUp") this.touchFlyUp = down;
+    else if (which === "flyDown") this.touchFlyDown = down;
     else this.touchInteract = down;
   }
+
+  /** Held on-screen flight buttons (touch has no Space / C keys). */
+  private touchFlyUp = false;
+  private touchFlyDown = false;
 
   movement(): MoveState {
     const k = this.enabled ? movementFromKeys(this.pressed.set, this.flying) : movementFromKeys(new Set(), this.flying);
@@ -132,8 +140,8 @@ export class InputController {
       move: [sx, fz],
       jump: k.jump || (this.touchJump && !this.flying),
       sprint: k.sprint || this.touchRun,
-      flyUp: k.flyUp || (this.touchJump && this.flying),
-      flyDown: k.flyDown,
+      flyUp: k.flyUp || (this.touchJump && this.flying) || this.touchFlyUp,
+      flyDown: k.flyDown || this.touchFlyDown,
       interact: k.interact || this.touchInteract,
     };
   }

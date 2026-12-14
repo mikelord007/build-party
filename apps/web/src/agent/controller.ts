@@ -13,10 +13,10 @@ import { announce } from "../lib/announcer";
 import { createStore, type Store } from "../lib/store";
 import { toast } from "../ui/primitives";
 import type { NetSession } from "../net/session";
-import { AgentApi, AgentApiError, refusalCopy } from "./api";
+import { AgentApi, AgentApiError, REFERENCE_IMAGE_MAX, REFERENCE_IMAGE_TYPES, refusalCopy } from "./api";
 import { boxCentre, freezeForSubmit, sanitiseBox, targetArea, unionBoxes } from "./freeze";
 import { ACTIVE, type JobModel, RUNNING, applyEvent, serverCandidates, applyProgress, applySummary, applyView, currentLabel, emptyModel, labelSource, noteShown, uiState } from "./model";
-import type { AgentEvent, AgentUsage, Box, JobProvider, JobSummary, OwnJob, PublicJob, SubmitRequest, ThreadMessage } from "./types";
+import type { AgentEvent, AgentUsage, Box, JobProvider, JobSummary, OwnJob, PublicJob, ReferenceImage, SubmitRequest, ThreadMessage } from "./types";
 import { branchingApi, highCostEstimateOf } from "../branching/api"; // branching: high-cost confirmation, alternatives
 import { askHighCost, DECLINED_COPY } from "../branching/highCost";
 import { frameBuild } from "./frameResult";
@@ -483,8 +483,23 @@ export class AgentController {
     this.set((s) => ({ ...s, openCard: jobId }));
   }
 
+  /**
+   * Reference images go to the model-generation provider: only offered when the server's asset
+   * provider is live (Meshy), never for procedural / fixture assets.
+   */
+  referenceImagesEnabled(): boolean {
+    return this.config?.provenance.assets?.mode === "live";
+  }
+
+  /** Upload a reference image for the next prompt (raw bytes; size and type checked first). */
+  async uploadReferenceImage(file: File): Promise<ReferenceImage> {
+    if (!(REFERENCE_IMAGE_TYPES as readonly string[]).includes(file.type)) throw new AgentApiError("invalid", "unsupported type", 415, null, null, null, null);
+    if (file.size > REFERENCE_IMAGE_MAX) throw new AgentApiError("invalid", "too large", 413, null, null, null, null);
+    return this.api.uploadReferenceImage(this.net.world.context().branchId, file);
+  }
+
   /** Submit a prompt with the selection frozen NOW. Returns the job id, or null if refused. */
-  async submit(text: string, targets: readonly Target[], opts: { groupId?: string; selection?: Readonly<SelectionContext> } = {}): Promise<string | null> {
+  async submit(text: string, targets: readonly Target[], opts: { groupId?: string; selection?: Readonly<SelectionContext>; referenceImage?: string } = {}): Promise<string | null> {
     const prompt = text.trim();
     if (!prompt) return null;
     const why = this.disabledReason();
@@ -506,6 +521,7 @@ export class AgentController {
       selection: selection as SelectionContext,
       ...(this.store.get().previewFirst ? { preview: true } : {}),
       ...(opts.groupId ? { groupId: opts.groupId } : {}),
+      ...(opts.referenceImage ? { referenceImage: opts.referenceImage } : {}),
     };
     this.selections.set(jobId, selection);
     this.requests.set(jobId, req);

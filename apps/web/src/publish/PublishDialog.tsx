@@ -13,7 +13,7 @@ import { Badge, Button, Dialog, Switch, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import { type ReleaseDto, branchingApi, branchingErrorCopy } from "../branching/api";
 import { PUBLISH_LIMITS, type Visibility, playLink, publishBody, publishProblems } from "../branching/model";
-import { type CoverImage, bestCover, uploadCover } from "../branching/cover";
+import { type CoverImage, bestCover, uploadCoverForPublish } from "../branching/cover";
 import "../branching/branching.css";
 
 const TILES: { v: Visibility; title: string; helper: string }[] = [
@@ -86,8 +86,10 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
     try {
       const revision = saved.revision || state.revision;
       const img = cover && cover.revision === state.revision && cover.img ? cover.img : await bestCover(ctx.view, state, true);
-      // Publish without a cover rather than not at all.
-      const thumbnail = img ? ((await uploadCover(state, revision, img)) ?? undefined) : undefined;
+      // The shown cover (retried), else a fresh picture, else the map; without any, publish anyway.
+      const uploaded = await uploadCoverForPublish(ctx.view, state, revision, img);
+      const thumbnail = uploaded?.hash;
+      if (!uploaded) toast("The cover picture couldn't be uploaded, so this release has no picture. You can publish again to add one.");
       setStep(1);
       const res = await branchingApi.publish(state.worldId, { ...publishBody(form), branchId: state.branchId, revision, ...(thumbnail ? { thumbnail } : {}) });
       setStep(2);

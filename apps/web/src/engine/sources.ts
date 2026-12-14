@@ -284,7 +284,20 @@ export type ResolvedMesh =
    * `colourSpace` says how COLOR_0 is stored: "linear" (glTF spec, procgen GLB writer; the GLB's own
    * baseColorFactor is kept) or "srgb" (legacy placeholder bytes; recoloured from the entity slot).
    */
-  | { kind: "glb"; cacheKey: string; bytes: ArrayBuffer; fitToBounds?: boolean; colourSpace?: "linear" | "srgb" }
+  | {
+      kind: "glb";
+      cacheKey: string;
+      bytes: ArrayBuffer;
+      fitToBounds?: boolean;
+      colourSpace?: "linear" | "srgb";
+      /**
+       * Procgen part tree GLBs (one GLB per prefab, nodes named by part key): `node` = draw only this
+       * node's own mesh (a part entity; its child parts are entities of their own). `tree` = this is
+       * the root of such a GLB: nodes that part entities draw themselves are hidden from it.
+       */
+      node?: string;
+      tree?: boolean;
+    }
   /** Nothing to draw for this entity (a group root, or an instancing batch drawn by InstanceView). */
   | { kind: "none"; cacheKey: string; animations?: AnimationSet };
 
@@ -294,4 +307,9 @@ export interface MeshProvider {
   resolve(request: MeshRequest): Promise<ResolvedMesh>;
   /** Called when the renderer drops its last GPU copy of `cacheKey` (lets the provider free CPU data). */
   release?(cacheKey: string): void;
+  /**
+   * The request names model bytes that are still downloading (a re-theme swapped `assets.model`).
+   * The renderer keeps the entity's current visual until they arrive instead of showing a stand-in.
+   */
+  pending?(request: MeshRequest): boolean;
 }

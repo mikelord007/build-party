@@ -61,3 +61,17 @@ export function markProfilePicked(): void {
     /* ignore */
   }
 }
+
+/**
+ * End the server session on this browser and forget the person remembered here. A guest has no
+ * password: the only way back to that guest (and the worlds it owns) is a recovery link.
+ */
+export async function signOut(api: ApiClient): Promise<void> {
+  await api.logout();
+  try {
+    localStorage.removeItem(PICKED);
+  } catch {
+    /* ignore */
+  }
+  personStore.set((p) => ({ ...p, id: "usr_local", name: "" }));
+}

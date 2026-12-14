@@ -45,7 +45,20 @@ export function Cover({ seed, title, url, className, gone }: { seed: string; tit
   return (
     <span className={cls} aria-hidden="true" data-placeholder="true">
       <span className="gal-cover__initial">{coverInitial(title)}</span>
+      <IslandGlyph />
     </span>
+  );
+}
+
+/** Generated cover mark: a small faceted island (hill + tree) on a line of water, in the cover's ink. */
+function IslandGlyph() {
+  return (
+    <svg className="gal-cover__glyph" viewBox="0 0 48 24" width="48" height="24" aria-hidden="true" focusable="false">
+      <path d="M6 18 L16 9 L22 13 L28 6 L42 18 Z" fill="currentColor" opacity="0.9" />
+      <path d="M28 6 L34 11 L30 18 L22 13 Z" fill="currentColor" opacity="0.65" />
+      <path d="M13 12 L15 6 L17 12 Z" fill="currentColor" />
+      <path d="M2 21 Q8 19 14 21 T26 21 T38 21 T46 21" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.7" />
+    </svg>
   );
 }
 

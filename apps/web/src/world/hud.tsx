@@ -36,10 +36,16 @@ import { AgentClarify, AgentFeedRows, AgentNotices, AgentProgress, AgentTranscri
 import { LiveBehind } from "../agent/behind";
 import { TerrainBrush } from "../agent/terrainBrush";
 import { PlayLayer } from "../play/PlayLayer"; // gameplay HUD (src/play)
+import { gameplayOf } from "../play/client";
 import { SoundSettings } from "../audio/SoundSettings"; // gameplay audio (src/audio)
 import { BranchingLayer, branchingMenu } from "../branching/BranchingLayer"; // milestone 6 (src/branching)
 import { NetHistoryPanel } from "../history/HistoryPanel"; // milestone 6 (src/history)
 import { NetPublishDialog } from "../publish/PublishDialog"; // milestone 6 (src/publish)
+import { type AgentApiError, referenceImageCopy } from "../agent/api";
+import type { ReferenceImage } from "../agent/types";
+import type { LineageNodeDto } from "@buildparty/protocol";
+import { type EntityChange, behaviourInfo, entityChanges } from "./inspectorInfo";
+import { DeleteWorldDialog, RenameWorldDialog, TransferOwnershipDialog, useWorldTitle } from "../gallery/WorldManage";
 
 export interface WorldCtx {
   view: WorldView;
@@ -111,6 +117,8 @@ function proposalFor(ctx: WorldCtx, changes: ClientProposal["changes"], label: s
 }
 
 // ============================================================================================ root
+
+const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Hud({ ctx }: { ctx: WorldCtx }) {
   const { view, store } = ctx;
@@ -234,6 +242,34 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
     announce(mode === "play" ? "Play mode. Click the world to look around." : "Build mode.");
   };
 
+  // Skip links and the canvas's place in the Tab order (experience.md 11.3).
+  const focusWorld = () => document.querySelector<HTMLElement>("[data-testid=world-canvas]")?.focus();
+  const focusPrompt = () => {
+    set((s) => ({ ...s, promptCollapsed: false, tab: s.tab === "progress" ? (s.mode === "play" ? "team" : "agent") : s.tab }));
+    requestAnimationFrame(() => requestAnimationFrame(() => promptRef.current?.focus()));
+  };
+  useEffect(() => {
+    const canvas = document.querySelector<HTMLElement>("[data-testid=world-canvas]");
+    if (!canvas) return;
+    canvas.tabIndex = -1;
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+      const stop = document.querySelector<HTMLElement>(".hud [data-world-stop]");
+      if (!stop) return;
+      const all = [...document.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => el === stop || el.getClientRects().length > 0);
+      const i = all.indexOf(stop);
+      const next = e.shiftKey ? all.slice(0, i).reverse()[0] : all[i + 1];
+      if (!next) return;
+      e.preventDefault();
+      next.focus();
+    };
+    canvas.addEventListener("keydown", onTab);
+    return () => {
+      canvas.removeEventListener("keydown", onTab);
+      canvas.tabIndex = 0;
+    };
+  }, []);
+
   // Hover tooltip after 400 ms.
   const [tip, setTip] = useState<HoverInfo | null>(null);
   useEffect(() => {
@@ -294,6 +330,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
   if (hud.hudHidden)
     return (
       <div className="hud hud--hidden">
+        <span className="sr-only" tabIndex={0} data-world-stop onFocus={focusWorld} />
         <Button size="sm" className="hud-show" onClick={() => set((s) => ({ ...s, hudHidden: false }))}>
           Show HUD (H)
         </Button>
@@ -302,6 +339,15 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
 
   return (
     <div ref={hudRef} className={cx("hud", gizmo.active && "is-dragging", hud.panel && SHEET_PANELS.includes(hud.panel) && "has-sheet")} style={hud.panel && SHEET_PANELS.includes(hud.panel) ? ({ "--sheet-open-width": hud.panel === "history" || hud.panel === "behind" ? "440px" : "360px" } as CSSProperties) : undefined} data-testid="hud" data-context={inputCtx} data-mode={hud.mode}>
+      {/* 11.3 focus order: skip links, identity, mode, party, feed, world view, world-anchored cards, tools, conversation, help, sheet. */}
+      <div className="skip-links" data-testid="skip-links">
+        <button type="button" className="skip-link" onClick={focusWorld} data-testid="skip-to-game">
+          Skip to game
+        </button>
+        <button type="button" className="skip-link" onClick={focusPrompt} data-testid="skip-to-prompt">
+          Skip to prompt
+        </button>
+      </div>
       <IdentityGroup ctx={ctx} hud={hud} set={set} />
       <div className="hud-top-centre">
         <ModeSwitch mode={hud.mode} onChange={setMode} canBuild={EDIT_ROLES.includes(role)} />
@@ -313,14 +359,16 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
       </div>
       <PartyGroup ctx={ctx} set={set} mode={hud.mode} sheetOpen={!!hud.panel} />
       {hud.mode === "build" && <Feed hud={hud} set={set} agentRows={<AgentFeedRows rows={agentRows.slice(0, 3)} />} />}
+      {/* The canvas sits first in the page (WorldScreen); this stop puts it here in the Tab order. */}
+      <span className="sr-only" tabIndex={0} data-world-stop onFocus={focusWorld} data-testid="world-tab-stop" />
       {agent && <AgentWorldLayer ctx={ctx} agent={agent} />}
-      <Conversation ctx={ctx} hud={hud} set={set} promptRef={promptRef} onSent={setLastContext} />
       {hud.mode === "build" && <ToolRail ctx={ctx} hud={hud} gizmoMode={gizmo.mode} set={set} />}
+      <Conversation ctx={ctx} hud={hud} set={set} promptRef={promptRef} onSent={setLastContext} />
       <ControlsOverlay hud={hud} set={set} />
       {hud.mode === "play" && hud.pointerLocked && <div className="reticle" aria-hidden="true" />}
       {hud.flying && (
         <div className="fly-pill" role="status">
-          Flying · Space up, C down, H hover, F to land
+          {hud.touch ? "Flying · hold Fly up or Fly down" : "Flying · Space up, C down, H hover, F to land"}
         </div>
       )}
       {(hud.touch || matchMedia("(pointer: coarse)").matches) && <TouchControls ctx={ctx} hud={hud} />}
@@ -447,6 +495,7 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
   );
   const needsServer = (what: string) => () => toast(ctx.session.net ? `${what} isn't connected to this screen yet. Every change is already saved as a version in History.` : `${what} needs the Build Party server. The sandbox keeps everything in this tab.`);
   const role = useRole(ctx);
+  const worldTitle = useWorldTitle(ctx.session.net?.worldId ?? null, ctx.worldName);
   const panel = (p: HudState["panel"]) => () => set((s) => ({ ...s, panel: p }));
   return (
     <div className="hud-group hud-identity glass">
@@ -464,8 +513,8 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
         <img src="/brand/symbol.svg" alt="" width={32} height={32} />
         <Icon.Chevron size={12} />
       </button>
-      <span className="world-name" title={ctx.worldName}>
-        {ctx.worldName}
+      <span className="world-name" title={worldTitle}>
+        {worldTitle}
       </span>
       <ProvenanceBadge ctx={ctx} />
       <CompactProvenance ctx={ctx} onOpen={panel("behind")} />
@@ -815,6 +864,35 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
     transcriptRef.current?.scrollTo({ top: 1e6 });
   }, [messages.length, hud.transcriptOpen]);
 
+  // agent UI: submit a real job with the selection frozen now (spec 4.4), plus the attached reference picture.
+  const submitAgent = (text: string) => {
+    if (!agent || agentBlocked) return;
+    recall.current = -1;
+    void agent.submit(text, hud.targets, refImage ? { referenceImage: refImage.hash } : {});
+    setRefImage(null);
+    set((s) => ({ ...s, drafts: { ...s.drafts, agent: "" }, transcriptOpen: true, coach: false }));
+    setTimeout(() => ctx.view.clearTargets(), 2000);
+  };
+  const [refImage, setRefImage] = useState<ReferenceImage | null>(null);
+  const [refBusy, setRefBusy] = useState(false);
+  const refInput = useRef<HTMLInputElement>(null);
+  const attach = async (file: File | undefined) => {
+    if (!file || !agent) return;
+    setRefBusy(true);
+    try {
+      const r = await agent.uploadReferenceImage(file);
+      setRefImage(r);
+      announce("Reference picture attached to your next request.");
+    } catch (e) {
+      toast(referenceImageCopy(e as AgentApiError));
+    } finally {
+      setRefBusy(false);
+      if (refInput.current) refInput.current.value = "";
+    }
+  };
+  const forked = useForkedWorld(ctx);
+  const showRetheme = tab === "agent" && !!agent && forked && !draft.trim() && !agentBlocked;
+
   const send = () => {
     if (tab === "progress") return;
     const text = draft.trim();
@@ -822,12 +900,7 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
     const now = Date.now();
     const mine: Message = { id: createId("operation"), from: "me", text, at: now, chips: tab === "agent" ? hud.targets.map((t) => t.label) : undefined };
     if (tab === "agent" && agent) {
-      // agent UI: submit a real job with the selection frozen now (spec 4.4)
-      if (agentBlocked) return;
-      recall.current = -1;
-      void agent.submit(text, hud.targets);
-      set((s) => ({ ...s, drafts: { ...s.drafts, agent: "" }, transcriptOpen: true, coach: false }));
-      setTimeout(() => ctx.view.clearTargets(), 2000);
+      submitAgent(text);
       return;
     }
     if (tab === "agent") {
@@ -973,6 +1046,34 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
             </div>
           )}
           {tab === "agent" && <Chips ctx={ctx} targets={hud.targets} slot={slot} />}
+          {showRetheme && (
+            // A fork is the natural place to try an alternate version: these send as ordinary prompts.
+            <ul className="chips prompt__suggest" aria-label="Ideas for this fork" data-testid="retheme-suggestions">
+              {RETHEME_IDEAS.map((idea) => (
+                <li key={idea} className="chip">
+                  <button type="button" className="chip__body" onClick={() => submitAgent(idea)} data-testid="retheme-suggestion">
+                    <Icon.Spark size={14} />
+                    <span className="chip__label">{idea}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {tab === "agent" && refImage && (
+            <ul className="chips" aria-label="Reference picture">
+              <li className="chip" data-testid="reference-chip">
+                <span className="chip__body">
+                  <Icon.Image size={14} />
+                  <span className="chip__label">
+                    Reference picture{refImage.width && refImage.height ? ` ${refImage.width}×${refImage.height}` : ""}
+                  </span>
+                </span>
+                <button type="button" className="chip__x" aria-label="Remove reference picture" onClick={() => setRefImage(null)}>
+                  <Icon.X size={12} />
+                </button>
+              </li>
+            </ul>
+          )}
           <div className="prompt__row">
             <textarea
               ref={promptRef}
@@ -987,6 +1088,14 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
               disabled={agentBlocked}
               data-testid="prompt-field"
             />
+            {tab === "agent" && agent?.referenceImagesEnabled() && (
+              <>
+                <input ref={refInput} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => void attach(e.target.files?.[0])} data-testid="reference-input" />
+                <IconButton label={refImage ? "Replace the reference picture" : "Attach a reference picture (PNG, JPEG or WebP, up to 4 MB)"} tipSide="top" disabled={refBusy || agentBlocked} onClick={() => refInput.current?.click()} data-testid="reference-attach">
+                  <Icon.Image />
+                </IconButton>
+              </>
+            )}
             <Button variant={tab === "agent" ? "primary" : "secondary"} onClick={send} disabled={!draft.trim() || agentBlocked} data-testid="send">
               {tab === "agent" ? "Build it" : "Send"}
             </Button>
@@ -998,6 +1107,31 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
       )}
     </section>
   );
+}
+
+/** Prompt ideas offered in a forked world (re-theme is an agent capability; these are ordinary prompts). */
+const RETHEME_IDEAS = ["Make this world sci-fi", "Underwater version"] as const;
+
+/** True when this shared world is a fork or remix of another (from the server's lineage). */
+function useForkedWorld(ctx: WorldCtx): boolean {
+  const [forked, setForked] = useState(false);
+  const net = ctx.session.net;
+  useEffect(() => {
+    if (!net) return;
+    let live = true;
+    void import("../branching/api")
+      .then(({ branchingApi }) => branchingApi.worldLineage(net.worldId))
+      .then((l) => {
+        const find = (n: LineageNodeDto): LineageNodeDto | null => (n.current ? n : n.children.reduce<LineageNodeDto | null>((hit, c) => hit ?? find(c), null));
+        const me = find(l.root);
+        if (live) setForked(!!me && me.kind !== "origin");
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [net]);
+  return forked;
 }
 
 /** Whether this player has asked their agent for anything in this world yet. */
@@ -1154,6 +1288,7 @@ function ControlsOverlay({ hud, set }: { hud: HudState; set: SetHud }) {
           <li>Left thumb stick: Move</li>
           <li>Right side drag: Look</li>
           <li>Jump and Use buttons</li>
+          <li>Flying: hold Fly up or Fly down</li>
         </ul>
       ) : (
         <table className="keys">
@@ -1249,7 +1384,37 @@ function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void })
           { value: "pretty", label: "Pretty" },
         ]}
       />
+      <WorldOwnerSettings ctx={ctx} />
     </Sheet>
+  );
+}
+
+/** Owner-only "This world" block in Settings (shared worlds): rename, transfer ownership, delete. */
+function WorldOwnerSettings({ ctx }: { ctx: WorldCtx }) {
+  const role = useRole(ctx);
+  const net = ctx.session.net;
+  const title = useWorldTitle(net?.worldId ?? null, ctx.worldName);
+  const [open, setOpen] = useState<"rename" | "transfer" | "delete" | null>(null);
+  if (!net || role !== "owner") return null;
+  return (
+    <>
+      <h3 className="subhead">This world</h3>
+      <p className="muted">Only you, the owner, see these.</p>
+      <div className="settings-actions" data-testid="world-owner-settings">
+        <Button variant="secondary" size="sm" onClick={() => setOpen("rename")} data-testid="world-rename">
+          Rename…
+        </Button>
+        <Button variant="secondary" size="sm" onClick={() => setOpen("transfer")} data-testid="world-transfer">
+          Transfer ownership…
+        </Button>
+        <Button variant="danger" size="sm" onClick={() => setOpen("delete")} data-testid="world-delete">
+          Delete world…
+        </Button>
+      </div>
+      {open === "rename" && <RenameWorldDialog api={net.api} worldId={net.worldId} title={title} onClose={() => setOpen(null)} onRenamed={(t) => toast(`Renamed to ${t}.`)} />}
+      {open === "transfer" && <TransferOwnershipDialog api={net.api} worldId={net.worldId} title={title} myId={net.players.identity().id} onClose={() => setOpen(null)} onTransferred={() => undefined} />}
+      {open === "delete" && <DeleteWorldDialog api={net.api} worldId={net.worldId} title={title} onClose={() => setOpen(null)} onDeleted={() => navigate("/")} />}
+    </>
   );
 }
 
@@ -1268,39 +1433,62 @@ function Inspector({ ctx, hud, onClose }: { ctx: WorldCtx; hud: HudState; onClos
   const e: Entity | undefined = ids.length === 1 ? state.entities[ids[0]!] : undefined;
   const [name, setName] = useState(e?.name ?? "");
   useEffect(() => setName(e?.name ?? ""), [e?.id, e?.name]);
+  const role = useRole(ctx);
+  const canEdit = EDIT_ROLES.includes(role);
   if (ids.length === 0)
     return (
       <Sheet title="Inspector" onClose={onClose} testId="inspector">
         <p className="muted">Select something to see its details.</p>
       </Sheet>
     );
-  if (!e)
-    return (
-      <Sheet title={`${ids.length} things selected`} onClose={onClose} testId="inspector">
-        <p className="muted">Shared fields for groups come later. Use the material button to recolour all of them.</p>
-      </Sheet>
-    );
-  const propose = (changes: ClientProposal["changes"], label: string) => void ctx.session.world.propose(proposalFor(ctx, changes, label));
+  const propose = (changes: ClientProposal["changes"], label: string) =>
+    void ctx.session.world.propose(proposalFor(ctx, changes, label)).then((r) => {
+      if (!r.ok && r.kind !== "nothing") toast(r.message);
+    });
+  if (!e) return <MultiInspector ctx={ctx} ids={ids} canEdit={canEdit} propose={propose} onClose={onClose} />;
   const rename = () => {
     const v = name.trim().slice(0, 40);
     if (v && v !== e.name) propose([{ op: "set", id: e.id, field: "name", before: e.name, value: v }] as ClientProposal["changes"], `Rename ${e.name} to ${v}`);
   };
-  const setPos = (axis: 0 | 1 | 2, v: number) => {
+  const setTransform = (part: "position" | "scale", axis: 0 | 1 | 2, v: number) => {
     if (!Number.isFinite(v)) return;
-    const p = [...e.transform.position] as [number, number, number];
-    p[axis] = Math.round(v * 100) / 100;
-    propose([{ op: "move", id: e.id, transform: { ...e.transform, position: p }, before: { parent: e.parent, transform: e.transform } }] as ClientProposal["changes"], `Move ${e.name}`);
+    const vec = [...e.transform[part]] as [number, number, number];
+    const next = part === "scale" ? Math.min(100, Math.max(0.05, Math.round(v * 100) / 100)) : Math.round(v * 100) / 100;
+    if (vec[axis] === next) return;
+    vec[axis] = next;
+    propose([{ op: "move", id: e.id, transform: { ...e.transform, [part]: vec }, before: { parent: e.parent, transform: e.transform } }] as ClientProposal["changes"], part === "scale" ? `Resize ${e.name}` : `Move ${e.name}`);
   };
   const author = nameOf(ctx, e.author.userId);
   const last = Object.values((e.lastEdits ?? {}) as Record<string, { userId: string; revision: number } | undefined>)
     .filter((s): s is { userId: string; revision: number } => !!s)
     .sort((a, b) => b.revision - a.revision)[0];
   const lastEditor = last ? nameOf(ctx, last.userId) : null;
+  const changes = entityChanges(ctx.session.world.history, e.id, 12);
+  const axisField = (part: "position" | "scale", a: "X" | "Y" | "Z", i: number) => (
+    <label key={`${part}-${a}`} className="field field--num">
+      <span className="field__label">
+        {a} {part === "position" ? "(m)" : "(×)"}
+      </span>
+      <input
+        className="text-field mono"
+        type="number"
+        step={part === "position" ? 0.5 : 0.1}
+        min={part === "scale" ? 0.05 : undefined}
+        disabled={!canEdit}
+        defaultValue={e.transform[part][i]!.toFixed(2)}
+        key={`${e.id}-${part}-${e.transform[part][i]}`}
+        aria-label={`${part === "position" ? "Position" : "Scale"} ${a}`}
+        onBlur={(ev) => setTransform(part, i as 0 | 1 | 2, Number(ev.target.value))}
+        onKeyDown={(ev) => ev.key === "Enter" && setTransform(part, i as 0 | 1 | 2, Number((ev.target as HTMLInputElement).value))}
+        data-testid={`inspector-${part}-${a.toLowerCase()}`}
+      />
+    </label>
+  );
   return (
     <Sheet title={e.name} onClose={onClose} testId="inspector">
       <label className="field">
         <span className="field__label">Name</span>
-        <input className="text-field" maxLength={40} placeholder="Name this" value={name} onChange={(ev) => setName(ev.target.value)} onBlur={rename} onKeyDown={(ev) => ev.key === "Enter" && rename()} />
+        <input className="text-field" maxLength={40} placeholder="Name this" value={name} disabled={!canEdit} onChange={(ev) => setName(ev.target.value)} onBlur={rename} onKeyDown={(ev) => ev.key === "Enter" && rename()} />
       </label>
       <p className="muted">
         {e.type} {e.parent ? `· part of ${state.entities[e.parent]?.name ?? "an assembly"}` : ""}
@@ -1316,38 +1504,147 @@ function Inspector({ ctx, hud, onClose }: { ctx: WorldCtx; hud: HudState; onClos
           Last changed by {lastEditor} in version {last.revision}
         </p>
       )}
-      <h3 className="subhead">Transform</h3>
-      <div className="xyz">
-        {(["X", "Y", "Z"] as const).map((a, i) => (
-          <label key={a} className="field field--num">
-            <span className="field__label">{a} (m)</span>
-            <input
-              className="text-field mono"
-              type="number"
-              step={0.5}
-              defaultValue={e.transform.position[i]!.toFixed(2)}
-              key={`${e.id}-${e.transform.position[i]}`}
-              onBlur={(ev) => setPos(i as 0 | 1 | 2, Number(ev.target.value))}
-              onKeyDown={(ev) => ev.key === "Enter" && setPos(i as 0 | 1 | 2, Number((ev.target as HTMLInputElement).value))}
-            />
-          </label>
-        ))}
-      </div>
-      <p className="mono muted">Scale {e.transform.scale.map((v) => v.toFixed(2)).join(" · ")}</p>
+      <h3 className="subhead">Position</h3>
+      <div className="xyz">{(["X", "Y", "Z"] as const).map((a, i) => axisField("position", a, i))}</div>
+      <h3 className="subhead">Scale</h3>
+      <div className="xyz">{(["X", "Y", "Z"] as const).map((a, i) => axisField("scale", a, i))}</div>
+      <p className="muted inspector__hint">Every change here is a normal edit: Ctrl+Z undoes it.</p>
       <h3 className="subhead">Look</h3>
       <div className="mat-grid">
         {MATERIALS.map((m) => (
-          <button key={m.name} type="button" className={cx("mat-swatch", e.material.baseColour.toUpperCase() === m.hex.toUpperCase() && "is-on")} style={{ background: m.hex }} aria-label={m.name} title={m.name} onClick={() => void ctx.view.recolourSelection(m.hex)} />
+          <button key={m.name} type="button" className={cx("mat-swatch", e.material.baseColour.toUpperCase() === m.hex.toUpperCase() && "is-on")} style={{ background: m.hex }} aria-label={m.name} aria-pressed={e.material.baseColour.toUpperCase() === m.hex.toUpperCase()} title={m.name} disabled={!canEdit} onClick={() => void ctx.view.recolourSelection(m.hex)} />
         ))}
       </div>
       <h3 className="subhead">Behaviours</h3>
-      <p className="muted">{e.behaviours.length ? `${e.behaviours.length} behaviours` : "No behaviours yet."}</p>
-      <div className="row">
-        <Button onClick={() => void ctx.view.duplicateSelection()}>Duplicate</Button>
-        <Button variant="danger" onClick={() => void ctx.view.deleteSelection()}>
-          Delete {e.name}
-        </Button>
+      {e.behaviours.length ? (
+        <ul className="inspector-list" data-testid="inspector-behaviours">
+          {e.behaviours.map((b) => {
+            const info = behaviourInfo(b);
+            return (
+              <li key={b.key} className="inspector-list__row" data-behaviour={b.key}>
+                <strong>{info.name}</strong>
+                {!info.enabled && <span className="muted"> (off)</span>}
+                <span className="muted inspector-list__desc">{info.description}</span>
+                {info.params.length > 0 && (
+                  <span className="mono inspector-list__params">
+                    {info.params.map((p) => `${p.label} ${p.value}`).join(" · ")}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="muted">No behaviours yet. Ask your agent to make it move, open or ride.</p>
+      )}
+      <h3 className="subhead">History</h3>
+      {changes.length ? (
+        <ul className="inspector-list" data-testid="inspector-history">
+          {changes.map((c) => (
+            <li key={c.operationId} className="inspector-list__row">
+              <span>
+                <strong>{nameOf(ctx, c.userId)}</strong>
+                {c.via === "agent" ? " (agent)" : ""} · {c.label || CHANGE_WORDS[c.kind]}
+              </span>
+              <span className="muted inspector-list__desc">
+                Version {c.revision}
+                {c.at ? ` · ${new Date(c.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">No changes to it {ctx.session.net ? "since you opened this world" : "in this tab"}.</p>
+      )}
+      <p className="muted inspector__hint">{ctx.session.net ? "Changes since you opened this world. Older versions are in History." : "Changes made in this tab."}</p>
+      {canEdit && (
+        <div className="row">
+          <Button onClick={() => void ctx.view.duplicateSelection()}>Duplicate</Button>
+          <Button variant="danger" onClick={() => void ctx.view.deleteSelection()}>
+            Delete {e.name}
+          </Button>
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+const CHANGE_WORDS: Record<EntityChange["kind"], string> = { created: "Made it", changed: "Changed it", moved: "Moved it", deleted: "Deleted it", behaviour: "Changed a behaviour", undo: "Undid a change", redo: "Redid a change" };
+
+/** Several things selected: the fields they share (colour, delete, move together). */
+function MultiInspector({ ctx, ids, canEdit, propose, onClose }: { ctx: WorldCtx; ids: readonly string[]; canEdit: boolean; propose: (c: ClientProposal["changes"], label: string) => void; onClose: () => void }) {
+  const state = ctx.session.world.worldState;
+  const list = ids.map((id) => state.entities[id]).filter((x): x is Entity => !!x);
+  // Move roots only: a child moves with its selected parent.
+  const sel = new Set(list.map((x) => x.id));
+  const roots = list.filter((x) => !x.parent || !sel.has(x.parent));
+  const colours = new Set(list.map((x) => x.material.baseColour.toUpperCase()));
+  const shared = colours.size === 1 ? [...colours][0]! : null;
+  const [offset, setOffset] = useState<[number, number, number]>([0, 0, 0]);
+  const moveAll = () => {
+    if (offset.every((v) => v === 0) || !roots.length) return;
+    propose(
+      roots.map((x) => ({ op: "move", id: x.id, transform: { ...x.transform, position: x.transform.position.map((v, i) => Math.round((v + offset[i]!) * 100) / 100) as [number, number, number] }, before: { parent: x.parent, transform: x.transform } })) as ClientProposal["changes"],
+      `Move ${list.length} things`,
+    );
+    setOffset([0, 0, 0]);
+  };
+  const types = [...new Set(list.map((x) => x.type))];
+  return (
+    <Sheet title={`${list.length} things selected`} onClose={onClose} testId="inspector">
+      <p className="muted" data-testid="inspector-multi">
+        {types.slice(0, 4).join(", ")}
+        {types.length > 4 ? "…" : ""}
+      </p>
+      <ul className="inspector-list">
+        {list.slice(0, 8).map((x) => (
+          <li key={x.id} className="inspector-list__row">
+            {x.name}
+          </li>
+        ))}
+        {list.length > 8 && <li className="muted">and {list.length - 8} more</li>}
+      </ul>
+      <h3 className="subhead">Colour</h3>
+      <p className="muted">{shared ? "They all share one colour." : "They have different colours. Pick one for all of them."}</p>
+      <div className="mat-grid">
+        {MATERIALS.map((m) => (
+          <button key={m.name} type="button" className={cx("mat-swatch", shared === m.hex.toUpperCase() && "is-on")} style={{ background: m.hex }} aria-label={`${m.name} for all`} aria-pressed={shared === m.hex.toUpperCase()} title={m.name} disabled={!canEdit} onClick={() => void ctx.view.recolourSelection(m.hex)} />
+        ))}
       </div>
+      {canEdit && (
+        <>
+          <h3 className="subhead">Move together</h3>
+          <div className="xyz">
+            {(["X", "Y", "Z"] as const).map((a, i) => (
+              <label key={a} className="field field--num">
+                <span className="field__label">{a} (m)</span>
+                <input
+                  className="text-field mono"
+                  type="number"
+                  step={0.5}
+                  value={offset[i]}
+                  aria-label={`Move all along ${a}, metres`}
+                  onChange={(ev) => {
+                    const v = Number(ev.target.value);
+                    setOffset((o) => o.map((x, k) => (k === i ? (Number.isFinite(v) ? v : 0) : x)) as [number, number, number]);
+                  }}
+                  onKeyDown={(ev) => ev.key === "Enter" && moveAll()}
+                  data-testid={`inspector-group-${a.toLowerCase()}`}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="row">
+            <Button onClick={moveAll} disabled={offset.every((v) => v === 0)} data-testid="inspector-group-move">
+              Move all
+            </Button>
+            <Button variant="danger" onClick={() => void ctx.view.deleteSelection()} data-testid="inspector-group-delete">
+              Delete all {list.length}
+            </Button>
+          </div>
+          <p className="muted inspector__hint">One undoable change for the whole group.</p>
+        </>
+      )}
     </Sheet>
   );
 }
@@ -1557,6 +1854,23 @@ function WorldBehind({ ctx, lastContext, onClose }: { ctx: WorldCtx; lastContext
 
 // ========================================================================================= touch
 
+/** Flying right now: avatar flight (F / server-granted) or riding a flying mount. */
+function useTouchFlight(ctx: WorldCtx, hudFlying: boolean): boolean {
+  const [on, setOn] = useState(hudFlying);
+  useEffect(() => {
+    const net = ctx.session.net;
+    const read = () => {
+      const play = gameplayOf(net);
+      const riding = play?.state.get().riding ?? null;
+      setOn(hudFlying || riding?.kind === "flyer" || (!riding && !!net?.players.predictedState?.flying));
+    };
+    read();
+    const t = setInterval(read, 250);
+    return () => clearInterval(t);
+  }, [ctx, hudFlying]);
+  return on;
+}
+
 function TouchControls({ ctx, hud }: { ctx: WorldCtx; hud: HudState }) {
   const settings = useStore(settingsStore);
   const [stick, setStick] = useState<{ id: number; x: number; y: number; dx: number; dy: number } | null>(null);
@@ -1577,6 +1891,28 @@ function TouchControls({ ctx, hud }: { ctx: WorldCtx; hud: HudState }) {
   const vib = () => {
     if (!effectiveReducedMotion(settings)) navigator.vibrate?.(10);
   };
+  const flying = useTouchFlight(ctx, hud.flying);
+  const hold = (which: "flyUp" | "flyDown") => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* pointer already gone */
+      }
+      ctx.view.touch.button(which, true);
+      vib();
+    },
+    onPointerUp: () => ctx.view.touch.button(which, false),
+    onPointerCancel: () => ctx.view.touch.button(which, false),
+    onLostPointerCapture: () => ctx.view.touch.button(which, false),
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  });
+  // Release held flight buttons when they disappear (landed, got off).
+  useEffect(() => {
+    if (flying) return;
+    ctx.view.touch.button("flyUp", false);
+    ctx.view.touch.button("flyDown", false);
+  }, [flying, ctx]);
   const typing = document.activeElement instanceof HTMLTextAreaElement || document.activeElement instanceof HTMLInputElement;
   if (typing) return null;
   return (
@@ -1607,6 +1943,17 @@ function TouchControls({ ctx, hud }: { ctx: WorldCtx; hud: HudState }) {
           </span>
         )}
       </div>
+      {flying ? (
+        // Touch has no Space / C: hold to climb or descend (avatar flight and flying mounts).
+        <div className="touch__fly" role="group" aria-label="Flight" data-testid="touch-fly">
+          <button type="button" className="touch__btn touch__fly-btn" aria-label="Fly up" data-testid="touch-fly-up" {...hold("flyUp")}>
+            <Icon.Up />
+          </button>
+          <button type="button" className="touch__btn touch__fly-btn" aria-label="Fly down" data-testid="touch-fly-down" {...hold("flyDown")}>
+            <Icon.Down />
+          </button>
+        </div>
+      ) : (
       <button
         type="button"
         className="touch__btn touch__jump"
@@ -1621,6 +1968,7 @@ function TouchControls({ ctx, hud }: { ctx: WorldCtx; hud: HudState }) {
       >
         <Icon.Up />
       </button>
+      )}
       {hud.mode === "build" && (
         // Single-pointer alternative to pinch (spec 11: no gesture without a one-finger option).
         <div className="touch__zoom" role="group" aria-label="Zoom">

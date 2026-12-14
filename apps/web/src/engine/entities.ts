@@ -63,6 +63,18 @@ interface Rec {
   anim: AnimState | null;
   /** A runtime transform (mount, kinematic drawbridge) currently overrides the document. */
   runtimeOverride: boolean;
+  /** Root of a procgen part-tree GLB: its named node entities (part key -> node). */
+  treeNodes?: Map<string, pc.Entity>;
+  /** The tree's parts exist as entities of their own (they draw their nodes; the root keeps only its own mesh). Sticky. */
+  treeExpanded?: boolean;
+  /** This entity draws one node of an ancestor's part-tree GLB (the part key). */
+  partNode?: string;
+}
+
+/** Part key of a procgen part entity (`assets.prefab.params.part`), if any. */
+export function partKeyOf(assets: Entity["assets"]): string | null {
+  const p = (assets as { prefab?: { params?: { part?: unknown } } }).prefab?.params?.part;
+  return typeof p === "string" && p ? p : null;
 }
 
 /** LOD switch distances as multiples of the entity radius (with floors), and hysteresis. */
@@ -96,6 +108,21 @@ export function slotColour(material: Material, slot: string, albedos: Albedos, d
   if (defaultColour) return defaultColour;
   const fb = SLOT_FALLBACK[slot];
   return fb ? fb(albedos, material.baseColour) : material.baseColour;
+}
+
+/**
+ * Detach one named node of an instantiated GLB as a stand-alone visual: its own render only (child
+ * nodes are dropped), local transform reset. Null when the node is missing or draws nothing.
+ */
+function extractNode(visual: pc.Entity, name: string): pc.Entity | null {
+  const n = visual.findByName(name) as pc.Entity | null;
+  if (!n || n === visual || !n.render || !n.render.meshInstances.length) return null;
+  for (const c of [...n.children]) c.destroy();
+  n.parent?.removeChild(n);
+  n.setLocalPosition(0, 0, 0);
+  n.setLocalRotation(0, 0, 0, 1);
+  n.setLocalScale(1, 1, 1);
+  return n;
 }
 
 export function meshRequestFor(e: Pick<Entity, "id" | "type" | "name" | "assets" | "bounds" | "material" | "tags">): MeshRequest {
@@ -195,7 +222,35 @@ export class EntityView {
       }
     }
     node.enabled = !isHidden(e);
+    // A part of a procgen tree arrived: its tree root stops drawing the parts itself.
+    if (partKeyOf(e.assets)) {
+      const root = this.treeRootOf(rec);
+      if (root && !root.treeExpanded) {
+        root.treeExpanded = true;
+        this.applyTree(root);
+      }
+    }
     void this.buildVisual(rec);
+  }
+
+  /** The nearest ancestor drawing a part-tree GLB, if any. */
+  private treeRootOf(rec: Rec): Rec | null {
+    let id = rec.data.parent;
+    for (let i = 0; id && i < 64; i++) {
+      const r = this.recs.get(id);
+      if (!r) return null;
+      if (r.treeNodes) return r;
+      id = r.data.parent;
+    }
+    return null;
+  }
+
+  /** Expanded tree: the root draws only its own node; every part node is drawn by its entity. */
+  private applyTree(root: Rec): void {
+    if (!root.treeNodes) return;
+    for (const [name, n] of root.treeNodes) {
+      if (n.render) n.render.enabled = !root.treeExpanded || name === "root";
+    }
   }
 
   update(e: Entity): void {
@@ -209,8 +264,10 @@ export class EntityView {
     if (prev.parent !== e.parent) this.attach(rec);
     this.applyTransform(rec);
     rec.node.enabled = !isHidden(e) && !this.runtimeHidden.has(rec);
-    const key = this.provider.keyFor(meshRequestFor(e));
-    if (key !== rec.meshKey) void this.buildVisual(rec);
+    const req = meshRequestFor(e);
+    const key = this.provider.keyFor(req);
+    // New model bytes on their way (re-theme): keep the current look until they land.
+    if (key !== rec.meshKey && !(rec.visual && this.provider.pending?.(req))) void this.buildVisual(rec);
     else this.applyMaterials(rec);
   }
 
@@ -360,7 +417,22 @@ export class EntityView {
       }
       this.releaseVisual(rec);
       const container = entry.asset.resource as pc.ContainerResource;
-      const visual = container.instantiateRenderEntity({ castShadows: !rec.preview || rec.staged, receiveShadows: true });
+      let visual = container.instantiateRenderEntity({ castShadows: !rec.preview || rec.staged, receiveShadows: true });
+      if (resolved.node !== undefined) {
+        // One part of a part-tree GLB: keep only that node's own mesh, at the entity's origin (the
+        // entity node already carries the part's transform; its child parts draw themselves).
+        const picked = extractNode(visual, resolved.node);
+        visual.destroy();
+        if (!picked) {
+          this.releaseGlb(resolved.cacheKey);
+          rec.kind = "none";
+          rec.meshKey = key;
+          rec.partNode = resolved.node;
+          this.onVisual?.(rec.data.id);
+          return;
+        }
+        visual = picked;
+      }
       visual.name = "visual";
       rec.glbLinear = resolved.colourSpace === "linear";
       this.adoptGlbMaterials(visual, rec);
@@ -370,6 +442,13 @@ export class EntityView {
       rec.levels = [{ key: resolved.cacheKey, visual }];
       rec.meshKey = key;
       rec.kind = "glb";
+      if (resolved.tree && visual.findByName("root")) {
+        rec.treeNodes = new Map();
+        for (const n of visual.find(() => true) as pc.Entity[]) if (n !== visual && n.name && !rec.treeNodes.has(n.name)) rec.treeNodes.set(n.name, n);
+        if (!rec.treeExpanded) for (const other of this.recs.values()) if (other !== rec && partKeyOf(other.data.assets) && this.treeRootOf(other) === rec) rec.treeExpanded = true;
+        this.applyTree(rec);
+      }
+      if (resolved.node !== undefined) rec.partNode = resolved.node;
     }
     const anims = resolved.kind === "glb" ? undefined : resolved.animations;
     if (anims && !rec.preview) {
@@ -522,6 +601,7 @@ export class EntityView {
     rec.visual = null;
     rec.kind = null;
     rec.meshKey = null;
+    rec.treeNodes = undefined;
     this.lodded.delete(rec);
   }
 

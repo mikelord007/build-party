@@ -123,8 +123,17 @@ export class AssetLoader {
    * Fetch every missing dependency of these entities. Resolves when done (failures leave
    * placeholders). `revision`: the entities belong to that past revision (visit / compare).
    */
+  /** Remember which part-tree GLB draws each prefab recipe's parts (root: recipe + model). */
+  link(entities: Iterable<Entity>): void {
+    for (const e of entities) {
+      const a = e.assets as { model?: string; recipe?: string; instancing?: unknown; prefab?: { params?: { part?: unknown } } };
+      if (a.model && a.recipe && !a.instancing && typeof a.prefab?.params?.part !== "string") this.recipes.linkRecipeModel(a.recipe, a.model);
+    }
+  }
+
   async preload(entities: Iterable<Entity>, revision?: number): Promise<void> {
     const list = [...entities];
+    this.link(list);
     const jobs: Promise<void>[] = [];
     for (const h of modelHashesOf(list)) {
       if (this.recipes.model(h)) continue;

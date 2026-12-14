@@ -1807,6 +1807,22 @@ hr {
 .hud-tools > * {
   pointer-events: auto;
 }
+/*
+ * Short viewports (docs/screens/conflict-card.png): selection actions + targeting tools + undo
+ * stacked in one column reached the top bar and covered Settings. Below this height the selection
+ * actions sit in their own column to the left of the targeting tools, top-aligned with them.
+ * Paint above the conversation (it comes after it in the DOM, see 11.3 order in hud.tsx).
+ */
+.hud-tools {
+  z-index: 1;
+}
+@media (max-height: 940px) {
+  .hud-tools .quick {
+    position: absolute;
+    top: 0;
+    right: calc(100% + var(--hud-gap));
+  }
+}
 .tools,
 .quick,
 .undo {
@@ -1852,6 +1868,41 @@ hr {
 }
 .field--num {
   margin: 0;
+}
+/* Inspector: behaviours and per-object history rows. */
+.inspector-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.inspector-list__row {
+  display: grid;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  font-size: var(--text-sm);
+}
+.inspector-list__desc {
+  font-size: var(--text-xs);
+}
+.inspector-list__params {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.inspector__hint {
+  font-size: var(--text-xs);
+  margin: var(--space-1) 0 0;
+}
+.mat-swatch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.prompt__suggest .chip__body {
+  cursor: pointer;
 }
 .find-list {
   list-style: none;
@@ -2059,6 +2110,27 @@ hr {
   bottom: calc(var(--hud-inset) + var(--conv-h, 150px) + var(--space-6) + env(safe-area-inset-bottom));
 }
 .touch--left .touch__jump {
+  right: auto;
+  left: calc(24px + env(safe-area-inset-left));
+}
+/* Flight: Fly up over Fly down where Jump sits (56 px targets, above the 44 px minimum). */
+.touch__fly {
+  position: absolute;
+  right: calc(var(--hud-inset) + 60px + env(safe-area-inset-right));
+  bottom: calc(var(--hud-inset) + var(--conv-h, 150px) + var(--space-3) + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.touch__fly-btn {
+  position: static;
+  width: 56px;
+  height: 56px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.touch--left .touch__fly {
   right: auto;
   left: calc(24px + env(safe-area-inset-left));
 }
@@ -3412,4 +3484,99 @@ button.account {
   .hud-identity {
     max-width: calc(100vw - 2 * var(--inset) - 130px - var(--hud-gap));
   }
+}
+
+/* Settings > This world (owner): a wrapping row of actions. */
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Skip links (experience.md 11.3): first in the Tab order, hidden until focused. */
+.skip-links {
+  position: absolute;
+  top: calc(var(--space-2) + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: var(--space-2);
+  z-index: var(--z-system);
+  pointer-events: none;
+}
+.skip-link {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+  box-shadow: var(--shadow-2);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+  outline: none;
+  box-shadow: var(--shadow-2), var(--focus-ring);
+}
+
+/* Home: How it works / Safety / Privacy (footer targets). */
+.home-about {
+  scroll-margin-top: var(--space-8);
+}
+.home-about:focus {
+  outline: none;
+}
+.home-steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-4);
+}
+.home-step {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-5) var(--space-4) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-2);
+}
+.home-step__num {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-4);
+  font-family: var(--font-display);
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-2xl);
+  color: var(--text-muted);
+}
+.home-step__title {
+  font-size: var(--text-lg);
+  margin: 0;
+}
+.home-step p {
+  margin: 0;
+  color: var(--text-secondary, var(--text-muted));
+}
+.home-facts {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-2);
+  max-width: 68ch;
 }

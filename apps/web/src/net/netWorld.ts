@@ -76,6 +76,17 @@ const REJECT_COPY: Partial<Record<EditRejectionCode, string>> = {
   invalid: "That change doesn't fit this world any more.",
 };
 
+/** A procgen part entity (`assets.prefab.params.part`) somewhere under one of `roots`. */
+function isPartUnder(s: WorldState, e: Entity, roots: ReadonlySet<string>): boolean {
+  if (typeof (e.assets as { prefab?: { params?: { part?: unknown } } }).prefab?.params?.part !== "string") return false;
+  let id = e.parent;
+  for (let i = 0; id && i < 64; i++) {
+    if (roots.has(id)) return true;
+    id = s.entities[id]?.parent ?? null;
+  }
+  return false;
+}
+
 export class NetWorld implements WorldSource, EditSink {
   private state: WorldState | null = null;
   private readonly listeners = new Set<(e: WorldEvent) => void>();
@@ -242,13 +253,20 @@ export class NetWorld implements WorldSource, EditSink {
     this.history.push(op);
     if (this.history.length > 500) this.history.splice(0, this.history.length - 500);
     this.counters.committed++;
+    // Dependencies of new / changed entities (a re-theme swaps `assets.model` in place).
+    const changed = op.records.flatMap((r) => (r.op === "add" ? [r.entity] : r.op === "set" && r.field.startsWith("assets") ? [next.entities[r.id]].filter(Boolean) as Entity[] : []));
+    // Link part-tree GLBs before the renderer sees the parts (no placeholder flash).
+    this.deps.assets.link(changed);
     this.emitRecords(prev, op);
     this.emit({ type: "revision", revision: next.revision });
     this.markSaved(next.revision);
     this.settle(op);
     this.emitUndo();
-    // Dependencies of new / changed entities: placeholders now, swap when the bytes arrive.
-    const touched = op.records.flatMap((r) => (r.op === "add" ? [r.entity] : r.op === "set" && r.field.startsWith("assets") ? [next.entities[r.id]].filter(Boolean) as Entity[] : []));
+    // A prefab root's model changed: its parts draw nodes of that GLB, so they reload with it.
+    const roots = new Set(changed.filter((e) => op.records.some((r) => r.op === "set" && r.id === e.id && r.field.startsWith("assets"))).map((e) => e.id));
+    const parts = roots.size ? Object.values(next.entities).filter((e) => !changed.includes(e) && isPartUnder(next, e, roots)) : [];
+    const touched = [...changed, ...parts];
+    if (parts.length && this.deps.assets.ready(touched)) for (const e of parts) this.emit({ type: "entity.update", entity: e, previous: e });
     if (touched.length && !this.deps.assets.ready(touched)) {
       for (const e of touched) this.loading.add(e.id);
       void this.deps.assets.preload(touched).then(() => this.afterAssets(touched.map((e) => e.id)));
