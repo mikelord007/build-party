@@ -1,5 +1,5 @@
 /** Home (spec 1): logo, "What do you want to play?", prompt card, editable examples, recent worlds, discover. */
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Link, navigate } from "../lib/router";
 import { Button } from "../ui/primitives";
 import { Icon } from "../ui/icons";
@@ -7,7 +7,10 @@ import { personStore } from "../lib/identity";
 import { useStore } from "../lib/store";
 import { Discover } from "../gallery/Discover";
 import { MyWorlds } from "../gallery/MyWorlds";
+import { emptyWorldTitle } from "../gallery/model";
 import { CreateProgress } from "../gallery/CreateProgress";
+
+const HomeLook = lazy(() => import("./HomeLook"));
 
 export const EXAMPLES = [
   "Make a low-poly medieval island with a castle on the hill, a village, a forest and a lake at sunset.",
@@ -16,7 +19,26 @@ export const EXAMPLES = [
   "Pirate cove with two ships, a rope bridge and a capture-the-flag round.",
 ] as const;
 
-const EXAMPLE_ICONS = [Icon.Block, Icon.Spark, Icon.Flag, Icon.Tree];
+// Review P2-10: each icon matches its idea (castle block, snowflake, flag, anchor).
+const EXAMPLE_ICONS = [Icon.Block, Icon.Snowflake, Icon.Flag, Icon.Anchor];
+
+/** Developer-only link to the local sandbox (review P1-22): dev builds or `?dev=1`. */
+function showDevLink(): boolean {
+  if (import.meta.env.DEV) return true;
+  try {
+    return new URLSearchParams(location.search).get("dev") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function readPicked(): boolean {
+  try {
+    return localStorage.getItem("bp.profile.picked") === "1";
+  } catch {
+    return false;
+  }
+}
 
 function useOnline(): boolean {
   const [on, setOn] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
@@ -46,6 +68,20 @@ export function Home() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const [picked, setPicked] = useState(readPicked);
+  const [lookOpen, setLookOpen] = useState(false);
+  const signedIn = picked && !!person.name && person.name !== "Guest";
+  // "Sign in" makes this browser's guest profile (the same one joining a world makes), then the look editor.
+  const signIn = async () => {
+    try {
+      const [{ api }, { ensurePerson }] = await Promise.all([loadApi(), loadIdentity()]);
+      await ensurePerson(api);
+      setLookOpen(true);
+    } catch (e) {
+      const { errorCopy } = await loadErrors();
+      setCreateError(`We couldn't sign you in. ${errorCopy(e)}`);
+    }
+  };
 
   useEffect(() => {
     if (window.matchMedia?.("(min-width: 1024px) and (pointer: fine)").matches) field.current?.focus();
@@ -79,9 +115,9 @@ export function Home() {
     setCreateError(null);
     try {
       const prompt = text.trim();
-      const title = empty ? "Empty island" : prompt.split(/[.:,]/)[0]!.slice(0, 80).trim() || "New world";
       const [{ api }, { ensurePerson }] = await Promise.all([loadApi(), loadIdentity()]);
-      await ensurePerson(api);
+      const { person } = await ensurePerson(api);
+      const title = empty ? emptyWorldTitle(person.name) : prompt.split(/[.:,]/)[0]!.slice(0, 80).trim() || "New world";
       const created = await api.createWorld(empty ? { title, startEmpty: true } : { title, description: prompt.slice(0, 500), prompt: prompt.slice(0, 2000) });
       navigate(`/w/${created.worldId}`);
     } catch (e) {
@@ -108,12 +144,23 @@ export function Home() {
         <nav className="home__nav" aria-label="Main">
           <a href="#discover">Discover</a>
           <a href="#recent">Your worlds</a>
-          {person.name ? (
-            <span className="account" style={{ background: `var(--player-${person.look.colourSlot})`, color: `var(--player-${person.look.colourSlot}-on)` }} aria-label={`Signed in on this device as ${person.name}`} role="img">
+          {/* Review P1-23: a guest with a profile gets a real button to their look; signed out, a quiet "Sign in". */}
+          {signedIn ? (
+            <button
+              type="button"
+              className="account"
+              style={{ background: `var(--player-${person.look.colourSlot})`, color: `var(--player-${person.look.colourSlot}-on)` }}
+              aria-label={`Your look, ${person.name}`}
+              title={`Your look, ${person.name}`}
+              onClick={() => setLookOpen(true)}
+              data-testid="account-button"
+            >
               {person.name.slice(0, 1).toUpperCase()}
-            </span>
+            </button>
           ) : (
-            <Button size="sm">Sign in</Button>
+            <Button variant="quiet" size="sm" onClick={() => void signIn()} data-testid="sign-in">
+              Sign in
+            </Button>
           )}
         </nav>
       </header>
@@ -188,17 +235,24 @@ export function Home() {
               })}
             </ul>
           </div>
-          <p className="home__dev">
-            <Link href="/sandbox">Open the local sandbox</Link> <span className="badge badge--local">Local</span> single player, no server, for development.
-          </p>
+          {showDevLink() && (
+            <p className="home__dev">
+              <Link href="/sandbox">Open the local sandbox</Link> <span className="badge badge--local">Local</span> single player, no server, for development.
+            </p>
+          )}
         </section>
 
         <MyWorlds />
 
         <Discover />
       </main>
+      {lookOpen && (
+        <Suspense fallback={null}>
+          <HomeLook onClose={() => setLookOpen(false)} onSaved={() => setPicked(true)} />
+        </Suspense>
+      )}
       <footer className="home__footer">
-        <img src="/brand/symbol-mono.svg" alt="" aria-hidden="true" width={24} height={24} />
+        <img src="/brand/symbol.svg" alt="" aria-hidden="true" width={24} height={24} />
         <span>Build Party</span> · <a href="#how">How it works</a> · <a href="#safety">Safety</a> · <a href="#privacy">Privacy</a>
       </footer>
     </div>

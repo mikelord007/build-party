@@ -133,7 +133,7 @@ export class AgentApi {
         /* ignore malformed frames */
       }
     };
-    const kinds = ["status", "plan", "step", "work", "tool", "focus", "repair", "waiting", "visible", "preview", "clarification", "conflict", "rebase", "rebuild", "done", "message"];
+    const kinds = ["status", "plan", "step", "work", "tool", "focus", "repair", "waiting", "visible", "preview", "clarification", "conflict", "highCost", "rebase", "rebuild", "done", "message"];
     for (const k of kinds) es.addEventListener(k, handle as EventListener);
     es.onerror = () => {
       es.close();
@@ -144,8 +144,9 @@ export class AgentApi {
   async cancel(jobId: string, reason?: string): Promise<OwnJob> {
     return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/cancel`, reason ? { reason } : {})).data.job;
   }
-  async retry(jobId: string): Promise<OwnJob> {
-    return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/retry`, {})).data.job;
+  /** `confirmHighCost` confirms a plan that stopped with highCostConfirmationRequired. */
+  async retry(jobId: string, opts: { confirmHighCost?: boolean } = {}): Promise<OwnJob> {
+    return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/retry`, opts.confirmHighCost ? { confirmHighCost: true } : {})).data.job;
   }
   async answer(jobId: string, answer: string): Promise<OwnJob> {
     return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/answer`, { answer })).data.job;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SaveDto } from "@buildparty/protocol";
 import type { RevisionRow } from "../branching/api";
-import { authorLine, buildTimeline, collapseSmall, dayLabel, filterTimeline, groupByDay, suggestSaveName } from "./timeline";
+import { authorLine, buildTimeline, collapseSmall, dayLabel, filterTimeline, groupByDay, playerLabel, suggestSaveName } from "./timeline";
 
 const T0 = Date.parse("2026-12-14T12:00:00Z");
 
@@ -106,5 +106,14 @@ describe("filters and labels", () => {
   it("suggests a save name from recent activity", () => {
     expect(suggestSaveName(buildTimeline([rev(3, { label: "Added the drawbridge" })], [], 3))).toBe("After the drawbridge");
     expect(suggestSaveName([])).toBe("First version");
+  });
+});
+
+describe("player-facing labels", () => {
+  it("says version, not revision, and drops the generated note", () => {
+    expect(playerLabel('Forked from "Empty island" at revision 5')).toBe('Forked from "Empty island" at version 5');
+    expect(playerLabel("Restored revision 3")).toBe("Restored version 3");
+    expect(playerLabel("Starter island (generated)")).toBe("Starter island");
+    expect(playerLabel("Build a castle")).toBe("Build a castle");
   });
 });

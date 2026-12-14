@@ -15,8 +15,21 @@ export function adoptSession(s: Pick<SessionInfo, "identity" | "avatar">): Local
   return personStore.get();
 }
 
-/** The current server session, starting a guest one from the local name / look if there is none. */
-export async function ensurePerson(api: ApiClient): Promise<{ session: SessionInfo; person: LocalPerson; fresh: boolean }> {
+type Ensured = { session: SessionInfo; person: LocalPerson; fresh: boolean };
+let inFlight: Promise<Ensured> | null = null;
+
+/**
+ * The current server session, starting a guest one from the local name / look if there is none.
+ * Single-flight: Home, Discover and StrictMode's double effects all call this at once on a first
+ * visit. Without sharing one request each started its own guest, and the last cookie to land could
+ * belong to a different guest than the one that just created a world ("You don't have access").
+ */
+export function ensurePerson(api: ApiClient): Promise<Ensured> {
+  if (!inFlight) inFlight = ensurePersonOnce(api).finally(() => { inFlight = null; });
+  return inFlight;
+}
+
+async function ensurePersonOnce(api: ApiClient): Promise<Ensured> {
   const p = personStore.get();
   const existing = await api.session();
   if (existing) return { session: existing, person: adoptSession(existing), fresh: false };

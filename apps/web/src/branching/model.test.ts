@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AlternativeSetDto, AlternativeVariantDto, CompareDto } from "@buildparty/protocol";
-import { angleDelta, compareItems, compareSummary, easeInOut, framingFor, openSets, playLink, publishBody, publishProblems, setProgress, tileOf, CAMERA } from "./model";
+import { type VariantTraits, altHeader, angleDelta, colourWord, compareItems, compareSummary, differenceNames, easeInOut, framingFor, openSets, playLink, publishBody, publishProblems, setProgress, styleOf, tileOf, CAMERA } from "./model";
 
 function variant(index: number, status: AlternativeVariantDto["status"], extra: Partial<AlternativeVariantDto> = {}): AlternativeVariantDto {
   return { index, label: ["classic", "gothic", "japanese"][index] ?? "v", style: null, status, workerJobId: "j", outputDir: "o", seed: 1, rootId: null, recipe: { kind: "house", params: {}, hash: null }, modelHash: null, entitiesHash: null, thumbnail: null, stats: null, sandbox: null, ms: null, error: null, ...extra };
@@ -18,9 +18,46 @@ describe("alternatives", () => {
   });
 
   it("describes tiles honestly", () => {
-    expect(tileOf(variant(1, "ready", { stats: { entities: 4, triangles: 1200, glbBytes: 10 } }))).toMatchObject({ letter: "B", name: "Gothic", state: "ready", fact: "1,200 triangles" });
+    const t = tileOf(variant(1, "ready", { stats: { entities: 4, triangles: 1200, glbBytes: 10 } }), "Tall, red roof");
+    expect(t).toMatchObject({ letter: "B", name: "Tall, red roof", state: "ready", fact: "" });
+    expect(JSON.stringify(t)).not.toMatch(/triangle/);
+    expect(tileOf(variant(1, "ready")).name).toBe("");
     expect(tileOf(variant(0, "pending"))).toMatchObject({ letter: "A", state: "building" });
     expect(tileOf(variant(2, "failed")).state).toBe("failed");
+  });
+
+  it("heads the tray with the option count", () => {
+    expect(altHeader(3, "house")).toBe("3 options for your house");
+    expect(altHeader(1, "Castle")).toBe("1 option for your castle");
+  });
+
+  it("reads a style from labels, not from numbered ones", () => {
+    expect(styleOf({ style: null, label: "gothic" })).toBe("gothic");
+    expect(styleOf({ style: "japanese", label: "House #1" })).toBe("japanese");
+    expect(styleOf({ style: null, label: "House #2" })).toBeNull();
+    expect(styleOf({ style: null, label: "v3" })).toBeNull();
+  });
+
+  it("names colours in plain words", () => {
+    expect(colourWord("#D9452B")).toBe("red");
+    expect(colourWord("#3E7FB8")).toBe("blue");
+    expect(colourWord("#86C25A")).toBe("green");
+    expect(colourWord("#7A4A2A")).toBe("brown");
+    expect(colourWord("#F6F4FF")).toBe("white");
+    expect(colourWord("#808080")).toBe("grey");
+    expect(colourWord("nope")).toBeNull();
+  });
+
+  it("names options by how they differ", () => {
+    const t = (height: number, colour: string, roof = true, footprint = 50, style: string | null = null): VariantTraits => ({ height, footprint, colour, roof, style });
+    expect(differenceNames([t(12, "#D9452B"), t(8, "#3E7FB8"), t(10, "#D9452B")])).toEqual(["Tall, red roof", "Low, blue roof", "Red roof"]);
+    // Same height, different size.
+    expect(differenceNames([t(8, "#D9452B", true, 100), t(8, "#D9452B", true, 40)])).toEqual(["Big", "Small"]);
+    // Nothing differs: letters only.
+    expect(differenceNames([t(8, "#D9452B"), t(8.2, "#D8462C"), t(8.1, "#DA442A")])).toEqual([null, null, null]);
+    // Styles first; at most two traits.
+    expect(differenceNames([t(12, "#D9452B", true, 50, "gothic"), t(8, "#3E7FB8", true, 50, "classic")])).toEqual(["Gothic, tall", "Classic, low"]);
+    expect(differenceNames([t(8, "#D9452B"), null])).toEqual([null, null]);
   });
 
   it("counts progress", () => {
@@ -79,5 +116,15 @@ describe("camera framing", () => {
     expect(easeInOut(0)).toBe(0);
     expect(easeInOut(1)).toBe(1);
     expect(easeInOut(0.5)).toBeCloseTo(0.5);
+  });
+});
+
+describe("candidate framing", () => {
+  it("frames at fit x the bounding radius", () => {
+    const box = { min: [10, 0, -2], max: [14, 4, 2] };
+    const r = Math.hypot(4, 4, 4) / 2;
+    const f = framingFor(box, [12, 1, -1], 55, 1.6);
+    // need = 1.6 r / tan(27.5 deg), minus the 1 m the pivot already is from the centre.
+    expect(f.distance).toBeCloseTo((1.6 * r) / Math.tan((27.5 * Math.PI) / 180) - 1, 6);
   });
 });

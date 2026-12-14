@@ -5,7 +5,7 @@
  */
 import { type ReactNode, useMemo, useState } from "react";
 import type { HistoryEntry, RemixPermission, Visibility } from "@buildparty/protocol";
-import { Badge, Button, Dialog, Segmented, Sheet, Swatch, Switch, cx } from "../ui/primitives";
+import { Badge, Button, Dialog, IconButton, Segmented, Sheet, Swatch, Switch, cx } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import { announce } from "../lib/announcer";
 import { relativeTime } from "../lib/time";
@@ -296,7 +296,7 @@ export function HistoryPanel({ rows, onClose, onVisit, onRestore, onFork, onComp
                       <Swatch slot={r.authorSlot} size={16} /> {r.via === "agent" ? `${r.displayName}'s agent` : r.displayName}
                     </span>
                     <span className="history__meta">
-                      {relativeTime(r.at, now)} · <span className="mono">Revision {r.revision}</span>
+                      {relativeTime(r.at, now)} · <span>Version {r.revision}</span>
                     </span>
                   </span>
                   {on && (
@@ -521,9 +521,9 @@ export function BehindTheWorld({ data, onClose, defaultCollapsed = false }: { da
         <Button size="sm" onClick={() => setCollapsed(true)}>
           Collapse
         </Button>
-        <Button size="sm" onClick={onClose}>
-          Close
-        </Button>
+        <IconButton label="Close" onClick={onClose} tipSide="left" className="btw__close">
+          <Icon.X />
+        </IconButton>
       </header>
       {sections.map(([title, body]) => (
         <section key={title} className="btw__section">

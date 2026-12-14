@@ -167,6 +167,11 @@ export interface WorldSummary {
   headRevision: number;
   lastOpenedAt: string | null;
   updatedAt: string;
+  /**
+   * The world's latest picture (newest revision with a thumbnail on its default branch). Optional:
+   * the server adds it to GET /api/worlds (review P0-03 / P2-11); until then tiles keep their placeholder.
+   */
+  thumbnail?: { url: string } | null;
 }
 
 export interface WorldDetail {

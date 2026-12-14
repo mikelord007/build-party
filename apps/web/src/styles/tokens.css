@@ -101,7 +101,7 @@
   --action-danger: #FF8A80;
   --action-danger-text: #2B1A3F;
   --action-disabled: #40305E;
-  --action-disabled-text: #9D90B0;
+  --action-disabled-text: #B4A8C6; /* review P2-24: about 5:1 on --action-disabled */
 
   /* Mode accents: the Build/Play switch and anything that follows the mode */
   --mode-build: #16B8A6;
@@ -426,6 +426,8 @@
   --status-working: #5B40AE;
   --focus-ring-color: #5B40AE;
   --focus-ring-contrast: #FFFFFF;
+  /* Review P2-13: --focus-ring is resolved where it is declared, so re-declare it with the paper colours. */
+  --focus-ring: 0 0 0 var(--focus-ring-offset) var(--focus-ring-contrast), 0 0 0 calc(var(--focus-ring-offset) + var(--focus-ring-width)) var(--focus-ring-color);
   background: var(--surface-solid);
   color: var(--text-primary);
 }
@@ -437,8 +439,9 @@
   outline: 2px solid transparent; /* keeps a ring in forced-colors mode */
   box-shadow: var(--focus-ring);
 }
-/* The 3D canvas is focusable ("World view"); show the ring inset so it is not clipped. */
-canvas:focus-visible {
+/* The 3D canvas is focusable ("World view"); show the ring inset so it is not clipped. Only after a
+   key press (main.tsx sets data-kbd), so taking focus on load doesn't frame the screen (review P1-03). */
+html[data-kbd="true"] canvas:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: calc(-1 * var(--focus-ring-width) - 2px);
 }

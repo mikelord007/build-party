@@ -23,6 +23,7 @@ import { FollowCamera, cameraForward } from "./camera";
 import { InputController, type PointerInfo } from "./input";
 import type { Command, Mode } from "./inputContext";
 import { DEFAULT_SNAP, Gizmo, type GizmoMode, type SnapSettings } from "./gizmo";
+import { type Box3, type CoverPose, type EncodedImage, COVER_SIZE, coverPose, encodeForUpload, landBounds, liftAboveGround, unionBoxes } from "./coverCapture";
 import { type NamedThing, type NamingContext, type Stamp, type Target, areaLabel, buildSelectionContext, eraseStamps, groupLabel, hullOfStamps, objectLabel, pointInPolygon2, polygonArea, spotLabel, wrapDeg } from "./targets";
 
 export type Tool = "select" | "mark" | "paint" | "group";
@@ -126,6 +127,31 @@ export interface WorldDebugState {
   lod: { instanceTiles: number[]; entitySwitches: number };
 }
 
+export interface CoverCaptureOptions {
+  /** Picture size in pixels (default 960 x 600). */
+  width?: number;
+  height?: number;
+  /** World box to frame. Default: everything built (at least ~14 m around it), or the island when nothing is built. */
+  focus?: Box3;
+  /** Visible half-size at the target as a multiple of the framed radius (default 1.2; thumbnails use 1.6). */
+  fit?: number;
+  /** Smallest radius framed, metres (default 14 for the whole-world cover, 3 with `focus`). */
+  minRadius?: number;
+  /** Degrees above the horizon (default 32). */
+  elevationDeg?: number;
+  /** Where the camera stands, degrees clockwise from north. Default: 40 degrees round from the sun, so faces are lit. */
+  azimuthDeg?: number;
+  /** Entities drawn only in this picture, with real materials (an alternative before it's chosen). */
+  extraEntities?: readonly Entity[];
+  /** Encode under this many bytes (default 256 KiB, the server's thumbnail limit). */
+  maxBytes?: number;
+}
+
+export interface CoverCapture extends EncodedImage {
+  /** The pose the picture was taken from (debugging / tests). */
+  pose: CoverPose;
+}
+
 export interface WorldView {
   readonly events: Emitter<WorldViewEvents>;
   setMode(mode: Mode): void;
@@ -163,6 +189,14 @@ export interface WorldView {
   toggleFlight(): void;
   /** Ghost previews (agent output before Apply). */
   setPreview(entities: readonly Entity[]): void;
+  /**
+   * A picture of the world from a three-quarter camera (publish cover, named-save picture,
+   * alternative thumbnail). Renders one off-screen-sized frame with HUD-only things hidden (gizmo,
+   * outlines, ground rings, flags and areas, ghost previews; name labels are DOM and never drawn),
+   * then restores the live camera and size and redraws in the same task, so the screen never shows
+   * it. Null before the view is ready, after dispose, or when the frame can't be read or encoded.
+   */
+  captureCover(opts?: CoverCaptureOptions): Promise<CoverCapture | null>;
   captureSelectionContext(): Readonly<SelectionContext>;
   debugState(): WorldDebugState;
   /** Project a world point to canvas pixels (null when behind the camera). */
@@ -1638,6 +1672,7 @@ class WorldViewImpl {
       markHere: () => this.markHere(),
       toggleFlight: () => this.toggleFlight(),
       setPreview: (entities) => this.entities?.setPreview(entities),
+      captureCover: (o) => this.captureCover(o ?? {}),
       captureSelectionContext() {
         const camE = self.cameraEntity;
         const pos = camE?.getPosition();
@@ -1666,6 +1701,147 @@ class WorldViewImpl {
       refreshPermissions: () => this.attachGizmo(),
       dispose: () => this.dispose(),
     };
+  }
+
+  // ------------------------------------------------------------------------------------- cover pictures
+
+  private captureChain: Promise<unknown> = Promise.resolve();
+
+  private captureCover(o: CoverCaptureOptions): Promise<CoverCapture | null> {
+    // One at a time: staging and the resolution switch must not interleave.
+    const run = this.captureChain.then(() => this.captureCoverNow(o)).catch((err) => {
+      console.warn("cover capture failed", err);
+      return null;
+    });
+    this.captureChain = run;
+    return run;
+  }
+
+  private async captureCoverNow(o: CoverCaptureOptions): Promise<CoverCapture | null> {
+    if (!this.ready || this.disposed || !this.app || !this.entities) return null;
+    const ents = this.entities;
+    let staged = false;
+    if (o.extraEntities?.length) {
+      ents.stage(o.extraEntities);
+      staged = true;
+      const t0 = performance.now();
+      while (!this.disposed && ents.pendingLoads > 0 && performance.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 40));
+      if (this.disposed) return null;
+    }
+    try {
+      const shot = this.renderCover(o, staged);
+      if (!shot) return null;
+      const img = await encodeForUpload(shot.canvas, o.maxBytes);
+      return img ? { ...img, pose: shot.pose } : null;
+    } finally {
+      if (staged && !this.disposed) ents.unstage();
+    }
+  }
+
+  /** World AABB of the render components under some nodes. */
+  private nodesBounds(nodes: readonly pc.Entity[]): Box3 | null {
+    const boxes: Box3[] = [];
+    for (const n of nodes) {
+      for (const r of n.findComponents("render") as pc.RenderComponent[]) {
+        for (const mi of r.meshInstances) {
+          const a = mi.aabb;
+          const c = a.center, h = a.halfExtents;
+          boxes.push({ min: [c.x - h.x, c.y - h.y, c.z - h.z], max: [c.x + h.x, c.y + h.y, c.z + h.z] });
+        }
+      }
+    }
+    return unionBoxes(boxes);
+  }
+
+  /** Synchronous: pose, hide, render at the picture size, copy, restore, redraw. */
+  private renderCover(o: CoverCaptureOptions, staged: boolean): { canvas: HTMLCanvasElement; pose: CoverPose } | null {
+    const app = this.app, camE = this.cameraEntity, camC = camE?.camera, ents = this.entities;
+    if (!app || !camE || !camC || !ents) return null;
+    const W = Math.max(16, Math.round(o.width ?? COVER_SIZE.width));
+    const H = Math.max(16, Math.round(o.height ?? COVER_SIZE.height));
+    const hf = this.terrain?.heightfield ?? null;
+    const island = hf ? landBounds(hf) : null;
+    const islandR = island ? Math.hypot(island.max[0]! - island.min[0]!, island.max[2]! - island.min[2]!) / 2 : 120;
+    const SKIP = new Set(["terrainFeature", "spawn", "marker"]);
+    let focus = o.focus ?? (staged ? this.nodesBounds([ents.stageRoot]) : null);
+    let minRadius = o.minRadius ?? 3;
+    let fit = o.fit ?? 1.2;
+    if (!focus) {
+      // The whole world: what's built (with some surroundings), else the island itself.
+      focus = this.nodesBounds(ents.contentRoots(SKIP));
+      minRadius = o.minRadius ?? 14;
+      if (!focus) {
+        focus = island ?? { min: [-60, 0, -60], max: [60, 10, 60] };
+        fit = o.fit ?? 1.0;
+      }
+    }
+    let pose = coverPose(focus, { fovDeg: camC.fov, aspect: W / H, elevationDeg: o.elevationDeg ?? 32, azimuthDeg: o.azimuthDeg ?? this.rig.sunAzimuth + 40, fit, minRadius, maxRadius: Math.max(minRadius, islandR * 1.1) });
+    if (hf && isInsideTerrain(hf, pose.position[0], pose.position[2])) pose = liftAboveGround(pose, Math.max(heightAt(hf, pose.position[0], pose.position[2]), this.env.waterLevel));
+
+    const dev = app.graphicsDevice;
+    const prev = { w: dev.width, h: dev.height, pos: camE.getPosition().clone(), rot: camE.getRotation().clone(), layers: [...camC.layers] };
+    const fog = app.scene.fog;
+    const prevFog = { start: fog.start, end: fog.end };
+    const sunLight = this.sun?.light ?? null;
+    const prevShadow = sunLight ? sunLight.shadowDistance : 0;
+    const hidden: pc.Entity[] = [];
+    const hide = (e: pc.Entity | null | undefined) => {
+      if (e && e.enabled) {
+        e.enabled = false;
+        hidden.push(e);
+      }
+    };
+    const hudLayers = new Set(["Immediate", "UI", "Gizmo", "OutlineLayer"].map((n) => app.scene.layers.getLayerByName(n)?.id).filter((x): x is number => typeof x === "number"));
+    let out: HTMLCanvasElement | null = null;
+    try {
+      hide(this.overlays?.root);
+      hide(this.gizmo?.root);
+      for (const r of this.avatars?.rings() ?? []) hide(r);
+      for (const n of ents.previewNodes()) hide(n);
+      if (staged) ents.stageRoot.enabled = true;
+      camC.layers = prev.layers.filter((id) => !hudLayers.has(id));
+      camE.setPosition(pose.position[0], pose.position[1], pose.position[2]);
+      camE.lookAt(pose.target[0], pose.target[1], pose.target[2]);
+      this.sky?.update(camE.getPosition(), 0, 0);
+      // Keep the subject out of the fog and inside the shadow range from this further camera.
+      const band = Math.max(10, prevFog.end - prevFog.start);
+      fog.start = Math.max(prevFog.start, pose.distance + pose.radius * 0.5);
+      fog.end = Math.max(prevFog.end, fog.start + band);
+      if (sunLight) sunLight.shadowDistance = Math.max(prevShadow, pose.distance + pose.radius * 1.5);
+      // Fixed resolution so app.render() doesn't size the canvas back to the page.
+      app.setCanvasResolution(pc.RESOLUTION_FIXED, W, H);
+      dev.setResolution(W, H);
+      app.render();
+      const c = document.createElement("canvas");
+      c.width = W;
+      c.height = H;
+      const g = c.getContext("2d");
+      if (g) {
+        // Same task as the render: the WebGL drawing buffer still holds this frame.
+        g.drawImage(this.canvas, 0, 0, W, H);
+        out = c;
+      }
+    } finally {
+      for (const e of hidden) e.enabled = true;
+      ents.stageRoot.enabled = false;
+      camC.layers = prev.layers;
+      camE.setPosition(prev.pos);
+      camE.setRotation(prev.rot);
+      this.sky?.update(prev.pos, 0, 0);
+      fog.start = prevFog.start;
+      fog.end = prevFog.end;
+      if (sunLight) sunLight.shadowDistance = prevShadow;
+      app.setCanvasResolution(pc.RESOLUTION_AUTO);
+      dev.setResolution(prev.w, prev.h);
+      this.resize();
+      // Redraw the live view now, before the browser composites, so the picture never flashes.
+      try {
+        app.render();
+      } catch (err) {
+        console.warn("redraw after capture failed", err);
+      }
+    }
+    return out ? { canvas: out, pose } : null;
   }
 
   /** Camera arm collision against large solid things (structures), so walls never fill the view. */

@@ -19,6 +19,8 @@ export interface FlyOptions {
   reducedMotion: boolean;
   /** Milliseconds; scaled by how far the camera has to turn. */
   durationMs?: number;
+  /** Frame at `fit` x the bounding radius (see framingFor); default: the "Show me" framing. */
+  fit?: number;
 }
 
 export function flyToBounds(view: WorldView, box: { min: readonly number[]; max: readonly number[] }, opts: FlyOptions): Framing | null {
@@ -33,7 +35,7 @@ export function flyToBounds(view: WorldView, box: { min: readonly number[]; max:
     return null;
   }
   const pivot = [pose.position[0], pose.position[1] + 1.45, pose.position[2]];
-  const goal = framingFor(box, pivot);
+  const goal = framingFor(box, pivot, undefined, opts.fit);
   const from = { yaw: cam.yawDeg, pitch: cam.pitchDeg, dist: Math.max(0.1, cam.distance) };
   const dYaw = angleDelta(from.yaw, goal.yawDeg);
   const dPitch = goal.pitchDeg - from.pitch;

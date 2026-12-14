@@ -4,6 +4,8 @@ import {
   GALLERY_INITIAL,
   cardLabel,
   coverInitial,
+  emptyWorldTitle,
+  remixedFromPrivate,
   coverTone,
   COVER_TONES,
   elapsedCopy,
@@ -166,5 +168,18 @@ describe("lineage", () => {
     expect(treeMove(rows, "0", "End")).toBe("0+more");
     expect(treeMove(rows, "0+more", "Home")).toBe("0");
     expect(treeMove(rows, "0.0", "ArrowRight")).toBeNull();
+  });
+});
+
+describe("names and credits", () => {
+  it("names empty worlds after their maker", () => {
+    expect(emptyWorldTitle("Maya")).toBe("Maya's island");
+    expect(emptyWorldTitle("Jonas")).toBe("Jonas' island");
+    expect(emptyWorldTitle("  ")).toBe("Empty island");
+    expect(emptyWorldTitle("Guest")).toBe("Empty island");
+  });
+  it("spots a private remix source", () => {
+    expect(remixedFromPrivate({ releaseId: null, worldId: null, title: "Private world" })).toBe(true);
+    expect(remixedFromPrivate({ releaseId: "rel_1", worldId: null, title: "Castle siege" })).toBe(false);
   });
 });

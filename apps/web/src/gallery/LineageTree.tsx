@@ -8,7 +8,7 @@
  *   outline and "You are here". Redacted (private) ancestors are locked "Private world" nodes; the
  *   chain is never broken. Siblings and descendants beyond 3 collapse into "+{n} more" (expands).
  * - `role="tree"` with roving focus: arrows move, Home / End jump, Enter or Space opens a node's
- *   popover (kind, "From revision {n}", Open, Play, Remix, Compare) or expands "+{n} more".
+ *   popover (kind, "From version {n}", Open, Play, Remix, Compare) or expands "+{n} more".
  *
  * `LineageView` wraps it with loading and error states around any loader (world or release lineage).
  */
@@ -48,7 +48,8 @@ export function LineageTree({ root, onOpenWorld = defaultOpenWorld, onOpenReleas
   const here = useMemo(() => pathToCurrent(root).at(-1) ?? "0", [root]);
   const [focusKey, setFocusKey] = useState(here);
   const [open, setOpen] = useState<string | null>(null);
-  const [remix, setRemix] = useState<{ releaseId: string; title: string; creatorName: string } | null>(null);
+  // `key`: the tree item the Remix dialog was opened from (focus goes back there when it closes).
+  const [remix, setRemix] = useState<{ releaseId: string; title: string; creatorName: string; key: string } | null>(null);
   const items = useRef(new Map<string, HTMLLIElement>());
   const wrap = useRef<HTMLDivElement>(null);
   const moveFocus = useRef(false);
@@ -64,6 +65,11 @@ export function LineageTree({ root, onOpenWorld = defaultOpenWorld, onOpenReleas
   const focusTo = (key: string) => {
     moveFocus.current = true;
     setFocusKey(key);
+    // Already the active row: the effect won't re-run, so focus it now (if it is on screen).
+    if (key === activeKey) {
+      moveFocus.current = false;
+      items.current.get(key)?.focus();
+    }
   };
 
   const expand = (parentKey: string) => {
@@ -208,11 +214,23 @@ export function LineageTree({ root, onOpenWorld = defaultOpenWorld, onOpenReleas
           }
           onRemix={(r) => {
             setOpen(null);
-            setRemix(r);
+            setRemix({ ...r, key: openRow.key });
           }}
         />
       )}
-      {remix && <RemixDialog releaseId={remix.releaseId} title={remix.title} creatorName={remix.creatorName} onClose={() => setRemix(null)} />}
+      {remix && (
+        <RemixDialog
+          releaseId={remix.releaseId}
+          title={remix.title}
+          creatorName={remix.creatorName}
+          onClose={() => {
+            const key = remix.key;
+            setRemix(null);
+            // The popover that opened it is gone: return focus to its tree item.
+            requestAnimationFrame(() => focusTo(key));
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -303,7 +321,7 @@ function NodePopover({ row, anchor, container, onClose, onOpenWorld, onOpenRelea
       </p>
       <p className="gal-lt-pop__title">{n.title}</p>
       {n.creatorName && !n.redacted && <p className="gal-lt-pop__line">by {n.creatorName}</p>}
-      {n.from && <p className="gal-lt-pop__line">From revision {n.from.revision}</p>}
+      {n.from && <p className="gal-lt-pop__line">From version {n.from.revision}</p>}
       {n.redacted && <p className="gal-lt-pop__line">This world is private, so you can't open it.</p>}
       <div className="gal-lt-pop__actions">
         {n.worldId && (
@@ -318,11 +336,11 @@ function NodePopover({ row, anchor, container, onClose, onOpenWorld, onOpenRelea
         )}
         {n.releases.map((r) => {
           const d = details.get(r.releaseId);
-          const name = many ? `${r.title} (revision ${r.revision})` : r.title;
+          const name = many ? `${r.title} (version ${r.revision})` : r.title;
           return (
             <span key={r.releaseId} className="gal-lt-pop__release">
               <Button size="sm" variant="secondary" aria-label={`Play ${name}`} onClick={() => onOpenRelease(r.releaseId)} data-testid="lineage-play">
-                {many ? `Play revision ${r.revision}` : "Play"}
+                {many ? `Play version ${r.revision}` : "Play"}
               </Button>
               {d?.remixAllowed && !d.unpublishedAt && (
                 <Button size="sm" aria-label={`Remix ${name}`} onClick={() => onRemix({ releaseId: r.releaseId, title: d.title, creatorName: d.creatorName })} data-testid="lineage-remix">

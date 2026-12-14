@@ -695,3 +695,20 @@
     right: 50%;
   }
 }
+
+/* ------------------------------------------------------------------ design review fixes */
+/* P2-18: the own-row highlight follows the pill shape. */
+.play-mini li.is-you {
+  border-radius: var(--radius-pill);
+  outline-offset: -2px;
+}
+/* P2-19: the round panel uses the same glass as the other HUD groups. */
+.play-round.glass {
+  background: var(--surface-glass);
+}
+/* P2-15: in Build the interact prompt is a hint, not a key. */
+.play-prompt__hint {
+  cursor: default;
+  color: var(--text-secondary);
+  padding: 0 var(--space-4);
+}

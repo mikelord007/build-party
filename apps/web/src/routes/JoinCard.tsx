@@ -92,7 +92,7 @@ export function AvatarPreviewCanvas({ look, size = 160 }: { look: AvatarLook; si
   );
 }
 
-export function JoinCard({ worldName, ownerName, role, here, takenSlots = [], takenNames = [], initialName, initialLook, local, onJoin, note }: {
+export function JoinCard({ worldName, ownerName, role, here, takenSlots = [], takenNames = [], initialName, initialLook, local, onJoin, note, fromPlayLink }: {
   worldName: string;
   ownerName: string;
   role: Role;
@@ -104,6 +104,8 @@ export function JoinCard({ worldName, ownerName, role, here, takenSlots = [], ta
   local?: boolean;
   note?: ReactNode;
   onJoin: (r: JoinResult) => void;
+  /** Opened from a public play link (review P2-23): "You're about to play", not an invitation. */
+  fromPlayLink?: boolean;
 }) {
   const nameId = useId();
   const errId = useId();
@@ -134,7 +136,7 @@ export function JoinCard({ worldName, ownerName, role, here, takenSlots = [], ta
   return (
     <div className="join-card" data-surface="paper" data-testid="join-card">
       <img className="join-card__logo" src="/brand/logo-light.svg" alt="Build Party" height={56} />
-      <p className="join-card__invited">{role === "owner" ? "Welcome to" : `${ownerName} invited you to`}</p>
+      <p className="join-card__invited">{fromPlayLink ? "You're about to play" : role === "owner" ? "Welcome to" : `${ownerName} invited you to`}</p>
       <h1 className="join-card__world">
         {worldName} {local && <Badge kind="local">Local</Badge>}
       </h1>

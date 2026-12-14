@@ -93,7 +93,8 @@ export function createAvatarPreview(canvas: HTMLCanvasElement, look: AvatarLook,
     a.root.addChild(cam);
     const sun = new pc.Entity("sun");
     const sl = hexToRgb(rig.sunLight);
-    sun.addComponent("light", { type: "directional", color: new pc.Color(sl[0], sl[1], sl[2]), intensity: 1.15, castShadows: true, shadowResolution: 512, shadowDistance: 8, shadowType: pc.SHADOW_PCF3_32F });
+    sun.addComponent("light", { type: "directional", color: new pc.Color(sl[0], sl[1], sl[2]), intensity: 1.15, castShadows: true, shadowResolution: 512, shadowDistance: 8, shadowType: pc.SHADOW_PCF5_32F, shadowIntensity: 0.22 });
+    // P2-12: soft, light contact shadow on the cream face plate (about rgb(43 26 63 / 0.18)); PCF5 blurs the edge.
     sun.setEulerAngles(50, -35, 0);
     a.root.addChild(sun);
     const amb = hexToRgb(rig.ambientSky);
@@ -106,7 +107,7 @@ export function createAvatarPreview(canvas: HTMLCanvasElement, look: AvatarLook,
       pos.push(0, 0, 0, Math.sin(a0) * 0.85, 0, Math.cos(a0) * 0.85, Math.sin(a1) * 0.85, 0, Math.cos(a1) * 0.85);
     }
     const plinth = new pc.Entity("plinth");
-    plinth.addComponent("render", { meshInstances: [new pc.MeshInstance(res.track(createMesh(dev, { positions: new Float32Array(pos) })), res.material({ colour: "#3A2A55", cull: "none", variant: "plinth" }))], receiveShadows: true, castShadows: false });
+    plinth.addComponent("render", { meshInstances: [new pc.MeshInstance(res.track(createMesh(dev, { positions: new Float32Array(pos), normals: new Float32Array(pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)) })), res.material({ colour: "#FFF0DC", cull: "none", variant: "plinth" }))], receiveShadows: true, castShadows: false });
     a.root.addChild(plinth);
     build();
     a.on("update", (dt: number) => {

@@ -102,7 +102,7 @@ export function IsolatedScene({ net, live, scene, onClose }: { net: NetSession; 
           v.events.on("ready", () => {
             if (disposed) return;
             setReady(true);
-            if (scene.focus) flyToBounds(v, scene.focus, { reducedMotion: true });
+            if (scene.focus) flyToBounds(v, scene.focus, { reducedMotion: true, ...(scene.kind === "alternative" ? { fit: 1.6 } : {}) });
             canvas.focus({ preventScroll: true });
             announce(`${scene.title}. ${scene.detail}`);
           }),

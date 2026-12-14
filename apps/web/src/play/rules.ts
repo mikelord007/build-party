@@ -87,8 +87,9 @@ export function objectiveOf(state: WorldState, mode?: string): Objective {
 
 /** One line for the banner: goal, rule and (for collectibles) who owns them. */
 export function objectiveLine(o: Objective): string {
-  const share = o.sharing === "personal" ? "Everyone has their own" : o.sharing === "contested" ? "First to grab one keeps it" : null;
-  return [o.goal, o.rule, share].filter(Boolean).join(". ");
+  const share = o.sharing === "personal" ? `Everyone has their own ${o.unit ?? "things"}` : o.sharing === "contested" ? "First to grab one keeps it" : null;
+  const line = [o.goal, o.rule, share].filter(Boolean).map((p) => p!.replace(/[.\s]+$/, "")).join(". ");
+  return line ? `${line}.` : line;
 }
 
 /** Personal progress ("3 / 5", "Lap 2 of 3"), or null. */

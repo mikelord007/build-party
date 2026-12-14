@@ -3105,3 +3105,275 @@ hr {
 .prompt-card__field:focus-visible {
   box-shadow: none;
 }
+
+/* ---------------------------------------------------------------------------------------------
+   Design review fixes (docs/design/review/REVIEW.md), applied by the web client.
+   --------------------------------------------------------------------------------------------- */
+
+/* P1-05: an open side sheet moves the centre column (mode switch, conversation) into the space
+   left of it. The HUD sets --sheet-open-width (360 px or 440 px) while a sheet is open. */
+.hud.has-sheet .hud-conv,
+.hud.has-sheet .hud-top-centre {
+  --free: calc(100vw - var(--sheet-open-width) - 3 * var(--hud-inset) - 100px);
+  max-width: var(--free);
+  left: calc((100vw - var(--sheet-open-width) - var(--hud-inset)) / 2);
+}
+.hud.has-sheet .hud-conv {
+  width: min(var(--prompt-max-width), var(--free));
+}
+@media (max-width: 1099px) {
+  /* Too narrow for both: the conversation collapses to its tab strip while a sheet is open. */
+  .hud.has-sheet .hud-conv > :not(.conv-tabs) {
+    display: none;
+  }
+}
+@media (min-width: 600px) and (max-width: 1499px) {
+  /* The identity group and the mode switch don't both fit left of a sheet: the mode switch takes a
+     second row under the identity group, and the agent feed moves down one row. */
+  .hud.has-sheet .hud-top-centre {
+    top: calc(var(--inset) + 48px + var(--hud-gap) + env(safe-area-inset-top));
+    left: calc(var(--inset) + env(safe-area-inset-left));
+    transform: none;
+    align-items: flex-start;
+  }
+  .hud.has-sheet .hud-feed {
+    top: calc(var(--inset) + 2 * (48px + var(--hud-gap)) + env(safe-area-inset-top));
+  }
+}
+@media (max-width: 599px) {
+  .hud.has-sheet .hud-conv,
+  .hud.has-sheet .hud-top-centre {
+    max-width: none;
+    left: var(--inset);
+  }
+  .hud.has-sheet .hud-conv {
+    left: 50%;
+    width: calc(100vw - 2 * var(--inset));
+  }
+}
+
+/* P1-06: the toast sits above the conversation (its height is published by the HUD), and in Play
+   below the round banner. */
+.toast {
+  bottom: calc(var(--hud-conv-height, 150px) + var(--hud-inset) + var(--space-3));
+}
+html[data-hud-mode="play"] .toast {
+  top: 120px;
+  bottom: auto;
+}
+
+/* P1-04 and P2-01: provenance badges sit together with a gap; on phones one combined LOCAL badge
+   replaces them (it opens Behind the world). */
+.provenance {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.provenance-compact {
+  display: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-height: 40px;
+  align-items: center;
+  cursor: pointer;
+}
+@media (max-width: 599px) {
+  .hud-identity .provenance {
+    display: none;
+  }
+  .hud-identity .provenance-compact {
+    display: inline-flex;
+  }
+  .hud-identity .provenance-compact .badge {
+    display: inline-flex;
+  }
+}
+
+/* P1-12: menu header on one line. */
+.menu {
+  width: auto;
+  min-width: 280px;
+}
+.menu__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+.menu__badges,
+.menu__badges .provenance {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+/* P1-13: plain caption in the people popover. */
+.people-pop__caption {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* P1-16: quiet buttons placed straight on the canvas sit on glass. */
+.play-layer .play-round__end,
+.hud > .btn--quiet,
+.play-layer > .btn--quiet {
+  background: var(--surface-glass-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-2);
+  height: 44px;
+  min-height: 44px;
+}
+
+/* P1-21: 44 px touch targets on phones and tablets. */
+@media (pointer: coarse) {
+  .conv-tab,
+  .segmented__opt,
+  .seg__item,
+  .btn--sm,
+  .hud-mode button,
+  .hud-mode .segmented__opt {
+    min-height: var(--target-min);
+  }
+  .conv-tab {
+    height: var(--target-min);
+  }
+  .iconbtn,
+  .conv-tabs .iconbtn,
+  .tools .iconbtn {
+    width: var(--target-min);
+    height: var(--target-min);
+    min-width: var(--target-min);
+  }
+  .saved {
+    min-width: 44px;
+    min-height: var(--target-min);
+  }
+  .share-btn,
+  .people-stack,
+  .menu-btn,
+  .provenance-compact {
+    min-height: var(--target-min);
+  }
+  .home__footer a {
+    padding-block: 12px;
+    display: inline-block;
+  }
+  .home__logo {
+    min-height: var(--target-min);
+    display: inline-flex;
+    align-items: center;
+  }
+  .home__dev a {
+    display: inline-block;
+    padding-block: 12px;
+  }
+  .account {
+    width: var(--target-min);
+    height: var(--target-min);
+  }
+}
+
+/* P1-23: the account circle is a button. */
+button.account {
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+  font-size: var(--text-md);
+}
+
+/* P2-05: one 40 x 40 close button, top right, in every side panel. Its tooltip would show on the
+   initial focus and read as a second "Close" button. */
+.sheet__head .iconbtn,
+.btw__head .btw__close {
+  width: 40px;
+  height: 40px;
+}
+.sheet__head .tooltip,
+.btw__head .tooltip,
+.dialog__head .tooltip {
+  display: none;
+}
+.btw__head {
+  flex-wrap: nowrap;
+}
+
+/* P2-06: label and value on one line, the slider 8 px below, 16 px between rows. */
+.sheet .field-row--stack {
+  gap: var(--space-2);
+  padding: 0;
+  margin-top: var(--space-4);
+}
+.sheet .field-row--stack .field-row__label {
+  margin-top: 0;
+}
+.sheet .field-row--stack .slider {
+  min-height: 24px;
+  margin: 0;
+}
+@media (pointer: coarse) {
+  .sheet .field-row--stack .slider {
+    min-height: var(--target-min);
+  }
+}
+
+/* P2-12: the avatar preview's surround on paper. */
+.avatar-preview {
+  background: #FFF0DC;
+  box-shadow: 0 6px 16px rgb(43 26 63 / 0.18);
+}
+
+/* P2-17: results table with a visible header, scores right-aligned in mono. */
+.results__head th {
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+  text-align: left;
+  padding: 4px var(--space-2);
+}
+.results__table .results__score {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+/* P2-24: hints on glass use the secondary text colour (muted is for solid surfaces). */
+.glass .muted,
+.glass-strong .muted,
+.prompt__hint {
+  color: var(--text-secondary);
+}
+@media (pointer: coarse) {
+  .hud-mode {
+    height: auto;
+    min-height: 48px;
+  }
+}
+
+/* P2-25: static first-paint splash in index.html (replaced when React renders). */
+.boot {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bp-dusk-900, #140C22);
+}
+.boot img {
+  width: 96px;
+  height: 96px;
+}
+
+/* An open menu or popover sits above the agent feed rows that share its corner. */
+.hud .hud-group:has(.menu, .people-pop) {
+  z-index: var(--z-hud-popover);
+}
+
+/* Phone: the identity group stops short of the party group (its title already ellipsises). */
+@media (max-width: 599px) {
+  .hud-identity {
+    max-width: calc(100vw - 2 * var(--inset) - 130px - var(--hud-gap));
+  }
+}

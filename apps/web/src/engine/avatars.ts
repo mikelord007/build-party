@@ -138,6 +138,11 @@ export class AvatarView {
     return [...this.avatars.keys()];
   }
 
+  /** Ground rings (HUD-only markers, hidden while a picture is taken). */
+  rings(): pc.Entity[] {
+    return [...this.avatars.values()].map((a) => a.ring).filter((r): r is pc.Entity => r !== null);
+  }
+
   /** Root entity of an avatar (for outlines / camera targets). */
   entity(id: string): pc.Entity | undefined {
     return this.avatars.get(id)?.root;

@@ -21,7 +21,7 @@ import { BranchingError, branchingApi, branchingErrorCopy, releaseApiClient } fr
 import { JoinCard } from "../routes/JoinCard";
 import { LineageView } from "./LineageTree";
 import { RemixDialog } from "./RemixDialog";
-import { playedCopy, remixedCopy } from "./model";
+import { playedCopy, remixedCopy, remixedFromPrivate } from "./model";
 import { Cover } from "./shared";
 import { playHref } from "./ReleaseCard";
 
@@ -118,6 +118,7 @@ export default function PlayRoute({ releaseId }: { releaseId: string }) {
           worldName={state.release.title}
           ownerName={state.release.creatorName}
           role="player"
+          fromPlayLink
           here={[]}
           initialName={person.name === "Guest" ? "" : person.name}
           initialLook={person.look}
@@ -186,8 +187,14 @@ function ReleaseSheet({ release: r, onPlay, onRemix, onTree }: { release: Releas
       <p className="gal-play__by">by {r.creatorName}</p>
       {r.remixedFrom && (
         <p className="gal-play__meta">
-          Remixed from{" "}
+          {remixedFromPrivate(r.remixedFrom) ? (
+            "Remixed from a private world"
+          ) : (
+            <>
+              Remixed from{" "}
           {r.remixedFrom.releaseId ? <Link href={playHref(r.remixedFrom.releaseId)}>{r.remixedFrom.title}</Link> : r.remixedFrom.worldId ? <Link href={`/w/${encodeURIComponent(r.remixedFrom.worldId)}`}>{r.remixedFrom.title}</Link> : <span>{r.remixedFrom.title}</span>}
+            </>
+          )}
         </p>
       )}
       {gone ? (

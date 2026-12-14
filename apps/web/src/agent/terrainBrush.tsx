@@ -76,7 +76,7 @@ export function TerrainBrush({ ctx }: { ctx: WorldCtx }) {
   return (
     <span className="pop-anchor">
       <IconButton label="Terrain brush" tipSide="left" pressed={open} onClick={() => setOpen((o) => !o)} data-testid="terrain-brush">
-        <Icon.Up />
+        <Icon.Hill size={24} />
       </IconButton>
       {open && (
         <div className="popover terrain-pop glass-strong" role="dialog" aria-label="Terrain brush" data-testid="terrain-pop" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>

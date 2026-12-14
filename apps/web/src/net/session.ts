@@ -278,8 +278,10 @@ export class NetSession implements WorldSession {
   // --- end agent UI hooks ------------------------------------------------------------------------
 
   private onCommitted(op: AppliedOperation): void {
+    // My own agent's commits already have one feed row per job (the agent feed): don't announce them twice.
+    if (op.actor.via === "agent" && op.actor.userId === this.players.identity().id) return;
     const who = this.personOf(op.actor.userId);
-    const via = op.actor.via === "agent" ? " (agent)" : "";
+    const via = op.actor.via === "agent" ? "'s agent" : "";
     this.emitActivity({ id: op.operationId, actor: `${who.name}${via}`, slot: who.slot, what: op.label || "Changed the world", at: Date.now() });
   }
 

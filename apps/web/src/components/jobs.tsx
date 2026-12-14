@@ -5,9 +5,10 @@
 import type { JobStatus, JobStep } from "@buildparty/protocol";
 import { Badge, Button, Progress, Swatch, cx } from "../ui/primitives";
 import { Icon } from "../ui/icons";
+import { fieldWords } from "../world/colourName";
 
 /** UI job state: the protocol statuses plus two presentation states from spec 4.8. */
-export type JobUiState = JobStatus | "needs-input" | "partial";
+export type JobUiState = JobStatus | "needs-input" | "partial" | "pick";
 
 export interface JobPiece {
   name: string;
@@ -53,6 +54,7 @@ const STATE_META: Record<JobUiState, { tone: "muted" | "working" | "warning" | "
   generating: { tone: "working", icon: "Block" },
   validating: { tone: "working", icon: "Block" },
   "needs-input": { tone: "warning", icon: "Help" },
+  pick: { tone: "warning", icon: "Help" },
   preview: { tone: "gold", icon: "Eye" },
   committing: { tone: "working", icon: "Block" },
   applied: { tone: "success", icon: "Check" },
@@ -72,7 +74,9 @@ export function jobStateLabel(j: Pick<JobView, "state" | "progress" | "pieces" |
     case "planning":
       return "Thinking";
     case "needs-input":
-      return "Waiting for your answer";
+      return "Has a question";
+    case "pick":
+      return "Pick one";
     case "generating":
     case "validating": {
       const k = j.steps.filter((s) => s.status === "done").length;
@@ -186,7 +190,7 @@ export function JobCard({ job, actions = {} }: { job: JobView; actions?: JobActi
             <li key={p.name} className={cx("piece", !p.ok && "piece--bad")}>
               <span className="piece__mark">{p.ok ? <Icon.Check size={14} /> : "!"}</span>
               <span className="piece__name">{p.name}</span>
-              {!p.ok && <span className="piece__reason">Didn't build. {p.reason}</span>}
+              {!p.ok && <span className="piece__reason">Didn't build</span>}
               {!p.ok && job.mine && (
                 <span className="piece__actions">
                   <Button size="sm" onClick={() => actions.onRetry?.(job.jobId)}>
@@ -285,7 +289,7 @@ export function ConflictCard({ objectName, property, options, canKeepBoth, onUse
       data-testid="conflict-card"
     >
       <h3 className="conflict__title">
-        Two changes to {objectName}'s {property}
+        Two changes to {objectName}'s {fieldWords(property)}
       </h3>
       <div className="conflict__options">
         {options.map((o) => (

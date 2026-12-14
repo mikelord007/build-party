@@ -84,7 +84,7 @@
 .agent-steps li { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
 .agent-step__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .agent-step__live { color: var(--status-working); animation: agent-pulse 1.4s var(--ease-in-out) infinite; }
-.agent-step__fail { color: var(--status-danger); }
+.agent-step__fail { color: var(--status-danger); margin-left: var(--space-2); }
 .agent-repairs {
   margin: 0;
   padding: var(--space-2);
@@ -99,9 +99,9 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-pill);
-  border: 1px solid currentColor;
+  /* Review P2-02: the badge inside carries its own pill; no second border around it. */
+  padding: 0;
+  border: 0;
   font-size: var(--text-2xs);
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -188,13 +188,17 @@
   color: var(--text-secondary);
 }
 .agent-progress__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+/* Review P1-11: swatch, who, what, status on one row. */
 .agent-progress__row {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px var(--space-2);
+  grid-template-columns: 20px auto minmax(0, 1fr) auto;
   align-items: center;
+  column-gap: var(--space-2);
+  row-gap: 2px;
+  min-height: 32px;
   font-size: var(--text-sm);
 }
+.agent-progress__status { display: inline-flex; align-items: center; gap: var(--space-2); justify-self: end; white-space: nowrap; }
 .agent-progress__row .agent-bar { grid-column: 1 / -1; }
 .agent-progress__who { font-weight: 600; white-space: nowrap; }
 .agent-progress__what { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -310,3 +314,23 @@
 .agent-clarify__form { display: flex; gap: var(--space-2); }
 .agent-clarify__form input { flex: 1; min-width: 0; }
 .agent-anchored, .agent-clarify { pointer-events: auto; }
+
+/* Review P1-10: the clarification card sits in the conversation, directly above the prompt bar,
+   full conversation width. */
+.hud-conv .agent-clarify {
+  position: static;
+  width: 100%;
+  right: auto;
+  top: auto;
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  backdrop-filter: none;
+  box-shadow: var(--shadow-2);
+}
+.agent-notice--info {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}

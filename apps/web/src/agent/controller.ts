@@ -16,9 +16,11 @@ import { AgentApi, AgentApiError, refusalCopy } from "./api";
 import { boxCentre, freezeForSubmit, sanitiseBox, targetArea, unionBoxes } from "./freeze";
 import { ACTIVE, type JobModel, RUNNING, applyEvent, applyProgress, applySummary, applyView, currentLabel, emptyModel, labelSource, noteShown, uiState } from "./model";
 import type { AgentEvent, AgentUsage, Box, JobProvider, JobSummary, OwnJob, PublicJob, SubmitRequest, ThreadMessage } from "./types";
-import { highCostEstimateOf } from "../branching/api"; // branching: high-cost confirmation
+import { branchingApi, highCostEstimateOf } from "../branching/api"; // branching: high-cost confirmation, alternatives
 import { askHighCost, DECLINED_COPY } from "../branching/highCost";
-import { flyToBounds } from "../branching/cameraFly";
+import { frameBuild } from "./frameResult";
+import { estimateFromMessage } from "./failureCopy";
+import type { HighCostEstimate } from "../branching/api";
 import { effectiveReducedMotion, settingsStore } from "../lib/settings";
 
 export interface PendingPrompt {
@@ -88,6 +90,9 @@ export class AgentController {
   private lastSummaries = "";
   private lastArea = "";
   private lastCandidates = "";
+  /** Set by the My agent transcript while it is on screen (its job cards carry the news). */
+  transcriptVisible = false;
+  private lastAltPoll = 0;
 
   constructor(
     readonly net: NetSession,
@@ -284,7 +289,10 @@ export class AgentController {
           const label = this.store.get().jobs[e.jobId]?.label ?? m.label;
           const what = label === emptyModel("", "", true).label ? "" : `: ${label}`;
           announce(`Done${what}.`);
-          toast(`Your agent finished${what}.`, { label: "Show me", run: () => this.focus(e.jobId) }, 8000);
+          // The open transcript already shows this job's card: no toast on top of it (review P1-06).
+          if (!this.transcriptVisible) toast(`Your agent finished${what}.`, { label: "Show me", run: () => this.focus(e.jobId) }, 8000);
+          // Frame the new build so the camera never ends up inside it (review P0-02).
+          this.frameWhenVisible(e.jobId);
         });
       void this.refreshUsage();
     }
@@ -331,6 +339,23 @@ export class AgentController {
       this.lastArea = ak;
       this.net.setWorkArea(area);
     }
+    // Alternatives a job started stay "Pick one" until the set is chosen or discarded.
+    const now = Date.now();
+    if (now - this.lastAltPoll > 3000) {
+      this.lastAltPoll = now;
+      for (const j of this.myJobs()) {
+        const alt = j.alternatives;
+        if (!alt || alt.status !== "open") continue;
+        void branchingApi
+          .alternativeSet(alt.setId)
+          .then((set) => {
+            const status = set.status === "chosen" ? "chosen" : set.status === "discarded" ? "discarded" : set.status === "failed" ? "failed" : "open";
+            if (status !== "open") this.upsert(j.jobId, j.creatorId, (x) => (x.alternatives ? { ...x, alternatives: { ...x.alternatives, status, count: set.variants.length || x.alternatives.count } } : x));
+            else if (set.variants.length && set.variants.length !== alt.count) this.upsert(j.jobId, j.creatorId, (x) => (x.alternatives ? { ...x, alternatives: { ...x.alternatives, count: set.variants.length } } : x));
+          })
+          .catch(() => undefined);
+      }
+    }
     const cands = this.candidateHighlights();
     const ck = JSON.stringify(cands);
     if (ck !== this.lastCandidates) {
@@ -375,9 +400,11 @@ export class AgentController {
     const meRow = this.net.personOf(this.me);
     for (const j of this.myJobs()) {
       if (!(RUNNING.includes(j.status) || j.status === "preview")) continue;
+      // A question has one status line (the feed) and its candidate tags; no area label too.
+      if (uiState(j) === "needs-input") continue;
       const box = this.jobArea(j);
       if (!box) continue;
-      out.push({ id: `mine-${j.jobId}`, jobId: j.jobId, userId: this.me, mine: true, name: "Your agent", slot: meRow.slot, colour: `var(--player-${meRow.slot})`, label: currentLabel(j), box, running: RUNNING.includes(j.status) });
+      out.push({ id: `mine-${j.jobId}`, jobId: j.jobId, userId: this.me, mine: true, name: "Your agent", slot: meRow.slot, colour: `var(--player-${meRow.slot})`, label: uiState(j) === "needs-input" ? j.label : currentLabel(j), box, running: RUNNING.includes(j.status) });
     }
     const jobs = Object.values(this.store.get().jobs);
     for (const { userId, area } of this.net.remoteWorkAreas()) {
@@ -535,6 +562,8 @@ export class AgentController {
   async retry(jobId: string): Promise<string | null> {
     const m = this.store.get().jobs[jobId];
     if (!m) return null;
+    // The plan stopped at the high-cost gate: show the estimate, then rerun it confirmed (same job).
+    if (m.status === "failed" && m.error?.code === "highCostConfirmationRequired") return this.retryConfirmed(m);
     const retryable = m.status === "conflict" || (m.status === "failed" && m.error?.retryable === true && (m.own ? m.own.retryCount < m.own.maxRetries : true));
     if (retryable) {
       try {
@@ -555,6 +584,29 @@ export class AgentController {
     const next = await this.submit((own as OwnJob).prompt, [], { selection: (own as OwnJob).selection, ...((own as OwnJob).groupId ? { groupId: (own as OwnJob).groupId! } : {}) });
     if (next) this.upsert(jobId, m.creatorId, (x) => ({ ...x, retriedAs: next }));
     return next;
+  }
+
+  /** Retry a job that failed with highCostConfirmationRequired, after the player confirms the cost. */
+  private async retryConfirmed(m: JobModel): Promise<string | null> {
+    const fromMsg = m.error ? estimateFromMessage(m.error.message) : null;
+    const estimate: HighCostEstimate = { ...(m.highCost ?? {}), generations: m.highCost?.generations || fromMsg?.generations || 0, estimatedUsd: m.highCost?.estimatedUsd || fromMsg?.estimatedUsd || 0 };
+    const what = m.own?.prompt ?? m.label;
+    if (!(await askHighCost(estimate, what))) {
+      this.set((s) => ({ ...s, notice: { kind: "info", text: DECLINED_COPY, at: Date.now() } }));
+      announce(DECLINED_COPY);
+      return null;
+    }
+    try {
+      const j = await this.api.retry(m.jobId, { confirmHighCost: true });
+      this.upsert(m.jobId, m.creatorId, (x) => ({ ...applyView(applyProgress(x, { status: j.status, progress: j.progress, steps: j.steps, operationIds: j.operationIds }), j), highCost: null }));
+      void this.follow(m.jobId);
+      announce("Going ahead.");
+      return m.jobId;
+    } catch (e) {
+      this.refused(e);
+      void this.refreshJob(m.jobId);
+      return null;
+    }
   }
 
   async answer(jobId: string, text: string, entityId?: string): Promise<void> {
@@ -636,12 +688,29 @@ export class AgentController {
     announce(text);
   }
 
-  /** "Show me": turn the camera to the result (instant under reduced motion, see WorldView). */
-  focus(jobId: string): void {
+  /** "Show me": frame the result (1.6 x its radius, 25 degrees up; instant under reduced motion). */
+  focus(jobId: string): boolean {
+    const m = this.store.get().jobs[jobId];
+    if (!m) return false;
+    const b = this.resultBox(m);
+    if (!b) return false;
+    const goal = frameBuild(this.view, b, { reducedMotion: effectiveReducedMotion(settingsStore.get()) });
+    if (!goal) this.view.camera.frame(boxCentre(b) as [number, number, number]);
+    return true;
+  }
+
+  /** Frame a just-applied job once its pieces are in the local world (the commit can trail "done"). */
+  private frameWhenVisible(jobId: string, tries = 0): void {
+    if (this.disposed) return;
     const m = this.store.get().jobs[jobId];
     if (!m) return;
-    const b = this.resultBox(m);
-    if (b) flyToBounds(this.view, b, { reducedMotion: effectiveReducedMotion(settingsStore.get()) }); // branching: smooth framing
+    const ids = m.done?.roots ?? [];
+    const ready = ids.length > 0 && ids.every((id) => this.entityBox(id));
+    if (ready || tries >= 8) {
+      if (ready || m.focus) this.focus(jobId);
+      return;
+    }
+    setTimeout(() => this.frameWhenVisible(jobId, tries + 1), 250);
   }
 
   // ------------------------------------------------------------------------------------ debug

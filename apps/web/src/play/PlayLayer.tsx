@@ -10,7 +10,7 @@ import type { WorldCtx } from "../world/hud";
 import { useStore } from "../lib/store";
 import { announce } from "../lib/announcer";
 import { effectiveReducedMotion, settingsStore } from "../lib/settings";
-import { Button, Swatch, Switch, cx, toast } from "../ui/primitives";
+import { Button, Swatch, Switch, clearToasts, cx, toast } from "../ui/primitives";
 import { type GameplayClient, type PlayState, gameplayOf } from "./client";
 import { type Objective, formatClock, formatRaceTime, headlineOf, isRanked, modeLabel, objectiveLine, objectiveOf, ordinal, progressOf, sortScores } from "./rules";
 import type { ScoreView } from "./roomView";
@@ -123,7 +123,7 @@ function PlayLayerInner({ ctx, client }: { ctx: WorldCtx; client: GameplayClient
       <RoundPanel client={client} ps={ps} ctx={ctx} canStart={canStart} isOwner={role === "owner"} objective={objective} mode={hud.mode} />
       {ps.riding && <MountBar client={client} ps={ps} touch={hud.touch} />}
       {!ps.riding && hud.flying && hud.touch && <HoverToggle client={client} />}
-      {ps.prompt && !spectator && <InteractPrompt client={client} ps={ps} touch={hud.touch} />}
+      {ps.prompt && !spectator && <InteractPrompt client={client} ps={ps} touch={hud.touch} build={hud.mode === "build"} />}
       {ps.inventory.length > 0 && <Inventory items={ps.inventory} />}
       {ps.effects.length > 0 && <Effects effects={ps.effects} reduced={reduced} />}
       {spectator && <SpectatorBar client={client} ctx={ctx} />}
@@ -190,7 +190,7 @@ function ObjectiveBanner({ client, ps, objective, me }: { client: GameplayClient
             {rank} of {total}
           </span>
         )}
-        {left >= 0 && (
+        {left >= 0 && ps.round.stage !== "countdown" && (
           <span className={cx("play-objective__timer mono", urgent && "is-urgent")} data-testid="round-timer" aria-label={`${Math.ceil(left / 1000)} seconds left`}>
             {formatClock(left)}
           </span>
@@ -349,6 +349,8 @@ function ResultsCard({ client, ps, ctx, canStart, reduced }: { client: GameplayC
   const podium = [res.rows[1], res.rows[0], res.rows[2]];
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // Results replace the round's chatter: a "+100 coins!" toast must not sit over the table.
+    clearToasts();
     ref.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     announce(headline);
   }, [headline]);
@@ -376,12 +378,14 @@ function ResultsCard({ client, ps, ctx, canStart, reduced }: { client: GameplayC
         </div>
         <table className="results__table" data-testid="results-table">
           <caption className="sr-only">Final standings</caption>
-          <thead className="sr-only">
+          <thead className="results__head">
             <tr>
               <th scope="col">Place</th>
               <th scope="col">Player</th>
-              <th scope="col">Points</th>
-              <th scope="col">Detail</th>
+              <th scope="col" className="results__score">Score</th>
+              <th scope="col">
+                <span className="sr-only">Detail</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -391,7 +395,7 @@ function ResultsCard({ client, ps, ctx, canStart, reduced }: { client: GameplayC
                 <td>
                   <Swatch slot={r.slot} size={18} /> {r.name}
                 </td>
-                <td className="mono">{r.score}</td>
+                <td className="mono results__score">{r.score}</td>
                 <td className="muted">{r.stat}</td>
               </tr>
             ))}
@@ -429,8 +433,19 @@ function ResultsCard({ client, ps, ctx, canStart, reduced }: { client: GameplayC
 
 // ============================================================================================ prompt / mount
 
-function InteractPrompt({ client, ps, touch }: { client: GameplayClient; ps: PlayState; touch: boolean }) {
+function InteractPrompt({ client, ps, touch, build }: { client: GameplayClient; ps: PlayState; touch: boolean; build: boolean }) {
   const p = ps.prompt!;
+  // Review P2-15: in Build the key does nothing useful, so the prompt is a hint, not a button.
+  if (build)
+    return (
+      <div className="play-prompt" data-testid="interact-prompt" data-target={p.id} data-kind={p.kind} data-build="true">
+        <span className="play-prompt__btn play-prompt__hint glass">
+          <span className="play-prompt__text" data-testid="interact-text">
+            Play to {p.text.charAt(0).toLowerCase()}{p.text.slice(1)}
+          </span>
+        </span>
+      </div>
+    );
   return (
     <div className="play-prompt" data-testid="interact-prompt" data-target={p.id} data-kind={p.kind}>
       <button type="button" className={cx("play-prompt__btn glass", p.disabled && "is-disabled")} aria-disabled={p.disabled} onClick={() => client.interact()} aria-label={touch ? `Use: ${p.text.toLowerCase()}` : `${p.text} (E)`} data-testid="interact-button">

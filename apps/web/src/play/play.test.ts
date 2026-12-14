@@ -17,7 +17,7 @@ describe("objectives and rule copy", () => {
     const o = objectiveOf(s);
     expect(o.goal).toBe("Open 5 chests");
     expect(o.rule).toBe("First to 5 wins");
-    expect(objectiveLine(o)).toBe("Open 5 chests. First to 5 wins. Everyone has their own");
+    expect(objectiveLine(o)).toBe("Open 5 chests. First to 5 wins. Everyone has their own chests.");
     expect(progressOf(o, null, "treasureHunt")).toBe("0 / 5");
     expect(progressOf(o, score("u", { score: 300 }), "treasureHunt")).toBe("3 / 5");
     // Built-in chests without a coins param give the built-in default (100).

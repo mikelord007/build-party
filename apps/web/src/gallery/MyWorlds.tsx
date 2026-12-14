@@ -20,6 +20,8 @@ interface Tile {
   meta: string;
   href: string;
   revision: number | null;
+  /** The world's latest picture, when the server lists one. */
+  cover: string | null;
   published: ReleaseDto["visibility"] | null;
   local: boolean;
 }
@@ -36,12 +38,13 @@ function toTiles(worlds: WorldSummary[], published: Map<string, ReleaseDto["visi
     meta: w.role === "owner" ? "Yours" : `By ${w.ownerName}`,
     href: `/w/${encodeURIComponent(w.worldId)}`,
     revision: w.headRevision,
+    cover: w.thumbnail?.url ?? null,
     published: published.get(w.worldId) ?? null,
     local: false,
   }));
   const sandbox: Tile[] = loadRecent()
     .filter((w) => w.id === "wld_sandbox")
-    .map((w) => ({ id: w.id, title: w.title, at: w.editedAt, meta: "Local sandbox", href: "/sandbox", revision: null, published: null, local: true }));
+    .map((w) => ({ id: w.id, title: w.title, at: w.editedAt, meta: "Local sandbox", href: "/sandbox", revision: null, cover: null, published: null, local: true }));
   return [...server, ...sandbox].sort((a, b) => (Number.isFinite(b.at) ? b.at : 0) - (Number.isFinite(a.at) ? a.at : 0));
 }
 
@@ -95,14 +98,14 @@ export function MyWorlds() {
               <li key={w.id}>
                 <Link className="tile gal-tile" href={w.href} aria-label={label} data-testid="my-world" data-world-id={w.id}>
                   <span className="gal-tile__thumb">
-                    <Cover seed={w.id} title={w.title} />
+                    <Cover seed={w.id} title={w.title} url={w.cover} />
                     {w.published && <span className="live-badge gal-tile__pub">{VIS_WORD[w.published]}</span>}
                   </span>
                   <span className="tile__title">{w.title}</span>
                   {opened && <span className="tile__meta">Opened {opened}</span>}
                   <span className="tile__meta">
                     {w.meta}
-                    {w.revision !== null && w.revision > 0 && <> · Revision {w.revision}</>}
+                    {w.revision !== null && w.revision > 0 && <> · Version {w.revision}</>}
                     {w.local && (
                       <>
                         {" "}

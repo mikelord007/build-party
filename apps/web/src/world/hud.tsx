@@ -31,7 +31,7 @@ import { AvatarPreviewCanvas, OptionGroup } from "../routes/JoinCard";
 import { BODY_OPTIONS, FACE_OPTIONS, HAT_OPTIONS, randomLook } from "../lib/identity";
 import { type HudState, type Message, feedVisible, promptEscape, savedLine } from "./hudStore";
 // agent UI (apps/web/src/agent)
-import { AgentFeedRows, AgentNotices, AgentProgress, AgentTranscript, AgentWorldLayer, useAgent, useAgentFeed, useAgentPrompt, useJobAnnouncements } from "../agent/ui";
+import { AgentClarify, AgentFeedRows, AgentNotices, AgentProgress, AgentTranscript, AgentWorldLayer, useAgent, useAgentFeed, useAgentPrompt, useAgentState, useJobAnnouncements } from "../agent/ui";
 import { LiveBehind } from "../agent/behind";
 import { TerrainBrush } from "../agent/terrainBrush";
 import { PlayLayer } from "../play/PlayLayer"; // gameplay HUD (src/play)
@@ -52,6 +52,8 @@ export interface WorldCtx {
 }
 
 const EDIT_ROLES: readonly Role[] = ["owner", "builder"];
+/** Panels that dock as a side sheet (the centre column moves out of their way, review P1-05). */
+const SHEET_PANELS: readonly NonNullable<HudState["panel"]>[] = ["settings", "inspector", "find", "look", "history", "behind"];
 
 /** The live role: the room's (it can change mid-session) or the sandbox person's. */
 function useRole(ctx: WorldCtx): Role {
@@ -253,12 +255,40 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
     o.el = el;
     o.ro = null;
     if (!root || !el || typeof ResizeObserver === "undefined") return;
-    const apply = () => root.style.setProperty("--conv-h", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    const apply = () => {
+      const h = `${Math.ceil(el.getBoundingClientRect().height)}px`;
+      root.style.setProperty("--conv-h", h);
+      // The toast lives outside the HUD: it reads the conversation height from the root (review P1-06).
+      document.documentElement.style.setProperty("--hud-conv-height", h);
+    };
     apply();
     o.ro = new ResizeObserver(apply);
     o.ro.observe(el);
   });
   useEffect(() => () => convObserved.current.ro?.disconnect(), []);
+  // Toasts sit below the round banner in Play (review P1-06).
+  useEffect(() => {
+    document.documentElement.dataset["hudMode"] = hud.mode;
+    return () => {
+      delete document.documentElement.dataset["hudMode"];
+      document.documentElement.style.removeProperty("--hud-conv-height");
+    };
+  }, [hud.mode]);
+  // Name labels that fall under the conversation would show through it (review P2-16).
+  useEffect(() => {
+    let n = 0;
+    return view.events.on("frame", () => {
+      if (++n % 3) return;
+      const conv = hudRef.current?.querySelector(".hud-conv:not(.hud-conv--collapsed)");
+      const boxes = conv ? [...conv.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0) : [];
+      document.querySelectorAll<HTMLElement>(".bp-label").forEach((l) => {
+        const r = l.getBoundingClientRect();
+        const under = boxes.some((b) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom);
+        const v = under ? "hidden" : "";
+        if (l.style.visibility !== v) l.style.visibility = v;
+      });
+    });
+  }, [view]);
 
   if (hud.hudHidden)
     return (
@@ -270,7 +300,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
     );
 
   return (
-    <div ref={hudRef} className={cx("hud", gizmo.active && "is-dragging")} data-testid="hud" data-context={inputCtx}>
+    <div ref={hudRef} className={cx("hud", gizmo.active && "is-dragging", hud.panel && SHEET_PANELS.includes(hud.panel) && "has-sheet")} style={hud.panel && SHEET_PANELS.includes(hud.panel) ? ({ "--sheet-open-width": hud.panel === "history" || hud.panel === "behind" ? "440px" : "360px" } as CSSProperties) : undefined} data-testid="hud" data-context={inputCtx} data-mode={hud.mode}>
       <IdentityGroup ctx={ctx} hud={hud} set={set} />
       <div className="hud-top-centre">
         <ModeSwitch mode={hud.mode} onChange={setMode} canBuild={EDIT_ROLES.includes(role)} />
@@ -280,7 +310,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
           </div>
         )}
       </div>
-      <PartyGroup ctx={ctx} set={set} />
+      <PartyGroup ctx={ctx} set={set} mode={hud.mode} sheetOpen={!!hud.panel} />
       {hud.mode === "build" && <Feed hud={hud} set={set} agentRows={<AgentFeedRows rows={agentRows.slice(0, 3)} />} />}
       {agent && <AgentWorldLayer ctx={ctx} agent={agent} />}
       <Conversation ctx={ctx} hud={hud} set={set} promptRef={promptRef} onSent={setLastContext} />
@@ -437,6 +467,7 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
         {ctx.worldName}
       </span>
       <ProvenanceBadge ctx={ctx} />
+      <CompactProvenance ctx={ctx} onOpen={panel("behind")} />
       {ctx.session.net ? (
         <NetSaved ctx={ctx} onOpen={panel("history")} />
       ) : (
@@ -467,8 +498,10 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
           }}
           data-testid="menu"
         >
-          <div className="menu__head" aria-hidden="true">
-            <img src="/brand/symbol.svg" alt="" width={24} height={24} /> Build Party {ctx.session.net ? <ProvenanceBadge ctx={ctx} /> : <Badge kind="local">Local mode</Badge>}
+          <div className="menu__head">
+            <img src="/brand/symbol.svg" alt="" width={24} height={24} />
+            <span className="menu__brand">Build Party</span>
+            <span className="menu__badges">{ctx.session.net ? <ProvenanceBadge ctx={ctx} /> : <Badge kind="local">Local mode</Badge>}</span>
           </div>
           {item("Home", () => navigate("/"))}
           <hr />
@@ -477,6 +510,8 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
           {item("Fork World", branchingMenu(ctx).fork ?? needsServer("Fork World"))}
           {branchingMenu(ctx).import && item("Bring to my world…", branchingMenu(ctx).import!)}
           {role === "owner" && item("Publish", panel("publish"))}
+          {hud.mode === "play" && item("Share", panel("share"))}
+          {hud.mode === "play" && item(settingsStore.get().muted ? "Unmute sound" : "Mute sound", () => updateSettings({ muted: !settingsStore.get().muted }))}
           <hr />
           {item("Your look", panel("look"))}
           {item("Controls", () => set((s) => ({ ...s, controlsOpen: true })))}
@@ -498,10 +533,26 @@ function ProvenanceBadge({ ctx }: { ctx: WorldCtx }) {
   const title = [st ? `Storage: ${st.label}` : null, ai ? `Agent: ${ai.label}${ai.fixture ? " (fixture)" : ""}` : null].filter(Boolean).join(" · ");
   return (
     // Short labels keep the identity group clear of the centred mode switch; the title carries detail.
-    <span title={title} aria-label={title} role="note" data-testid="provenance">
+    <span className="provenance" title={title} aria-label={title} role="note" data-testid="provenance">
       <Badge kind={st?.cloud ? "cloud" : "local"}>{st?.cloud ? "Cloud" : "Local"}</Badge>
       {ai?.fixture && <Badge kind="fixture">Fixture AI</Badge>}
     </span>
+  );
+}
+
+/**
+ * Phone layout (<= 599 px): one combined LOCAL badge after the world name that opens Behind the
+ * world, so local and fixture modes stay labelled (review P1-04). Hidden on wider screens by CSS.
+ */
+function CompactProvenance({ ctx, onOpen }: { ctx: WorldCtx; onOpen: () => void }) {
+  const st = ctx.config?.provenance.storage;
+  const ai = ctx.config?.provenance.ai;
+  if (ctx.session.net && st?.cloud && !ai?.fixture) return null;
+  const detail = !ctx.session.net ? "Local sandbox" : [st && !st.cloud ? "Local storage" : null, ai?.fixture ? "fixture AI (no model)" : null].filter(Boolean).join(", ");
+  return (
+    <button type="button" className="provenance-compact" onClick={onOpen} aria-label={`LOCAL: ${detail}. Open Behind the world`} data-testid="provenance-compact">
+      <Badge kind="local">Local</Badge>
+    </button>
   );
 }
 
@@ -539,10 +590,45 @@ function ModeSwitch({ mode, onChange, canBuild }: { mode: "build" | "play"; onCh
   );
 }
 
-function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
+function PartyGroup({ ctx, set, mode, sheetOpen }: { ctx: WorldCtx; set: SetHud; mode: "build" | "play"; sheetOpen: boolean }) {
   const settings = useStore(settingsStore);
   const [people, setPeople] = useState<{ id: string; name: string; slot: number; demo: boolean; pos: Vec3 | null }[]>([]);
-  const [open, setOpen] = useState(false);
+  const [open, setOpenRaw] = useState(false);
+  const countBtn = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  // Review P1-13: Escape, an outside press or any dialog / sheet opening closes it; focus returns to the count.
+  const setOpen = (v: boolean | ((o: boolean) => boolean)) => setOpenRaw(v);
+  const closePop = (refocus: boolean) => {
+    setOpenRaw(false);
+    if (refocus) countBtn.current?.focus();
+  };
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      if (!pop.current?.contains(e.target as Node) && !countBtn.current?.contains(e.target as Node)) closePop(false);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closePop(true);
+      }
+    };
+    // A dialog (scrim) or sheet appearing anywhere closes the popover.
+    const mo = new MutationObserver(() => {
+      if (document.querySelector(".scrim, .sheet, .btw-dock")) closePop(false);
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("pointerdown", away, true);
+    document.addEventListener("keydown", esc, true);
+    return () => {
+      mo.disconnect();
+      document.removeEventListener("pointerdown", away, true);
+      document.removeEventListener("keydown", esc, true);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (sheetOpen) setOpenRaw(false);
+  }, [sheetOpen]);
   const net = ctx.session.net;
   useEffect(() => {
     const read = () => {
@@ -560,7 +646,7 @@ function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
   }, [ctx, net]);
   return (
     <div className="hud-group hud-party glass">
-      <button type="button" className="people-stack" aria-label={`${people.length} ${people.length === 1 ? "person" : "people"} here`} onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid="people-count" data-count={people.length}>
+      <button ref={countBtn} type="button" className="people-stack" aria-label={`${people.length} ${people.length === 1 ? "person" : "people"} here`} onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid="people-count" data-count={people.length}>
         {people.slice(0, 4).map((p) => (
           <span key={p.id} className="people-stack__circle" style={{ background: `var(--player-${p.slot})`, color: `var(--player-${p.slot}-on)` }} aria-hidden="true">
             {p.name.slice(0, 1).toUpperCase()}
@@ -569,9 +655,9 @@ function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
         {people.length > 4 && <span className="people-stack__more">+{people.length - 4}</span>}
       </button>
       {open && (
-        <div className="popover people-pop" role="dialog" aria-label="People here" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+        <div ref={pop} className="popover people-pop" role="dialog" aria-label="People here">
           {net ? (
-            <p className="note">Everyone in this world right now.</p>
+            <p className="people-pop__caption">Everyone in this world right now.</p>
           ) : (
             <p className="note">
               <Badge kind="local">Local</Badge> Single-player sandbox. The others are demo bots running in this tab, not people.
@@ -599,11 +685,20 @@ function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
               </li>
             ))}
           </ul>
-          <Button size="sm" onClick={() => set((s) => ({ ...s, panel: "share" }))}>
+          <Button
+            size="sm"
+            onClick={() => {
+              setOpen(false);
+              set((s) => ({ ...s, panel: "share" }));
+            }}
+          >
             Invite people
           </Button>
         </div>
       )}
+      {/* Review P1-17: in Play only the people count stays here; Share, sound and settings are in the menu. */}
+      {mode === "build" && (
+      <>
       <Button variant="primary" size="sm" className="share-btn" onClick={() => set((s) => ({ ...s, panel: "share" }))} aria-label="Share" data-testid="share">
         <Icon.Share size={18} />
         <span className="share-btn__text">Share</span>
@@ -614,6 +709,8 @@ function PartyGroup({ ctx, set }: { ctx: WorldCtx; set: SetHud }) {
       <IconButton label="Settings" onClick={() => set((s) => ({ ...s, panel: "settings" }))} className="hide-compact" data-testid="open-settings">
         <Icon.Settings />
       </IconButton>
+      </>
+      )}
     </div>
   );
 }
@@ -704,6 +801,7 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
   // agent UI: real jobs for shared worlds (the sandbox keeps its local placeholder below)
   const agent = useAgent(ctx);
   const agentPrompt = useAgentPrompt(agent);
+  const agentHasJobs = useAgentHasJobs(agent);
   const recall = useRef(-1);
   const agentBlocked = tab === "agent" && !!agent && !!agentPrompt.disabled;
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -788,7 +886,8 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
       </div>
     );
 
-  const placeholder = tab === "agent" && agentPrompt.adjusting ? "What should change? Wider, stone instead of wood, turn it around…" : tab === "agent" ? (hud.targets.length ? "Tell your agent what to build…" : "What should we build first?") : "Say something to everyone…";
+  const firstBuild = ctx.session.world.worldState.revision <= 1 && !agentHasJobs;
+  const placeholder = tab === "agent" && agentPrompt.adjusting ? "What should change? Wider, stone instead of wood, turn it around…" : tab === "agent" ? (firstBuild && !hud.targets.length ? "What should we build first?" : "Tell your agent what to build…") : "Say something to everyone…";
   return (
     <section className="hud-conv" aria-label="Conversation" style={playerStyle(slot)}>
       {hud.coach && tab === "agent" && (
@@ -799,6 +898,7 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
           </IconButton>
         </div>
       )}
+      {hud.mode === "build" && agent && <AgentClarify agent={agent} />}
       <div className="conv-tabs glass" role="tablist" aria-label="Conversation">
         {(hud.mode === "build" ? (["agent", "team", "progress"] as const) : (["team", "progress"] as const)).map((t) => (
           <button
@@ -894,6 +994,13 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
   );
 }
 
+/** Whether this player has asked their agent for anything in this world yet. */
+function useAgentHasJobs(agent: ReturnType<typeof useAgent>): boolean {
+  const s = useAgentState(agent ?? NO_AGENT) as { jobs?: Record<string, { mine: boolean }> };
+  return Object.values(s.jobs ?? {}).some((j) => j.mine);
+}
+const NO_AGENT = { store: createStore({ jobs: {} }) } as never;
+
 // ===================================================================================== tool rail
 
 function ToolRail({ ctx, hud, gizmoMode, set }: { ctx: WorldCtx; hud: HudState; gizmoMode: GizmoMode; set: SetHud }) {
@@ -968,7 +1075,7 @@ function ToolRail({ ctx, hud, gizmoMode, set }: { ctx: WorldCtx; hud: HudState; 
             setSnap(on);
           }}
         >
-          <Icon.Magnet />
+          <Icon.Magnet size={24} />
         </IconButton>
         <IconButton label="Find something in this world" shortcut="Ctrl+F" tipSide="left" onClick={() => set((s) => ({ ...s, panel: "find" }))}>
           <Icon.Find />

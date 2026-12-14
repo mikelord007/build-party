@@ -1,5 +1,6 @@
 /** Shared UI building blocks (spec 0.5): buttons, icon buttons with tooltips, swatches, badges, sheets, dialogs, toasts, switches. */
-import { type ButtonHTMLAttributes, type CSSProperties, type ReactNode, forwardRef, useEffect, useId, useRef, useState } from "react";
+import { type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type RefObject, forwardRef, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Role } from "@buildparty/protocol";
 import { createStore, useStore } from "../lib/store";
 import { dialogOpened } from "../lib/focus";
@@ -164,19 +165,59 @@ export function Segmented<T extends string>({ label, value, options, onChange, t
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
-/** Registers as an open dialog with the focus manager, returns focus on close, Escape closes. */
-function useOverlay(onClose: () => void, trap: boolean) {
+/**
+ * Open overlays (dialogs and sheets), oldest first. Only the topmost one answers Escape and traps
+ * Tab, so a dialog opened from another dialog (or from a sheet) closes alone. While a modal dialog
+ * is on top, the overlays under it are `inert` (no pointer, focus or screen-reader access).
+ */
+interface OverlayEntry {
+  id: number;
+  modal: boolean;
+  root: () => HTMLElement | null;
+}
+const overlayStack: OverlayEntry[] = [];
+let overlaySeq = 0;
+
+function syncInert(): void {
+  const top = overlayStack[overlayStack.length - 1];
+  for (const o of overlayStack) {
+    const el = o.root();
+    if (!el) continue;
+    const inert = !!top && top !== o && top.modal;
+    if (inert) el.setAttribute("inert", "");
+    else el.removeAttribute("inert");
+  }
+}
+
+/** How many overlays are open under this one (0 for the bottom one). */
+function overlayDepth(id: number): number {
+  const i = overlayStack.findIndex((o) => o.id === id);
+  return i < 0 ? overlayStack.length : i;
+}
+
+/** Registers as an open dialog with the focus manager, returns focus on close, Escape closes (topmost only). */
+function useOverlay(onClose: () => void, trap: boolean, rootRef?: RefObject<HTMLElement | null>) {
   const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const [id] = useState(() => ++overlaySeq);
+  // Depth at first render (for stacking a nested dialog's scrim above the one under it).
+  const [depth] = useState(() => overlayStack.length);
   useEffect(() => {
     const release = dialogOpened();
     const previous = document.activeElement as HTMLElement | null;
     const el = ref.current;
+    const entry: OverlayEntry = { id, modal: trap, root: () => rootRef?.current ?? ref.current };
+    overlayStack.push(entry);
+    syncInert();
+    const isTop = () => overlayStack[overlayStack.length - 1] === entry;
     const first = el?.querySelector<HTMLElement>("[data-autofocus]") ?? el?.querySelector<HTMLElement>(FOCUSABLE);
     (first ?? el)?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if (!isTop()) return;
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        closeRef.current();
       } else if (trap && e.key === "Tab" && el) {
         const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
         if (!items.length) return;
@@ -190,19 +231,33 @@ function useOverlay(onClose: () => void, trap: boolean) {
         }
       }
     };
+    // A modal on top also answers Escape when focus fell outside every overlay (e.g. to <body>).
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !trap || !isTop() || e.defaultPrevented) return;
+      const t = e.target as Element | null;
+      if (t && t !== document.body && t.closest?.('[role="dialog"]')) return;
+      e.stopPropagation();
+      closeRef.current();
+    };
     el?.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onDocKey);
     return () => {
       el?.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onDocKey);
+      const i = overlayStack.indexOf(entry);
+      if (i >= 0) overlayStack.splice(i, 1);
+      entry.root()?.removeAttribute("inert");
+      syncInert();
       release();
-      if (previous && document.contains(previous)) previous.focus();
+      if (previous && document.contains(previous) && !previous.closest("[inert]")) previous.focus();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return ref;
+  return { ref, depth: Math.min(depth, overlayDepth(id)) };
 }
 
 export function Sheet({ title, onClose, children, testId, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; testId?: string; wide?: boolean }) {
-  const ref = useOverlay(onClose, false);
+  const { ref } = useOverlay(onClose, false);
   const id = useId();
   return (
     <div ref={ref} className={cx("sheet", wide && "sheet--wide")} role="dialog" aria-modal="false" aria-labelledby={id} tabIndex={-1} data-testid={testId}>
@@ -221,10 +276,19 @@ export function Sheet({ title, onClose, children, testId, wide }: { title: React
 }
 
 export function Dialog({ title, onClose, children, testId, wide, paper }: { title: ReactNode; onClose: () => void; children: ReactNode; testId?: string; wide?: boolean; paper?: boolean }) {
-  const ref = useOverlay(onClose, true);
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const { ref, depth } = useOverlay(onClose, true, scrimRef);
   const id = useId();
-  return (
-    <div className="scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+  // Portalled to <body>: a dialog opened from a glass panel or another dialog is never clipped by
+  // its opener's stacking context, and a nested one stacks above the one it came from.
+  const node = (
+    <div
+      ref={scrimRef}
+      className="scrim"
+      style={depth > 0 ? { zIndex: `calc(var(--z-scrim) + ${depth * 2})` } : undefined}
+      data-depth={depth > 0 ? depth : undefined}
+      onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+    >
       <div ref={ref} className={cx("dialog", wide && "dialog--wide")} role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1} data-testid={testId} data-surface={paper ? "paper" : undefined}>
         <header className="dialog__head">
           <h2 id={id} className="dialog__title">
@@ -238,6 +302,7 @@ export function Dialog({ title, onClose, children, testId, wide, paper }: { titl
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(node, document.body) : node;
 }
 
 // ------------------------------------------------------------------------------------- toasts
@@ -254,6 +319,11 @@ let toastSeq = 0;
 export function toast(text: string, action?: Toast["action"], ms = 5000): void {
   const t: Toast = { id: ++toastSeq, text, action, ms };
   toastStore.set((list) => [...list, t].slice(-4));
+}
+
+/** Dismiss every toast (e.g. when round results open over a "+100 coins!" toast). */
+export function clearToasts(): void {
+  toastStore.set([]);
 }
 
 export function Toaster() {

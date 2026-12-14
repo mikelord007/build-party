@@ -7,11 +7,12 @@ import { can, type Role } from "@buildparty/protocol";
 import { type ApiClient, type InvitableRole, type InviteInfo, type Member, errorCopy } from "../lib/api";
 import { useStore } from "../lib/store";
 import { announce } from "../lib/announcer";
-import { Badge, Button, Dialog, Segmented, Swatch, cx, toast } from "../ui/primitives";
+import { Button, Dialog, Segmented, Swatch, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import type { NetSession } from "../net/session";
 import type { ConflictCard } from "../net/netWorld";
 import { slotOfColour } from "../net/look";
+import { colourName, fieldWords } from "./colourName";
 
 const ROLE_LABEL: Record<Role, string> = { owner: "Owner", builder: "Builder", player: "Player", spectator: "Watching" };
 const EXPIRY: { value: string; label: string; sec: number }[] = [
@@ -272,6 +273,7 @@ export function ConnectionBanner({ session }: { session: NetSession }) {
 // ------------------------------------------------------------------------------------ conflicts
 
 function fmt(v: unknown): string {
+  if (isHex(v)) return colourName(v);
   if (typeof v === "string") return v;
   if (typeof v === "number") return String(Math.round(v * 100) / 100);
   if (Array.isArray(v)) return v.map((x) => (typeof x === "number" ? Math.round(x * 100) / 100 : String(x))).join(", ");
@@ -296,26 +298,29 @@ export function ConflictCards({ session }: { session: NetSession }) {
       <p className="dialog__text">“{card.label}” touches something a collaborator just changed. Choose which version to keep.</p>
       {card.items.map((it, i) => {
         const theirs = it.theirAuthor ? (card.people[it.theirAuthor]?.displayName ?? session.personOf(it.theirAuthor).name) : "Someone";
+        const theirSlot = it.theirAuthor ? session.personOf(it.theirAuthor).slot : 1;
+        const mySlot = me.look.colourSlot;
+        // Review P1-20: "Tower three · colour", swatches named by colour, each bordered in its author's colour.
         return (
           <div key={i} className="conflict-row" data-testid="conflict-item">
             <p className="muted">
-              {it.name} · {it.field}
+              {it.name} · {fieldWords(String(it.field))}
             </p>
             <div className="conflict-row__choices">
               <div className="conflict-swatch" data-testid="conflict-mine">
-                {isHex(it.mine) && <span className="mat-swatch" style={{ background: it.mine }} aria-hidden="true" />}
+                {isHex(it.mine) && <span className="mat-swatch" style={{ background: it.mine, borderColor: `var(--player-${mySlot})` }} aria-hidden="true" />}
                 <span>
                   <strong>{me.name} (you)</strong>
                   <br />
-                  <span className="mono">{fmt(it.mine)}</span>
+                  <span>{fmt(it.mine)}</span>
                 </span>
               </div>
               <div className="conflict-swatch" data-testid="conflict-theirs">
-                {isHex(it.theirs) && <span className="mat-swatch" style={{ background: it.theirs }} aria-hidden="true" />}
+                {isHex(it.theirs) && <span className="mat-swatch" style={{ background: it.theirs, borderColor: `var(--player-${theirSlot})` }} aria-hidden="true" />}
                 <span>
                   <strong>{theirs}</strong>
                   <br />
-                  <span className="mono">{fmt(it.theirs)}</span>
+                  <span>{fmt(it.theirs)}</span>
                 </span>
               </div>
             </div>
@@ -338,12 +343,16 @@ export function ConflictCards({ session }: { session: NetSession }) {
       <div className="dialog__actions">
         {card.choices.includes("keepTheirs") && (
           <Button variant="secondary" onClick={() => void resolve("keepTheirs")} data-testid="conflict-keep-theirs">
-            Keep theirs
+            {(() => {
+              const a = card.items.find((x) => x.theirAuthor)?.theirAuthor;
+              const n = a ? (card.people[a]?.displayName ?? session.personOf(a).name) : null;
+              return n ? `Keep ${n}'s` : "Keep theirs";
+            })()}
           </Button>
         )}
         {card.choices.includes("keepMine") && (
-          <Button variant="primary" onClick={() => void resolve("keepMine")} data-testid="conflict-keep-mine">
-            Use mine
+          <Button variant="secondary" onClick={() => void resolve("keepMine")} data-testid="conflict-keep-mine">
+            Keep mine
           </Button>
         )}
         {!card.choices.includes("keepTheirs") && (
@@ -352,9 +361,7 @@ export function ConflictCards({ session }: { session: NetSession }) {
           </Button>
         )}
       </div>
-      <p className="muted">
-        <Badge kind="info">Shared world</Badge> Nothing is lost: both versions are in History.
-      </p>
+      <p className="muted">Nothing is lost: both versions are in History.</p>
     </Dialog>
   );
 }

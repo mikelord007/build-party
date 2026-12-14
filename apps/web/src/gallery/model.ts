@@ -30,6 +30,18 @@ export function cardLabel(card: Pick<GalleryCardDto, "title" | "creatorName" | "
   return parts.join(" ");
 }
 
+/** True when a release's "remixed from" source is a private (redacted) world: no link, no real title. */
+export function remixedFromPrivate(from: { releaseId: string | null; worldId: string | null; title: string }): boolean {
+  return (!from.releaseId && !from.worldId) || from.title.trim().toLowerCase() === "private world";
+}
+
+/** Default title for a new empty world (review P2-11): "{name}'s island", "Empty island" without a name. */
+export function emptyWorldTitle(name: string | null | undefined): string {
+  const n = (name ?? "").trim();
+  if (!n || n.toLowerCase() === "guest") return "Empty island";
+  return `${n}${/s$/i.test(n) ? "'" : "'s"} island`.slice(0, 80);
+}
+
 /** "4 seconds" style elapsed time for honest, indeterminate progress. */
 export function elapsedCopy(sec: number): string {
   const s = Math.max(0, Math.floor(sec));

@@ -7,6 +7,7 @@
 import type { JobError, JobStatus, JobStep } from "@buildparty/protocol";
 import type { JobUiState } from "../components/jobs";
 import type { AgentEvent, Box, JobProvider, JobSummary, OwnJob, PublicJob } from "./types";
+import { humanFailure } from "./failureCopy";
 
 export interface JobModel {
   jobId: string;
@@ -34,6 +35,10 @@ export interface JobModel {
   reply: string | null;
   done: { revision: number | null; roots: string[]; notes: string[] } | null;
   conflict: Record<string, unknown> | null;
+  /** The server's estimate when the plan stopped at the high-cost gate (`highCost` event). */
+  highCost: { generations: number; estimatedUsd: number; [k: string]: unknown } | null;
+  /** Alternatives the job started (held aside until the player picks one). */
+  alternatives: { setId: string; count: number; status: "open" | "chosen" | "discarded" | "failed" } | null;
   stopping: boolean;
   /** Set when Retry ran this request again as a new job (that job's id). */
   retriedAs: string | null;
@@ -72,6 +77,8 @@ export function emptyModel(jobId: string, creatorId: string, mine: boolean, now 
     reply: null,
     done: null,
     conflict: null,
+    highCost: null,
+    alternatives: null,
     stopping: false,
     retriedAs: null,
     createdAt: now,
@@ -173,7 +180,12 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
       break;
     case "step":
       if (p["status"] === "failed") next.failedSteps = [...m.failedSteps.filter((f) => f.stepId !== stepId), { stepId, code: String(p["code"] ?? ""), message: String(p["message"] ?? "") }];
-      else if (p["status"] === "done") next.failedSteps = m.failedSteps.filter((f) => f.stepId !== stepId);
+      else if (p["status"] === "done") {
+        next.failedSteps = m.failedSteps.filter((f) => f.stepId !== stepId);
+        const check = p["check"] as { test?: string; reason?: string; metrics?: Record<string, unknown> } | null | undefined;
+        const setId = check?.metrics?.["setId"];
+        if (check?.test === "alternatives" && check.reason === "started" && typeof setId === "string" && !m.alternatives) next.alternatives = { setId, count: Number(check.metrics?.["requested"]) || 0, status: "open" };
+      }
       if (next.work?.stepId === stepId) next.work = null;
       if (next.waiting?.stepId === stepId) next.waiting = null;
       break;
@@ -197,6 +209,11 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
     case "conflict":
       next.conflict = p;
       break;
+    case "highCost": {
+      const est = p["estimate"] as { generations?: unknown; estimatedUsd?: unknown } | undefined;
+      if (est && typeof est === "object") next.highCost = { ...(est as Record<string, unknown>), generations: Number(est.generations) || 0, estimatedUsd: Number(est.estimatedUsd) || 0 };
+      break;
+    }
     case "done":
       next.done = { revision: typeof p["revision"] === "number" ? (p["revision"] as number) : null, roots: (p["roots"] as string[]) ?? [], notes: (p["notes"] as string[]) ?? [] };
       next.work = null;
@@ -211,6 +228,7 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
 /** Spec 4.8 presentation state. */
 export function uiState(m: JobModel): JobUiState {
   if (m.status === "planning" && m.question && !m.answered) return "needs-input";
+  if (m.status === "applied" && m.alternatives?.status === "open") return "pick";
   if (m.status === "applied" && m.steps.some((s) => s.status === "failed" || s.status === "skipped")) return "partial";
   return m.status;
 }
@@ -223,6 +241,7 @@ export function currentLabel(m: JobModel): string {
   if (m.stopping) return "Stopping…";
   const st = uiState(m);
   if (st === "needs-input") return "Waiting for your answer";
+  if (st === "pick") return "Pick one";
   if (m.waiting && ACTIVE.includes(m.status)) return m.waiting.label;
   const active = m.steps.find((s) => s.status === "active");
   if (m.work?.label && active && m.work.stepId === active.key) return m.work.label;
@@ -253,7 +272,7 @@ export function currentLabel(m: JobModel): string {
 
 /** Where `currentLabel` came from: server text (step / work / waiting) or the fixed status vocabulary. */
 export function labelSource(m: JobModel): "waiting" | "work" | "step" | "status" {
-  if (m.stopping || uiState(m) === "needs-input") return "status";
+  if (m.stopping || uiState(m) === "needs-input" || uiState(m) === "pick") return "status";
   if (m.waiting && ACTIVE.includes(m.status)) return "waiting";
   const active = m.steps.find((s) => s.status === "active");
   if (m.work?.label && active && m.work.stepId === active.key) return "work";
@@ -270,17 +289,13 @@ export function shortState(m: JobModel): string {
   return "";
 }
 
-/** Plain failure sentence (spec 4.8 failure copy); codes stay in Behind the world. */
+/**
+ * Plain failure sentence (spec 4.8 failure copy, review P0-01): known causes map to fixed copy and
+ * the server's raw message (coordinates, entity ids) is never printed; codes stay in Behind the world.
+ */
 export function failureLine(m: JobModel): string | null {
   if (m.status !== "failed" || !m.error) return null;
-  const c = m.error.code;
-  if (c === "providerNotConfigured" || c === "ai_not_configured") return "No AI provider is set up on this server. Nothing in your world changed.";
-  if (c === "dependencyMissing") return `${m.error.message.replace(/^nothing tagged '(\w+)' exists and no job is building one$/, "There's no $1 here yet and nobody is building one")}. Nothing in your world changed.`;
-  if (c === "needsClarification") return "I still couldn't tell what to build. Try describing it differently.";
-  if (c.startsWith("check_")) return `I built it, but it didn't pass the check: ${m.error.message}`;
-  if (c === "workerLost") return "My workshop dropped out and couldn't pick the job up again. Nothing in your world changed.";
-  if (c === "permissionDenied") return "Your role can't ask the agent to change this world any more.";
-  return `That didn't work this time: ${m.error.message || "the job stopped"}. Nothing in your world changed.`;
+  return humanFailure(m.error.code, m.error.message);
 }
 
 /** Badge kind and label for the job's provider (fixture vs model, local vs cloud). */
@@ -302,7 +317,7 @@ export function noteShown(m: JobModel, label: string): JobModel {
 /** Group for the Progress tab (spec 3.6). */
 export function progressGroup(m: JobModel): "Running" | "Waiting for review" | "Done" | "Didn't finish" {
   const st = uiState(m);
-  if (st === "preview" || st === "needs-input") return "Waiting for review";
+  if (st === "preview" || st === "needs-input" || st === "pick") return "Waiting for review";
   if (RUNNING.includes(m.status)) return "Running";
   if (m.status === "applied") return "Done";
   return "Didn't finish";

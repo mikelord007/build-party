@@ -15,12 +15,12 @@ import { focusManager } from "../lib/focus";
 import { decodeCollisionMesh } from "../net/assets";
 import { Badge, Button, Dialog, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
-import { type AlternativeSetDto, type ImportDto, type WorldSummary, branchingApi, branchingErrorCopy } from "./api";
+import { type AlternativePreview, type AlternativeSetDto, type ImportDto, type WorldSummary, branchingApi, branchingErrorCopy } from "./api";
 import { highCostStore } from "./highCost";
-import { fanoutLabel, importableRoots, openSets, setProgress, tileOf, variantEntityIds } from "./model";
+import { type VariantTraits, altHeader, differenceNames, importableRoots, openSets, setProgress, styleOf, tileOf, variantEntityIds, variantTraits } from "./model";
 import { IsolatedScene } from "./IsolatedScene";
 import { attributionFor, attributionVersion, branchingStore, isReleaseSession, loadAttributions, openPanel, rememberAttribution, showScene } from "./store";
-import { topDownPngBase64 } from "./topdown";
+import { bestCover, uploadCover } from "./cover";
 import { suggestSaveName } from "../history/timeline";
 import "./branching.css";
 
@@ -97,15 +97,14 @@ async function stateFor(ctx: WorldCtx, revision: number | undefined): Promise<Wo
   return (await branchingApi.revisionState(live.worldId, live.branchId, revision)).state;
 }
 
-/** Upload a top-down map as the thumbnail of `revision`; null when it can't be drawn or stored. */
-async function uploadMap(state: WorldState, revision: number): Promise<string | null> {
-  const data = topDownPngBase64(state);
-  if (!data) return null;
-  try {
-    return (await branchingApi.uploadThumbnail(state.worldId, state.branchId, revision, { mime: "image/png", data })).hash;
-  } catch {
-    return null; // a save without a picture is still a save
-  }
+/**
+ * The save's picture, uploaded as the thumbnail of its revision: a 3D picture from the live view
+ * when the version is the one on screen, else the top-down map. Null when nothing could be stored.
+ */
+async function uploadPicture(ctx: WorldCtx, state: WorldState): Promise<string | null> {
+  const live = state.revision === ctx.session.world.worldState.revision;
+  const img = await bestCover(ctx.view, state, live);
+  return img ? uploadCover(state, state.revision, img) : null;
 }
 
 function SaveDialog({ ctx, net, revision, onClose }: { ctx: WorldCtx; net: NetSession; revision?: number; onClose: () => void }) {
@@ -135,7 +134,7 @@ function SaveDialog({ ctx, net, revision, onClose }: { ctx: WorldCtx; net: NetSe
     setError(null);
     try {
       const st = await stateFor(ctx, target);
-      const thumb = await uploadMap(st, st.revision);
+      const thumb = await uploadPicture(ctx, st);
       const save = await branchingApi.createSave(state0.worldId, { label: label.trim(), ...(note.trim() ? { note: note.trim() } : {}), branchId: state0.branchId, revision: st.revision, ...(thumb ? { thumbnail: thumb } : {}) });
       onClose();
       const text = `Saved “${save.label}” (version ${save.revision}).`;
@@ -166,7 +165,7 @@ function SaveDialog({ ctx, net, revision, onClose }: { ctx: WorldCtx; net: NetSe
         <span className="field__label">Note (optional)</span>
         <input className="text-field" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What's special about it?" />
       </label>
-      <p className="bp-fine">We draw a map of the world from above as its picture.</p>
+      <p className="bp-fine">{target === state0.revision ? "Its picture: your world as it looks now." : "Its picture: a map of that version from above."}</p>
       {error && (
         <p className="inline-error" role="alert">
           {error}
@@ -232,7 +231,7 @@ function ForkDialog({ ctx, net, saveId, revision, label, onClose }: { ctx: World
       i++;
       mark(i, "done");
       setSteps(list.map((x) => ({ ...x, state: "done" })));
-      const storage = res.storage.provider === "archil" ? `Archil ${res.storage.mode === "branch" ? "branch" : "copy"}${res.storage.branch ? ` (${res.storage.branch})` : ""}` : `this server's local disk (${res.storage.mode === "branch" ? "a new branch of the files" : "a full copy"})`;
+      const storage = res.storage.provider === "archil" ? `Saved on Archil (${res.storage.mode === "branch" ? "a branch" : "a copy"}).` : "Saved on this server's disk.";
       const ms = typeof res.timings["totalMs"] === "number" ? res.timings["totalMs"] : null;
       setResult({ worldId: res.worldId, storage, ms });
       setPhase("done");
@@ -257,8 +256,7 @@ function ForkDialog({ ctx, net, saveId, revision, label, onClose }: { ctx: World
       {phase !== "form" && <Steps steps={steps} />}
       {phase === "done" && result && (
         <p className="bp-fine" data-testid="fork-storage">
-          Storage: {result.storage}
-          {result.ms !== null ? ` · ${Math.round(result.ms)} ms` : ""}
+          {result.storage}
         </p>
       )}
       {error && (
@@ -547,22 +545,12 @@ function HighCostDialog({ ctx }: { ctx: WorldCtx }) {
   const n = e.alternatives ?? null;
   return (
     <Dialog title="This one is bigger than usual" onClose={() => ask.resolve(false)} testId="high-cost-dialog">
-      <p className="dialog__text">{n ? `“${ask.what}” makes ${n} versions at once so you can pick one.` : `“${ask.what}” needs more generation than a normal request.`} Before it starts, here is the server's estimate:</p>
+      <p className="dialog__text">{n ? `“${ask.what}” makes ${n} options at once so you can pick one.` : e.generations === 1 ? `“${ask.what}” needs a costly generation, more than a normal request.` : `“${ask.what}” needs more generation than a normal request (${e.generations} generations).`}</p>
       <dl className="bp-estimate" data-testid="high-cost-estimate">
-        <div>
-          <dt>Generations</dt>
-          <dd>{e.generations}</dd>
-        </div>
         <div>
           <dt>Estimated cost</dt>
           <dd>about ${e.estimatedUsd.toFixed(2)}</dd>
         </div>
-        {n !== null && (
-          <div>
-            <dt>Alternatives</dt>
-            <dd>{n}</dd>
-          </div>
-        )}
       </dl>
       {fixture && (
         <p className="note">
@@ -595,6 +583,64 @@ function unionOf(state: WorldState, ids: readonly string[]): { min: number[]; ma
     }
   }
   return out;
+}
+
+// Pictures and traits per variant (`setId:index`), taken once per session: an alternative's own
+// pieces staged in the live view and framed at 1.6 x their bounding radius.
+const variantCache = new Map<string, { preview: AlternativePreview | null; traits: VariantTraits | null; picture: string | null }>();
+
+async function loadVariant(net: NetSession, setId: string, index: number): Promise<AlternativePreview> {
+  const p = await branchingApi.alternativePreview(setId, index);
+  // The variant's own models and collision come from the alternatives asset route.
+  await Promise.all(
+    p.assets.map(async (hash) => {
+      if (net.recipes.model(hash) || net.assets.collision.has(hash)) return;
+      const bytes = await branchingApi.alternativeAsset(`${p.assetUrl}${encodeURIComponent(hash)}`);
+      if (!bytes) return;
+      try {
+        net.assets.collision.set(hash, decodeCollisionMesh(bytes));
+      } catch {
+        net.recipes.registerModel(hash, bytes);
+      }
+    }),
+  );
+  return p;
+}
+
+/** Fills `variantCache` for the ready variants of a set, one at a time; bumps a counter as it goes. */
+function useVariantPictures(ctx: WorldCtx, net: NetSession, set: AlternativeSetDto | null): number {
+  const [version, setVersion] = useState(0);
+  const readyKey = set ? set.variants.filter((v) => v.status === "ready").map((v) => v.index).join(",") : "";
+  useEffect(() => {
+    if (!set) return;
+    let live = true;
+    void (async () => {
+      for (const v of set.variants) {
+        if (!live) return;
+        const key = `${set.setId}:${v.index}`;
+        if (v.status !== "ready" || variantCache.has(key)) continue;
+        variantCache.set(key, { preview: null, traits: null, picture: null });
+        try {
+          const p = await loadVariant(net, set.setId, v.index);
+          const ids = variantEntityIds(p.state, ctx.session.world.worldState);
+          const traits = variantTraits(p.state, ids, styleOf(v));
+          variantCache.set(key, { preview: p, traits, picture: null });
+          if (live) setVersion((x) => x + 1);
+          const focus = unionOf(p.state, ids);
+          const extra = ids.map((id) => p.state.entities[id]).filter((e): e is Entity => !!e);
+          const shot = focus && extra.length ? await ctx.view.captureCover({ width: 384, height: 240, focus, fit: 1.6, minRadius: 2, elevationDeg: 28, extraEntities: extra }) : null;
+          if (shot) variantCache.set(key, { preview: p, traits, picture: URL.createObjectURL(shot.blob) });
+        } catch {
+          /* keep the server's thumbnail (or the letter) */
+        }
+        if (live) setVersion((x) => x + 1);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [set?.setId, readyKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  return version;
 }
 
 function AlternativesTray({ ctx, net, canEdit }: { ctx: WorldCtx; net: NetSession; canEdit: boolean }) {
@@ -642,8 +688,20 @@ function AlternativesTray({ ctx, net, canEdit }: { ctx: WorldCtx; net: NetSessio
     setFocus((f) => (set.variants[f]?.status === "ready" ? f : (firstReady?.index ?? 0)));
   }, [set?.setId, set?.variants.map((v) => v.status).join()]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const pictures = useVariantPictures(ctx, net, set);
+  const names = useMemo(() => {
+    if (!set) return [];
+    // Style alone is known straight away; heights and colours once each preview has loaded.
+    const traits = set.variants.map((v) => variantCache.get(`${set.setId}:${v.index}`)?.traits ?? (styleOf(v) ? { height: 0, footprint: 0, colour: null, roof: false, style: styleOf(v) } : null));
+    return differenceNames(traits);
+  }, [set, pictures]);
+
   if (!set) return null;
-  const tiles = set.variants.map(tileOf);
+  const tiles = set.variants.map((v, i) => {
+    const t = tileOf(v, names[i] ?? "");
+    const pic = variantCache.get(`${set.setId}:${v.index}`)?.picture;
+    return pic ? { ...t, thumbnail: pic } : t;
+  });
   const prog = setProgress(set);
   const cur = tiles.find((t) => t.index === focus) ?? tiles[0]!;
 
@@ -653,24 +711,11 @@ function AlternativesTray({ ctx, net, canEdit }: { ctx: WorldCtx; net: NetSessio
     const tile = tiles.find((t) => t.index === index)!;
     setBusy(`preview-${index}`);
     try {
-      const p = await branchingApi.alternativePreview(set.setId, index);
-      // The variant's own models and collision come from the alternatives asset route.
-      await Promise.all(
-        p.assets.map(async (hash) => {
-          if (net.recipes.model(hash) || net.assets.collision.has(hash)) return;
-          const bytes = await branchingApi.alternativeAsset(`${p.assetUrl}${encodeURIComponent(hash)}`);
-          if (!bytes) return;
-          try {
-            net.assets.collision.set(hash, decodeCollisionMesh(bytes));
-          } catch {
-            net.recipes.registerModel(hash, bytes);
-          }
-        }),
-      );
+      const p = variantCache.get(`${set.setId}:${index}`)?.preview ?? (await loadVariant(net, set.setId, index));
       const ids = variantEntityIds(p.state, ctx.session.world.worldState);
       showScene(net, {
         kind: "alternative",
-        title: `Previewing alternative ${tile.letter}: ${tile.name}`,
+        title: `Previewing option ${tile.letter}${tile.name ? `: ${tile.name}` : ""}`,
         detail: "Only you see this. The world doesn't change until you choose one.",
         state: p.state,
         focus: unionOf(p.state, ids) ?? { min: set.target.position.map((v) => v - 6), max: set.target.position.map((v) => v + 6) },
@@ -695,7 +740,7 @@ function AlternativesTray({ ctx, net, canEdit }: { ctx: WorldCtx; net: NetSessio
       const res = await branchingApi.chooseAlternative(set.setId, index);
       showScene(net, null);
       setSets((list) => list.map((s) => (s.setId === res.setId ? res : s)));
-      const text = `Added alternative ${tile.letter} (${tile.name}). The others were discarded.`;
+      const text = `Added option ${tile.letter}${tile.name ? ` (${tile.name})` : ""}. The others were discarded.`;
       toast(text, undefined, 6000);
       announce(text);
       void refresh();
@@ -711,7 +756,7 @@ function AlternativesTray({ ctx, net, canEdit }: { ctx: WorldCtx; net: NetSessio
     try {
       await branchingApi.discardAlternatives(set.setId);
       showScene(net, null);
-      toast("Discarded all the alternatives. Nothing was added.");
+      toast("Discarded all the options. Nothing was added.");
       void refresh();
     } catch (e) {
       toast(branchingErrorCopy(e, "Discarding"));
@@ -730,20 +775,18 @@ function AlternativesTray({ ctx, net, canEdit }: { ctx: WorldCtx; net: NetSessio
   };
 
   return (
-    <section className={cx("alts", "glass-strong", "bp-alts", previewing && "is-previewing")} aria-label="Alternatives" data-testid="alternatives" data-set-id={set.setId} data-status={set.status}>
+    <section className={cx("alts", "glass-strong", "bp-alts", previewing && "is-previewing")} aria-label="Options" data-testid="alternatives" data-set-id={set.setId} data-status={set.status}>
       <header className="bp-alts__head">
-        <h3 className="alts__title">
-          {tiles.length} alternatives for your {set.kind}
-        </h3>
+        <h3 className="alts__title">{altHeader(tiles.length, set.kind)}</h3>
         <span className="bp-fine" data-testid="alternatives-provider">
-          <Badge kind={set.provider === "archil" ? "cloud" : "local"}>{set.provider === "archil" ? "Archil" : "Local"}</Badge> {fanoutLabel(set)}
-          {running ? ` · ${prog.ready} of ${prog.total} ready` : ""}
+          <Badge kind={set.provider === "archil" ? "cloud" : "local"}>{set.provider === "archil" ? "Archil" : "Local"}</Badge>
+          {running ? ` ${prog.ready} of ${prog.total} ready` : ""}
         </span>
-        <button type="button" className="bp-alts__hide linkish" onClick={() => setHidden((h) => new Set(h).add(set.setId))} aria-label="Hide alternatives for now">
+        <button type="button" className="bp-alts__hide linkish" onClick={() => setHidden((h) => new Set(h).add(set.setId))} aria-label="Hide options for now">
           Hide
         </button>
       </header>
-      <div role="radiogroup" aria-label="Alternatives" className="alts__tiles" onKeyDown={keys}>
+      <div role="radiogroup" aria-label="Options" className="alts__tiles" onKeyDown={keys}>
         {tiles.map((t) => (
           <button
             key={t.index}
@@ -760,8 +803,7 @@ function AlternativesTray({ ctx, net, canEdit }: { ctx: WorldCtx; net: NetSessio
           >
             {t.thumbnail ? <img className="alt__thumb bp-alt-img" src={t.thumbnail} alt="" /> : <span className="alt__thumb bp-alt-none" aria-hidden="true">{t.letter}</span>}
             <span className="alt__letter">{t.letter}</span>
-            <span className="alt__name">{t.state === "ready" ? t.name : t.fact}</span>
-            {t.state === "ready" && <span className="alt__fact">{t.fact}</span>}
+            {t.state === "ready" ? t.name && <span className="alt__name">{t.name}</span> : <span className="alt__name">{t.fact}</span>}
           </button>
         ))}
       </div>

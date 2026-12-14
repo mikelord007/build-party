@@ -146,5 +146,5 @@ export function panelEscape(s: Pick<HudState, "panel" | "menuOpen">): "closeMenu
 export function savedLine(saved: HudState["saved"], now: number): string {
   const s = Math.round((now - saved.at) / 1000);
   const rel = s < 45 ? "just now" : s < 3600 ? `${Math.round(s / 60)} minutes ago` : `${Math.round(s / 3600)} hours ago`;
-  return `Saved ${rel}. Revision ${saved.revision}.`;
+  return `Saved ${rel}. Version ${saved.revision}.`;
 }

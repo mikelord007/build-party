@@ -57,6 +57,8 @@ interface Rec {
   ghost: boolean;
   token: number;
   preview: boolean;
+  /** Staged for an off-screen picture (`stage`): under the disabled stage root, full material, never picked. */
+  staged: boolean;
   glbLinear: boolean;
   anim: AnimState | null;
   /** A runtime transform (mount, kinematic drawbridge) currently overrides the document. */
@@ -97,7 +99,7 @@ export function slotColour(material: Material, slot: string, albedos: Albedos, d
 }
 
 export function meshRequestFor(e: Pick<Entity, "id" | "type" | "name" | "assets" | "bounds" | "material" | "tags">): MeshRequest {
-  return { entityId: e.id.startsWith("preview:") ? e.id.slice(8) : e.id, entityType: e.type, name: e.name, assets: e.assets, bounds: e.bounds, material: e.material, tags: e.tags };
+  return { entityId: e.id.replace(/^(preview|stage):/, ""), entityType: e.type, name: e.name, assets: e.assets, bounds: e.bounds, material: e.material, tags: e.tags };
 }
 
 export function isHidden(e: Pick<Entity, "tags" | "material">): boolean {
@@ -111,6 +113,8 @@ const tmpV2 = new pc.Vec3();
 
 export class EntityView {
   readonly root: pc.Entity;
+  /** Parent of staged entities (`stage`); disabled except while a picture is rendered. */
+  readonly stageRoot: pc.Entity;
   private readonly recs = new Map<string, Rec>();
   private readonly gpu = new Map<string, GpuParts>();
   private readonly glbs = new Map<string, GlbEntry>();
@@ -134,6 +138,9 @@ export class EntityView {
   ) {
     this.root = new pc.Entity("entities");
     app.root.addChild(this.root);
+    this.stageRoot = new pc.Entity("entities-staged");
+    this.stageRoot.enabled = false;
+    app.root.addChild(this.stageRoot);
   }
 
   get size(): number {
@@ -170,13 +177,13 @@ export class EntityView {
     for (const e of entities) this.add(e);
   }
 
-  add(e: Entity, preview = false): void {
+  add(e: Entity, preview = false, staged = false): void {
     if (this.recs.has(e.id)) {
       this.update(e);
       return;
     }
     const node = new pc.Entity(`entity:${e.name}`);
-    const rec: Rec = { data: e, node, visual: null, levels: [], lod: 0, meshKey: null, kind: null, ghost: preview, token: 0, preview, glbLinear: false, anim: null, runtimeOverride: false };
+    const rec: Rec = { data: e, node, visual: null, levels: [], lod: 0, meshKey: null, kind: null, ghost: preview && !staged, token: 0, preview: preview || staged, staged, glbLinear: false, anim: null, runtimeOverride: false };
     this.recs.set(e.id, rec);
     this.applyTransform(rec);
     this.attach(rec);
@@ -213,7 +220,7 @@ export class EntityView {
     // Children fall back to the root (the source will normally remove or re-parent them too).
     for (const child of this.recs.values()) {
       if (child.data.parent === id) {
-        child.node.reparent(this.root);
+        child.node.reparent(child.staged ? this.stageRoot : this.root);
         this.applyTransform(child);
       }
     }
@@ -227,8 +234,43 @@ export class EntityView {
 
   /** Ghost previews (agent proposals before apply). Ids are kept separate from real entities. */
   setPreview(entities: readonly Entity[]): void {
-    for (const [id, rec] of [...this.recs]) if (rec.preview) this.remove(id);
+    for (const [id, rec] of [...this.recs]) if (rec.preview && !rec.staged) this.remove(id);
     for (const e of entities) this.add({ ...e, id: `preview:${e.id}` as Entity["id"], parent: e.parent ? (`preview:${e.parent}` as Entity["id"]) : null }, true);
+  }
+
+  /** Ghost preview nodes (hidden while a picture is taken). */
+  previewNodes(): pc.Entity[] {
+    return [...this.recs.values()].filter((r) => r.preview && !r.staged).map((r) => r.node);
+  }
+
+  /**
+   * Stage entities for an off-screen picture (an alternative's thumbnail): built with their real
+   * materials under `stageRoot`, which stays disabled, so nothing shows in the live view. Replaces
+   * any earlier staging. Returns the staged ids.
+   */
+  stage(entities: readonly Entity[]): string[] {
+    this.unstage();
+    const ids: string[] = [];
+    for (const e of entities) {
+      const id = `stage:${e.id}`;
+      ids.push(id);
+      this.add({ ...e, id: id as Entity["id"], parent: e.parent ? (`stage:${e.parent}` as Entity["id"]) : null }, true, true);
+    }
+    return ids;
+  }
+
+  unstage(): void {
+    for (const [id, rec] of [...this.recs]) if (rec.staged) this.remove(id);
+  }
+
+  /** Root nodes of real (not preview) top-level entities, for framing pictures. */
+  contentRoots(skipTypes: ReadonlySet<string>): pc.Entity[] {
+    const out: pc.Entity[] = [];
+    for (const r of this.recs.values()) {
+      if (r.preview || r.data.parent !== null || skipTypes.has(r.data.type) || isHidden(r.data) || isPendingEntity(r.data) || !r.node.enabled) continue;
+      out.push(r.node);
+    }
+    return out;
   }
 
   setGhost(id: string, ghost: boolean): void {
@@ -240,7 +282,7 @@ export class EntityView {
 
   private attach(rec: Rec): void {
     const parent = rec.data.parent ? this.recs.get(rec.data.parent)?.node : undefined;
-    const target = parent ?? this.root;
+    const target = parent ?? (rec.staged ? this.stageRoot : this.root);
     if (rec.node.parent !== target) {
       if (rec.node.parent) rec.node.reparent(target);
       else target.addChild(rec.node);
@@ -293,7 +335,7 @@ export class EntityView {
         const gpu = this.acquireParts(l.cacheKey, l.data);
         const visual = new pc.Entity(i === 0 ? "visual" : `visual-lod${i}`);
         const mis = gpu.parts.map(({ part, mesh }) => new pc.MeshInstance(mesh, this.partMaterial(rec, part)));
-        visual.addComponent("render", { meshInstances: mis, castShadows: !rec.preview && i < 2, receiveShadows: true });
+        visual.addComponent("render", { meshInstances: mis, castShadows: (!rec.preview || rec.staged) && i < 2, receiveShadows: true });
         visual.enabled = i === 0;
         rec.node.addChild(visual);
         return { key: l.cacheKey, visual };
@@ -318,7 +360,7 @@ export class EntityView {
       }
       this.releaseVisual(rec);
       const container = entry.asset.resource as pc.ContainerResource;
-      const visual = container.instantiateRenderEntity({ castShadows: !rec.preview, receiveShadows: true });
+      const visual = container.instantiateRenderEntity({ castShadows: !rec.preview || rec.staged, receiveShadows: true });
       visual.name = "visual";
       rec.glbLinear = resolved.colourSpace === "linear";
       this.adoptGlbMaterials(visual, rec);
@@ -715,5 +757,6 @@ export class EntityView {
     this.lodded.clear();
     this.overridden.clear();
     this.root.destroy();
+    this.stageRoot.destroy();
   }
 }

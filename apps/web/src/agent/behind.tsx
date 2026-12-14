@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { type Entity, isPendingEntity } from "@buildparty/protocol";
 import { JobStateTag } from "../components/jobs";
 import { useStore } from "../lib/store";
-import { Badge, Button, Swatch } from "../ui/primitives";
+import { Badge, IconButton, Swatch } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import type { WorldCtx } from "../world/hud";
 import type { AgentController } from "./controller";
@@ -85,7 +85,30 @@ function useLive(agent: AgentController): Live {
 
 const ms = (n: number | null | undefined) => (n === null || n === undefined ? "n/a" : n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n)} ms`);
 const short = (h: string) => (h.length > 18 ? `${h.slice(0, 13)}…${h.slice(-4)}` : h);
-const clock = (t: string | number | undefined) => (t === undefined ? "" : new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+/** "3:43 am" (review P2-07). */
+export const clock = (t: string | number | undefined) => {
+  if (t === undefined || t === "") return "";
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) return "";
+  const h = d.getHours();
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+};
+/** Storage labels without engineering asides ("Local disk on this server (not Archil)" → "Local disk on this server"). */
+const plainLabel = (l: string) => l.replace(/\s*\(not Archil\)/i, "").trim();
+
+/** Agent-made pieces grouped by the job that made them: "Dragon · 14 pieces" (review P2-07). */
+export function groupByJob(list: readonly Entity[]): { key: string; jobId: string | null; root: Entity; count: number }[] {
+  const groups = new Map<string, Entity[]>();
+  for (const e of list) {
+    const k = e.author?.jobId ?? `entity:${e.id}`;
+    groups.set(k, [...(groups.get(k) ?? []), e]);
+  }
+  return [...groups.entries()].map(([key, es]) => {
+    const ids = new Set(es.map((e) => e.id));
+    const root = es.find((e) => !e.parent || !ids.has(e.parent)) ?? es[0]!;
+    return { key, jobId: es[0]!.author?.jobId ?? null, root, count: es.length };
+  });
+}
 
 function Section({ title, children, open: initial = true, testId }: { title: string; children: React.ReactNode; open?: boolean; testId?: string }) {
   const [open, setOpen] = useState(initial);
@@ -135,9 +158,9 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
           <Badge kind={cfg?.ai.fixture ? "fixture" : cfg?.storage.cloud ? "cloud" : "local"}>{cfg?.ai.fixture ? "Fixture" : cfg?.storage.cloud ? "Cloud" : "Local"}</Badge>
           <span className="spacer" />
           <span className="muted agent-small" data-testid="behind-updated">{live.error ? `Couldn't refresh: ${live.error}` : live.at ? `Updated ${clock(live.at)}` : "Loading…"}</span>
-          <Button size="sm" onClick={onClose}>
-            Close
-          </Button>
+          <IconButton label="Close" onClick={onClose} tipSide="left" className="btw__close">
+            <Icon.X />
+          </IconButton>
         </header>
 
         <Section title="World">
@@ -165,7 +188,7 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
               )}
               <dt>Storage</dt>
               <dd>
-                {b.provenance.label}
+                {plainLabel(b.provenance.label)}
                 {b.provenance.region ? ` · ${b.provenance.region}` : ""}
               </dd>
               <dt>Writer lease</dt>
@@ -192,6 +215,15 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
           {live.jobs.length === 0 ? (
             <p className="muted">No agent tasks in this world yet.</p>
           ) : (
+            <>
+            {(() => {
+              const kinds = new Set(live.jobs.map((j) => providerBadge(j.provider).kind));
+              return kinds.size === 1 && kinds.has("fixture") ? (
+                <p className="muted agent-small" data-testid="behind-jobs-provider">
+                  <Badge kind="fixture">Fixture</Badge> · revision {b?.revision.revision ?? ctx.session.world.worldState.revision}
+                </p>
+              ) : null;
+            })()}
             <ul className="plain">
               {live.jobs.slice(0, 12).map((j) => {
                 const who = agent.net.personOf(j.creatorId);
@@ -201,13 +233,19 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
                   <li key={j.jobId} data-testid="behind-job" data-job-id={j.jobId}>
                     <Swatch slot={who.slot} size={16} /> {j.creatorId === agent.me ? "You" : who.name}: {j.label}{" "}
                     {m && <JobStateTag job={{ jobId: j.jobId, title: j.label, doing: "", state: uiState(m), progress: j.progress, steps: [], ownerName: who.name, ownerSlot: who.slot, mine: m.mine, provenance: pb.kind }} />}
-                    {!m && <span className="mono muted">{j.status}</span>} <Badge kind={pb.kind}>{pb.kind === "fixture" ? "Fixture" : pb.kind === "local" ? "Local" : "Cloud"}</Badge>{" "}
-                    <span className="mono muted">{pb.text}</span>
-                    {j.appliedRevision !== null && <span className="mono muted"> · revision {j.appliedRevision}</span>}
+                    {!m && <span className="mono muted">{j.status}</span>}
+                    {pb.kind !== "fixture" && (
+                      <>
+                        {" "}
+                        <Badge kind={pb.kind}>{pb.kind === "local" ? "Local" : "Cloud"}</Badge> <span className="mono muted">{pb.text}</span>
+                        {j.appliedRevision !== null && <span className="mono muted"> · revision {j.appliedRevision}</span>}
+                      </>
+                    )}
                   </li>
                 );
               })}
             </ul>
+            </>
           )}
         </Section>
 
@@ -216,13 +254,13 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
             <p className="muted">Nothing in this world was made by an agent yet.</p>
           ) : (
             <ul className="plain">
-              {artifacts.slice(0, 20).map((e) => {
+              {groupByJob(artifacts).slice(0, 20).map(({ key, root: e, count }) => {
                 const job = e.author?.jobId ? jobLabel.get(e.author.jobId) : undefined;
                 const maker = agent.net.personOf(e.author!.userId);
                 const hashes = [e.assets.model && { kind: "model", hash: e.assets.model }, e.assets.recipe && { kind: "recipe", hash: e.assets.recipe }].filter(Boolean) as { kind: string; hash: string }[];
                 return (
-                  <li key={e.id} data-testid="behind-artifact" data-entity-id={e.id} data-job-id={e.author?.jobId ?? ""}>
-                    <Swatch slot={maker.slot} size={14} /> {e.name || e.id}{" "}
+                  <li key={key} data-testid="behind-artifact" data-entity-id={e.id} data-job-id={e.author?.jobId ?? ""}>
+                    <Swatch slot={maker.slot} size={14} /> {e.name || "Something"} · {count} {count === 1 ? "piece" : "pieces"}{" "}
                     <button type="button" className="linkish" aria-expanded={inspect === e.id} onClick={() => setInspect((x) => (x === e.id ? null : e.id))} data-testid="behind-inspect">
                       Inspect
                     </button>
@@ -252,7 +290,7 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
                   </li>
                 );
               })}
-              {artifacts.length > 20 && <li className="muted">and {artifacts.length - 20} more</li>}
+              {groupByJob(artifacts).length > 20 && <li className="muted">and {groupByJob(artifacts).length - 20} more</li>}
             </ul>
           )}
         </Section>
@@ -263,7 +301,7 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
               Agent: {cfg ? `${cfg.ai.label}${cfg.ai.model ? ` (${cfg.ai.model})` : ""}` : "unknown"} <Badge kind={cfg?.ai.fixture ? "fixture" : "cloud"}>{cfg?.ai.fixture ? "Fixture" : "Cloud"}</Badge>
             </li>
             <li>
-              Storage: {b?.provenance.label ?? cfg?.storage.label ?? "unknown"} <Badge kind={cfg?.storage.cloud ? "cloud" : "local"}>{cfg?.storage.cloud ? "Cloud" : "Local"}</Badge>
+              Storage: {plainLabel(b?.provenance.label ?? cfg?.storage.label ?? "unknown")} <Badge kind={cfg?.storage.cloud ? "cloud" : "local"}>{cfg?.storage.cloud ? "Cloud" : "Local"}</Badge>
             </li>
             <li>Physics: Rapier character controller (server authority, client prediction)</li>
           </ul>

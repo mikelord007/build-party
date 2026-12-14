@@ -1,9 +1,10 @@
 /**
- * Publish a shared world (spec 7.6): title, pitch, who can play, Remix permission and a cover (a
- * map drawn from above, uploaded as the version's thumbnail); progress; the play link with copy;
+ * Publish a shared world (spec 7.6): title, pitch, who can play, Remix permission and a cover (a 3D
+ * picture of the world as it looks now, taken from the live view and uploaded as the version's
+ * thumbnail; the top-down map only when that can't be taken); progress; the play link with copy;
  * and the world's existing releases with Unpublish. Owner only (the server checks too).
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { WorldCtx } from "../world/hud";
 import { useStore } from "../lib/store";
 import { announce } from "../lib/announcer";
@@ -12,7 +13,7 @@ import { Badge, Button, Dialog, Switch, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import { type ReleaseDto, branchingApi, branchingErrorCopy } from "../branching/api";
 import { PUBLISH_LIMITS, type Visibility, playLink, publishBody, publishProblems } from "../branching/model";
-import { topDownDataUrl, topDownPngBase64 } from "../branching/topdown";
+import { type CoverImage, bestCover, uploadCover } from "../branching/cover";
 import "../branching/branching.css";
 
 const TILES: { v: Visibility; title: string; helper: string }[] = [
@@ -46,7 +47,20 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
   const [result, setResult] = useState<ReleaseDto | null>(null);
   const [releases, setReleases] = useState<ReleaseDto[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const cover = useMemo(() => topDownDataUrl(state, { width: 320, height: 200 }), [state.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The cover is taken once per version and reused for the upload, so what you see is what's published.
+  const [cover, setCover] = useState<{ revision: number; img: CoverImage | null; url: string | null } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const revision = state.revision;
+    void bestCover(ctx.view, state, true).then((img) => {
+      if (!live) return;
+      setCover({ revision, img, url: img ? URL.createObjectURL(img.blob) : null });
+    });
+    return () => {
+      live = false;
+    };
+  }, [state.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => void (cover?.url && URL.revokeObjectURL(cover.url)), [cover]);
 
   const loadReleases = () =>
     branchingApi
@@ -61,7 +75,7 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
   const problems = publishProblems(form);
   const checks = [
     { label: "Has a title", ok: !!title.trim(), reason: "Give it a title." },
-    { label: "Every change is saved on the server", ok: saved.pending === 0, reason: "Waiting for the server to confirm your last change." },
+    { label: "Everything is saved", ok: saved.pending === 0, reason: "Waiting for the server to confirm your last change." },
   ];
   const blocked = problems.length > 0 || checks.some((c) => !c.ok);
 
@@ -71,15 +85,9 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
     setStep(0);
     try {
       const revision = saved.revision || state.revision;
-      const data = topDownPngBase64(state);
-      let thumbnail: string | undefined;
-      if (data) {
-        try {
-          thumbnail = (await branchingApi.uploadThumbnail(state.worldId, state.branchId, revision, { mime: "image/png", data })).hash;
-        } catch {
-          thumbnail = undefined; // publish without a cover rather than not at all
-        }
-      }
+      const img = cover && cover.revision === state.revision && cover.img ? cover.img : await bestCover(ctx.view, state, true);
+      // Publish without a cover rather than not at all.
+      const thumbnail = img ? ((await uploadCover(state, revision, img)) ?? undefined) : undefined;
       setStep(1);
       const res = await branchingApi.publish(state.worldId, { ...publishBody(form), branchId: state.branchId, revision, ...(thumbnail ? { thumbnail } : {}) });
       setStep(2);
@@ -108,7 +116,7 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
   };
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const steps = ["Drawing the cover", "Publishing a frozen copy of this version", "Live"];
+  const steps = ["Taking the cover picture", "Publishing a frozen copy of this version", "Live"];
 
   return (
     <Dialog title="Publish" onClose={onClose} wide testId="publish-dialog">
@@ -116,13 +124,13 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
         <div className="bp-published" data-testid="publish-result">
           <p className="big-line">{result.unpublishedAt ? "Unpublished." : "It's live."}</p>
           <p className="bp-fine">
-            {TILES.find((t) => t.v === result.visibility)?.title} · version {result.revision} · {result.remixAllowed ? "Remix allowed" : "No remixing"} · {result.files} files
+            {TILES.find((t) => t.v === result.visibility)?.title} · Version {result.revision} · {result.remixAllowed ? "Remix allowed" : "No remixing"}
           </p>
           <label className="field">
             <span className="field__label">Play link</span>
-            <input readOnly className="mono-field" value={playLink(origin, result.releaseId)} onFocus={(e) => e.currentTarget.select()} data-testid="publish-link" />
+            <input readOnly className="mono-field bp-link-field" value={playLink(origin, result.releaseId)} onFocus={(e) => e.currentTarget.select()} data-testid="publish-link" />
           </label>
-          <div className="row">
+          <div className="row bp-published__actions">
             <Button variant="primary" onClick={() => void copy(playLink(origin, result.releaseId))} data-testid="publish-copy" disabled={!!result.unpublishedAt}>
               <Icon.Copy size={14} /> Copy link
             </Button>
@@ -136,9 +144,9 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
               Open the play page
             </Button>
             {!result.unpublishedAt && (
-              <button type="button" className="linkish danger" onClick={() => void unpublish(result)} data-testid="publish-unpublish" disabled={!!busy}>
+              <Button variant="quiet" className="bp-published__unpublish" busy={busy === `unpublish-${result.releaseId}`} onClick={() => void unpublish(result)} data-testid="publish-unpublish" disabled={!!busy}>
                 Unpublish
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -175,9 +183,13 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
             ))}
           </div>
           <Switch label="Let others Remix this" helper={visibility === "private" ? "Private games can't be remixed." : "They get their own copy to change. Yours stays as it is, and the family tree credits you."} checked={remix && visibility !== "private"} disabled={visibility === "private"} onChange={setRemix} testId="publish-remix" />
-          <div className="bp-cover">
-            {cover ? <img src={cover} alt="Cover: a map of the world from above" className="bp-cover__img" /> : <span className="bp-cover__img bp-thumb--none" aria-hidden="true" />}
-            <span className="bp-fine">Cover: a map of the world from above, drawn on this device.</span>
+          <div className="bp-cover" data-testid="publish-cover" data-source={cover?.img?.source ?? (cover ? "none" : "pending")}>
+            {cover?.url ? (
+              <img src={cover.url} alt={cover.img?.source === "map" ? "Cover: a map of the world from above" : "Cover: a picture of the world"} className="bp-cover__img" />
+            ) : (
+              <span className={cx("bp-cover__img", cover ? "bp-thumb--none" : "skeleton")} aria-hidden="true" />
+            )}
+            <span className="bp-fine">{cover?.img?.source === "map" ? "Cover: a map of your world from above." : "Cover: a picture of your world as it looks now."}</span>
           </div>
           <ul className="checks" aria-label="Checks">
             {checks.map((c) => (
@@ -212,7 +224,7 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
           </div>
         </>
       )}
-      {releases && releases.length > 0 && (
+      {releases && releases.length > 0 && !(phase === "done" && result) && (
         <section className="bp-releases" aria-label="Published versions" data-testid="publish-releases">
           <h3 className="field__label">Published from this world</h3>
           <ul>
@@ -221,7 +233,7 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
                 <span className="bp-release__main">
                   <strong>{r.title}</strong>
                   <span className="bp-fine">
-                    {r.unpublishedAt ? "Unpublished" : TILES.find((t) => t.v === r.visibility)?.title} · version {r.revision} · {r.playCount} plays · {r.remixCount} remixes
+                    {r.unpublishedAt ? "Unpublished" : TILES.find((t) => t.v === r.visibility)?.title} · Version {r.revision} · {r.playCount} plays · {r.remixCount} remixes
                   </span>
                 </span>
                 {r.unpublishedAt ? (

@@ -40,7 +40,7 @@ function goneCopy(e: unknown): { title: string; line: string } {
 type WorldState =
   | { kind: "loading" }
   | { kind: "pick"; title: string; ownerName: string; role: Role }
-  | { kind: "enter"; title: string; role: Role; config: PublicConfig | null }
+  | { kind: "enter"; title: string; role: Role; config: PublicConfig | null; worldId: string }
   | { kind: "error"; title: string; line: string };
 
 export default function WorldRoute({ worldId }: { worldId: string }) {
@@ -59,7 +59,7 @@ export default function WorldRoute({ worldId }: { worldId: string }) {
         setConfig(cfg);
         const role = info.world.role;
         if (!hasPickedProfile()) setState({ kind: "pick", title: info.world.title, ownerName: role === "owner" ? "You" : "the owner", role });
-        else setState({ kind: "enter", title: info.world.title, role, config: cfg });
+        else setState({ kind: "enter", title: info.world.title, role, config: cfg, worldId });
       } catch (e) {
         if (!live) return;
         if (e instanceof ApiError && (e.kind === "notFound" || e.kind === "forbidden")) setState({ kind: "error", title: "You don't have access to this world", line: "It may have been deleted, or you need an invite link from its owner." });
@@ -71,7 +71,9 @@ export default function WorldRoute({ worldId }: { worldId: string }) {
     };
   }, [worldId]);
 
-  if (state.kind === "enter")
+  // The header name comes from this world's own record (review P1-18): after a fork the route is
+  // reused for the new id, so never enter with the previous world's state.
+  if (state.kind === "enter" && state.worldId === worldId)
     return (
       <Suspense fallback={<div className="route-fallback" aria-busy="true" />}>
         <WorldScreen key={worldId} person={{ ...person, role: state.role }} worldName={state.title} net={{ api, worldId, config: state.config }} />
@@ -80,7 +82,7 @@ export default function WorldRoute({ worldId }: { worldId: string }) {
   return (
     <main className="join-page">
       <div className="join-page__backdrop" aria-hidden="true" />
-      {state.kind === "loading" && <div className="route-fallback" aria-busy="true" />}
+      {(state.kind === "loading" || state.kind === "enter") && <div className="route-fallback" aria-busy="true" />}
       {state.kind === "error" && <EntryError title={state.title} line={state.line} />}
       {state.kind === "pick" && (
         <JoinCard
@@ -94,7 +96,7 @@ export default function WorldRoute({ worldId }: { worldId: string }) {
             try {
               await saveProfile(api, name, look);
               markProfilePicked();
-              setState({ kind: "enter", title: state.title, role: state.role, config });
+              setState({ kind: "enter", title: state.title, role: state.role, config, worldId });
             } catch (e) {
               toast(errorCopy(e));
             }

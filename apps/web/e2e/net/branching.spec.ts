@@ -144,7 +144,7 @@ test("fork world is isolated, and things can be brought back", async ({ browser 
     await A.page.getByTestId("fork-name").fill("Theo's experiment");
     await A.page.getByTestId("fork-start").click();
     await expect(A.page.getByTestId("fork-open")).toBeVisible({ timeout: 60_000 });
-    await expect(A.page.getByTestId("fork-storage")).toContainText(/local disk|Archil/);
+    await expect(A.page.getByTestId("fork-storage")).toContainText(/server's disk|Archil/);
     await shot(A.page, "fork-world.png");
     await A.page.getByTestId("fork-open").click();
     await A.page.waitForURL((u) => /\/w\//.test(u.pathname) && !u.pathname.includes(original), { timeout: 60_000 });
@@ -259,7 +259,7 @@ test("alternatives: confirm the estimate, preview one, choose it", async ({ brow
     await A.page.getByTestId("prompt-field").press("Enter");
     const hc = A.page.getByTestId("high-cost-dialog");
     await expect(hc).toBeVisible({ timeout: 60_000 });
-    await expect(hc.getByTestId("high-cost-estimate")).toContainText("Generations");
+    await expect(hc.getByTestId("high-cost-estimate")).toContainText("Estimated cost");
     await hc.getByTestId("high-cost-confirm").click();
     await expect(hc).toHaveCount(0);
 
@@ -268,13 +268,13 @@ test("alternatives: confirm the estimate, preview one, choose it", async ({ brow
     const deadline = Date.now() + 360_000;
     while (Date.now() < deadline) {
       if ((await tray.count()) && (await tray.getAttribute("data-status")) === "ready") break;
-      const apply = A.page.getByTestId("job-apply").first();
+      const apply = A.page.getByTestId("preview-apply").first();
       if (await apply.isVisible().catch(() => false)) await apply.click().catch(() => undefined);
       await A.page.waitForTimeout(1500);
     }
     await expect(tray).toHaveAttribute("data-status", "ready", { timeout: 5000 });
     await expect(tray.getByTestId("alternative-card")).toHaveCount(3);
-    await expect(tray.getByTestId("alternatives-provider")).toContainText(/Local parallel runners|Archil sandbox forks/);
+    await expect(tray.getByTestId("alternatives-provider")).toContainText(/Local|Archil/);
     await shot(A.page, "alternatives.png");
 
     // Preview B in isolation: the live world is unchanged.
@@ -282,7 +282,7 @@ test("alternatives: confirm the estimate, preview one, choose it", async ({ brow
     await tray.locator('[data-testid=alternative-card][data-index="1"]').click();
     await tray.getByTestId("alternative-preview").click();
     await expect(A.page.getByTestId("scene")).toHaveAttribute("data-ready", "true", { timeout: 120_000 });
-    await expect(A.page.getByTestId("scene-banner")).toContainText("Previewing alternative B");
+    await expect(A.page.getByTestId("scene-banner")).toContainText("Previewing option B");
     expect((await net(A.page)).entities).toBe(liveCount);
     await A.page.getByTestId("scene-back").click();
     await expect(A.page.getByTestId("scene")).toHaveCount(0);

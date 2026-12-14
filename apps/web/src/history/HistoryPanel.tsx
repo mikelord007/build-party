@@ -90,6 +90,24 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
     return pages.flatMap((p) => p.revisions).filter((r) => (seen.has(r.revision) ? false : (seen.add(r.revision), true)));
   }, [pages]);
   const rows = useMemo(() => collapseSmall(buildTimeline(revisions, saves, head)), [revisions, saves, head]);
+  // A picture of "now" for the head row when the server has none (not uploaded; this device only).
+  const [headPicture, setHeadPicture] = useState<string | null>(null);
+  const headNeedsPicture = rows.some((r) => r.isHead && !r.thumbnail) && head === ctx.session.world.worldState.revision;
+  useEffect(() => {
+    if (!headNeedsPicture) return;
+    let live = true;
+    let url: string | null = null;
+    void ctx.view.captureCover({ width: 320, height: 200 }).then((shot) => {
+      if (!live || !shot) return;
+      url = URL.createObjectURL(shot.blob);
+      setHeadPicture(url);
+    });
+    return () => {
+      live = false;
+      if (url) URL.revokeObjectURL(url);
+      setHeadPicture(null);
+    };
+  }, [headNeedsPicture, head, ctx.view]);
   const shown = useMemo(() => filterTimeline(rows, filter, me), [rows, filter, me]);
   const groups = useMemo(() => groupByDay(shown, Date.now()), [shown]);
   const nextBefore = pages[pages.length - 1]?.nextBefore ?? null;
@@ -249,7 +267,7 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
         data-revision={r.revision}
         data-named={r.named ? "true" : "false"}
       >
-        <Thumb row={r} />
+        <Thumb row={r} live={r.isHead ? headPicture : null} />
         <span className="history__main">
           <span className="history__title">
             {r.named ? <Icon.Flag size={14} /> : null} {r.title}
@@ -260,7 +278,7 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
             <Swatch slot={slot} size={16} /> {authorLine(r, me)}
           </span>
           <span className="history__meta">
-            <time dateTime={new Date(r.at).toISOString()}>{relativeTime(r.at)}</time> · <span className="mono">Version {r.revision}</span>
+            <time dateTime={new Date(r.at).toISOString()}>{relativeTime(r.at)}</time> · <span>Version {r.revision}</span>
           </span>
           {r.folded.length > 1 && !inner && (
             <button
@@ -427,9 +445,11 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
   );
 }
 
-function Thumb({ row }: { row: TimelineRow }) {
+function Thumb({ row, live }: { row: TimelineRow; live: string | null }) {
   const [broken, setBroken] = useState(false);
   if (row.thumbnail && !broken) return <img className="history__thumb bp-thumb" src={row.thumbnail} alt="" loading="lazy" onError={() => setBroken(true)} data-testid="history-thumb" />;
+  // The current version has no stored picture yet: show the world as it is now (taken on this device).
+  if (live) return <img className="history__thumb bp-thumb bp-thumb--live" src={live} alt="" data-testid="history-thumb-live" />;
   return (
     <span className="history__thumb bp-thumb bp-thumb--none" aria-hidden="true" data-testid="history-thumb-placeholder">
       <span className="mono">v{row.revision}</span>
@@ -442,7 +462,7 @@ function StorageNote({ ctx }: { ctx: WorldCtx }) {
   if (!st) return null;
   return (
     <p className="bp-provider" data-testid="history-provider">
-      <Badge kind={st.cloud ? "cloud" : "local"}>{st.cloud ? "Cloud" : "Local"}</Badge> Versions are kept by {st.label}.
+      <Badge kind={st.cloud ? "cloud" : "local"}>{st.cloud ? "Cloud" : "Local"}</Badge> {st.cloud ? `Versions are kept by ${st.label}.` : "Versions are saved on this server's disk."}
     </p>
   );
 }

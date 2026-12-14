@@ -108,10 +108,32 @@ export const Icon = {
       <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01" />
     </Svg>
   ),
+  /** Horseshoe magnet (Snapping). */
   Magnet: (p: P) => (
     <Svg {...p}>
-      <path d="m6 15-4-4 6.8-6.8a7 7 0 0 1 9.9 9.9L12 21l-4-4 6.8-6.8a1.4 1.4 0 0 0-2-2Z" />
-      <path d="m5 8 4 4M12 15l4 4" />
+      <path d="M5 3h4v8a3 3 0 0 0 6 0V3h4v8a7 7 0 0 1-14 0Z" />
+      <path d="M5 7h4M15 7h4" />
+    </Svg>
+  ),
+  /** A small hill on the ground line (Terrain brush). */
+  Hill: (p: P) => (
+    <Svg {...p}>
+      <path d="M2 19h20" />
+      <path d="M3.5 19c2.5-6 5-9 8.5-9s6 3 8.5 9" />
+      <path d="M9 13.5l1.5 1.5M14 12.5l1 1" />
+    </Svg>
+  ),
+  Snowflake: (p: P) => (
+    <Svg {...p}>
+      <path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5 4.9 17.5" />
+      <path d="m9 3.5 3 2.5 3-2.5M9 20.5l3-2.5 3 2.5" />
+    </Svg>
+  ),
+  Anchor: (p: P) => (
+    <Svg {...p}>
+      <circle cx="12" cy="5" r="2.5" />
+      <path d="M12 7.5V21M8 11h8" />
+      <path d="M4 14a8 8 0 0 0 16 0" />
     </Svg>
   ),
   Copy: (p: P) => (

@@ -510,6 +510,60 @@
   }
 }
 
+/* Phone (390 px): long titles wrap instead of pushing the card or popover wider than the screen. */
+@media (max-width: 599px) {
+  .gal-card .gcard__title,
+  .gal-tile .tile__title,
+  .gal-play__by,
+  .gal-play__meta {
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .gal-card .gcard__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .gal-card .gcard__actions .btn {
+    flex: 1 1 auto;
+  }
+  .gal-lt-pop {
+    width: min(280px, calc(100% - var(--space-2)));
+    max-width: calc(100vw - 2 * var(--space-4));
+  }
+  .gal-lt-pop__release .btn {
+    flex: 1 1 auto;
+  }
+  .gal-working__line {
+    flex-wrap: wrap;
+  }
+}
+
+/* Touch: 44 px targets for everything you tap in the gallery, play page and family tree. */
+@media (pointer: coarse) {
+  .gal-card .gcard__actions .btn,
+  .gal-play__actions .btn,
+  .gal-lt-pop .btn,
+  .gal-more .btn {
+    min-height: var(--target-min);
+  }
+  .gal-play__home {
+    min-height: var(--target-min);
+    align-items: center;
+  }
+  .gal-play__meta a {
+    display: inline-block;
+    padding-block: 12px;
+    margin-block: -12px;
+  }
+  .gal-lt__node {
+    min-height: var(--target-min);
+  }
+  .gal-lt__item--more .gal-lt__node {
+    min-width: var(--target-min);
+  }
+}
+
 /* ----------------------------------------------------------------------------- reduced motion (11.2) */
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduced-motion="false"]) .gal-skeleton {

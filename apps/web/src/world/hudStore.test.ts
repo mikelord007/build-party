@@ -53,7 +53,7 @@ describe("HUD store", () => {
     expect(panelEscape({ panel: null, menuOpen: false })).toBe("none");
   });
   it("saved tooltip copy (spec 3.2)", () => {
-    expect(savedLine({ revision: 42, at: 0 }, 10_000)).toBe("Saved just now. Revision 42.");
-    expect(savedLine({ revision: 3, at: 0 }, 5 * 60_000)).toBe("Saved 5 minutes ago. Revision 3.");
+    expect(savedLine({ revision: 42, at: 0 }, 10_000)).toBe("Saved just now. Version 42.");
+    expect(savedLine({ revision: 3, at: 0 }, 5 * 60_000)).toBe("Saved 5 minutes ago. Version 3.");
   });
 });

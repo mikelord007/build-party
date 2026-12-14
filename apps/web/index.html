@@ -23,7 +23,8 @@
     <meta name="twitter:image" content="/brand/og-image.png" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- First paint (review P2-25): the symbol shows before the app's script has loaded. -->
+    <div id="root"><div class="boot" aria-hidden="true"><img src="/brand/symbol.svg" alt="" width="96" height="96" /></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

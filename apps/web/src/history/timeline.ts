@@ -30,8 +30,20 @@ export interface TimelineRow {
 
 const AGENT_LABEL = /^(agent|your agent)\b|\(agent\)/i;
 
+/**
+ * Player-facing wording for server revision labels (review P1-19, P2-21): "version", never
+ * "revision", and no "(generated)" note. The server labels are kept as they are for Behind the world.
+ */
+export function playerLabel(label: string): string {
+  return label
+    .replace(/\s*\(generated\)/gi, "")
+    .replace(/\brevision(s?)\b/g, "version$1")
+    .replace(/\bRevision(s?)\b/g, "Version$1")
+    .trim();
+}
+
 function summaryOf(r: RevisionRow): string {
-  if (r.label) return r.label;
+  if (r.label) return playerLabel(r.label);
   return r.revision === 1 ? "World created" : "Change";
 }
 
