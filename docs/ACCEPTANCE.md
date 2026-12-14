@@ -158,7 +158,7 @@ Gaps:
 - `ai-live-gameplay.test.ts` (real Claude gameplay prompts) has no run on record.
 - All play ran with local storage.
 
-Browser QA pass 2026-12-15 (headless Chromium, software rendering, live demo with real Claude and Archil storage): a tractor built by the real planner was mounted with E, driven 9.6–11.9 m with W, steered with A/D and exited with E, with and without pointer lock. The pass found and fixed two bugs: keys went to the Build/Play button after a mouse click (so E and WASD never reached the game), and "in front of me" builds landed 12 m behind the player. Mouse-look direction and camera-relative walking passed. Fixes were verified against a patched build, not re-verified after redeploy.
+Browser QA pass 2026-12-15 (headless Chromium, software rendering, live demo with real Claude and Archil storage): a tractor built by the real planner was mounted with E, driven 9.6–11.9 m with W, steered with A/D and exited with E, with and without pointer lock. The pass found and fixed two bugs: keys went to the Build/Play button after a mouse click (so E and WASD never reached the game), and "in front of me" builds landed 12 m behind the player. Mouse-look direction and camera-relative walking passed. Both fixes were then re-verified on the redeployed build: the owner's flow (click Play, E, W, E) passed, and a car requested "right in front of me" landed 12 m directly ahead and was driven 20.6 m.
 
 ### 7. Durable storage: pass
 
