@@ -21,6 +21,7 @@ import {
   appendOperation,
   createId,
   createOperationLog,
+  getEntityPath,
 } from "@buildparty/protocol";
 import type { EditResult, EditSink, UndoState, WorldEvent, WorldSnapshot, WorldSource } from "../engine/sources";
 import { createStore, type Store } from "../lib/store";
@@ -346,6 +347,8 @@ export class NetWorld implements WorldSource, EditSink {
   // --------------------------------------------------------------------------- settle
 
   private settle(op: AppliedOperation): void {
+    // Runs right after our own operation applied: queued edits of the same entities rebase onto it.
+    this.releaseInflight(op.operationId, true);
     const p = this.pending.get(op.operationId);
     if (!p) return;
     this.pending.delete(op.operationId);
@@ -356,6 +359,7 @@ export class NetWorld implements WorldSource, EditSink {
   }
 
   private fail(operationId: string, r: Extract<EditResult, { ok: false }>): void {
+    this.releaseInflight(operationId, false);
     const p = this.pending.get(operationId);
     if (!p) return;
     this.pending.delete(operationId);
@@ -387,7 +391,9 @@ export class NetWorld implements WorldSource, EditSink {
       }
     }
     this.conflicts.set((list) => [...list.filter((c) => c.operationId !== m.operationId), { operationId: m.operationId, label, items, deleted, choices: m.choices, people: m.people ?? {} }]);
-    this.fail(m.operationId, { ok: false, kind: "conflict", message: "Someone changed this first. Choose which version to keep.", detail: { operationId: m.operationId } });
+    const first = items.find((x) => x.theirAuthor)?.theirAuthor ?? null;
+    const who = !first ? "Someone" : first === this.deps.userId ? "You (in another tab)" : (m.people?.[first]?.displayName ?? "Someone");
+    this.fail(m.operationId, { ok: false, kind: "conflict", message: `${who} changed this first. Choose which version to keep.`, detail: { operationId: m.operationId } });
   }
 
   /** Answer a conflict card. keepMine / retarget re-submit under a fresh operation id. */
@@ -465,11 +471,97 @@ export class NetWorld implements WorldSource, EditSink {
     else if (m.status === "released") this.reservations.released++;
   }
 
-  propose(proposal: ClientProposal): Promise<EditResult> {
-    if (!this.deps.canEdit()) return Promise.resolve({ ok: false, kind: "invalid", message: "Your role can't change this world." });
+  // --------------------------------------------------------------------------- per-entity edit queue
+  //
+  // A person must never conflict with themselves. Proposals carry `before` values read from the
+  // committed document; a second move of the same object sent before the first one's commit came back
+  // would carry the PRE-first value and the engine would report the person's own edit as a conflict.
+  // So while a proposal for an entity is in flight, later proposals touching it wait here; superseded
+  // waiting moves of the same object coalesce (latest wins, all promises settle with its result); and
+  // when the in-flight one commits, the waiting one's `before` values are re-read from the document
+  // as it is right after that commit (a failure leaves them unchanged, so real conflicts still show).
+
+  /** Entity id -> operation id of our in-flight proposal touching it. */
+  private readonly inflight = new Map<string, string>();
+  private readonly waiting: { proposal: ClientProposal; ids: string[]; resolvers: ((r: EditResult) => void)[] }[] = [];
+
+  private static touched(proposal: ClientProposal): string[] {
+    const ids = new Set<string>();
+    for (const c of proposal.changes as readonly { op: string; id?: unknown }[]) if (c.op !== "add" && typeof c.id === "string") ids.add(c.id);
+    return [...ids];
+  }
+
+  /** Single-entity moves / sets of the same fields: the later one fully replaces the earlier. */
+  private static coalescable(a: ClientProposal, b: ClientProposal): boolean {
+    const key = (p: ClientProposal) => (p.changes as readonly { op: string; id?: string; field?: string }[]).map((c) => (c.op === "move" ? `move:${c.id}` : c.op === "set" ? `set:${c.id}:${c.field}` : null));
+    const ka = key(a);
+    const kb = key(b);
+    return ka.length > 0 && !ka.includes(null) && ka.length === kb.length && ka.every((k, i) => k === kb[i]);
+  }
+
+  /** Re-read `before` for the entities our just-committed operation wrote (others keep theirs). */
+  private rebase(proposal: ClientProposal, ids: ReadonlySet<string>): ClientProposal {
+    const s = this.state;
+    if (!s) return proposal;
+    const changes = (proposal.changes as readonly Record<string, unknown>[]).map((c) => {
+      if (!("before" in c) || typeof c["id"] !== "string" || !ids.has(c["id"] as string)) return c;
+      const e = s.entities[c["id"] as string];
+      if (!e) return c;
+      if (c["op"] === "move") return { ...c, before: { parent: e.parent, transform: e.transform } };
+      if (c["op"] === "set" && typeof c["field"] === "string") return { ...c, before: (getEntityPath(e, c["field"] as string) ?? null) as never };
+      return c;
+    });
+    return { ...proposal, changes, baseRevision: Math.max(proposal.baseRevision, s.revision) } as ClientProposal;
+  }
+
+  private releaseInflight(operationId: string, committed: boolean): void {
+    const released = new Set<string>();
+    for (const [id, op] of this.inflight) if (op === operationId) {
+      this.inflight.delete(id);
+      released.add(id);
+    }
+    if (!released.size) return;
+    for (let i = 0; i < this.waiting.length; ) {
+      const w = this.waiting[i]!;
+      if (w.ids.some((id) => this.inflight.has(id))) {
+        i++;
+        continue;
+      }
+      this.waiting.splice(i, 1);
+      const proposal = committed ? this.rebase(w.proposal, released) : w.proposal;
+      void this.sendNow(proposal, w.ids).then((r) => {
+        for (const res of w.resolvers) res(r);
+      });
+    }
+  }
+
+  private sendNow(proposal: ClientProposal, ids: string[]): Promise<EditResult> {
+    for (const id of ids) this.inflight.set(id, proposal.operationId);
     const p = this.track(proposal.operationId, proposal.label ?? "Change", "propose");
     if (!this.deps.send("edit.propose", proposal)) this.fail(proposal.operationId, { ok: false, kind: "unavailable", message: "You're offline. That change wasn't saved." });
     return p;
+  }
+
+  /** Proposals waiting for an earlier edit of the same object (tests / diagnostics). */
+  get queuedEdits(): number {
+    return this.waiting.length;
+  }
+
+  propose(proposal: ClientProposal): Promise<EditResult> {
+    if (!this.deps.canEdit()) return Promise.resolve({ ok: false, kind: "invalid", message: "Your role can't change this world." });
+    const ids = NetWorld.touched(proposal);
+    if (!ids.some((id) => this.inflight.has(id))) return this.sendNow(proposal, ids);
+    return new Promise<EditResult>((resolve) => {
+      const last = this.waiting[this.waiting.length - 1];
+      if (last && NetWorld.coalescable(last.proposal, proposal)) {
+        // A newer move of the same object replaces the waiting one (one commit; both callers settle).
+        last.proposal = proposal;
+        last.resolvers.push(resolve);
+        return;
+      }
+      this.waiting.push({ proposal, ids, resolvers: [resolve] });
+      this.saved.set((v) => ({ ...v, pending: this.pending.size + this.waiting.length }));
+    });
   }
 
   private undoRedo(kind: "undo" | "redo"): Promise<EditResult> {
@@ -513,6 +605,7 @@ export class NetWorld implements WorldSource, EditSink {
   dispose(): void {
     this.endDrag();
     this.disposed = true;
+    for (const w of this.waiting.splice(0)) for (const r of w.resolvers) r({ ok: false, kind: "unavailable", message: "Left the world." });
     for (const [id] of this.pending) this.fail(id, { ok: false, kind: "unavailable", message: "Left the world." });
     this.listeners.clear();
     this.undoListeners.clear();

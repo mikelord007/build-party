@@ -3665,3 +3665,73 @@ button.account {
   border-radius: 0.2em;
   background: rgba(255, 255, 255, 0.16);
 }
+
+/* Overflow guard for dialogs and cards (bug: the conflict card scrolled sideways on long values).
+   Nothing inside a dialog may widen it at any width >= 320 px: grid / flex children may shrink,
+   long words wrap, two-column choices stack on phones. A child that really needs to scroll
+   sideways (e.g. the family tree) owns its own overflow-x container. */
+.dialog {
+  max-width: min(560px, calc(100vw - 32px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.dialog > *,
+.dialog__head > *,
+.dialog__actions > * {
+  min-width: 0;
+}
+.dialog__actions {
+  flex-wrap: wrap;
+}
+.conflict-row,
+.conflict-row__choices,
+.conflict-swatch,
+.conflict-swatch > span {
+  min-width: 0;
+}
+.conflict-row__choices {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.conflict-swatch span {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .conflict-row__choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* Same flaw elsewhere: alternatives tiles, key/value lists (publish, history), compare list,
+   clarification card. */
+.alts,
+.alts__tiles > .alt,
+.alt__name,
+.alt__fact {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.alts__actions {
+  flex-wrap: wrap;
+}
+.kv {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.kv dt,
+.kv dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* (doubled selectors: branching.css / agent.css may load after this file) */
+.bp-compare__list .bp-compare__item {
+  grid-template-columns: 12px minmax(0, 1fr);
+}
+.bp-compare__item .bp-compare__name,
+.bp-compare__item .bp-compare__detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-clarify.agent-clarify,
+.agent-clarify.agent-clarify > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

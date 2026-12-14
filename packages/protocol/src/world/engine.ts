@@ -803,6 +803,18 @@ function intervening(cc: ConflictCtx, stamp: EditStamp | undefined): boolean {
   return true;
 }
 
+/**
+ * Was the current value last written, after the proposal's base, by the proposer themselves (same
+ * user, same job-ness, any seat or tab)? A person never conflicts with themselves: a stale `before`
+ * caused by their own earlier, still-in-flight edit (rapid drags, nudges, two tabs) is last-write-wins.
+ * Compensating proposals (undo / redo) keep the strict check so out-of-order undo never clobbers.
+ */
+function ownLaterEdit(cc: ConflictCtx, stamp: EditStamp | null | undefined): boolean {
+  if (!stamp || !cc.actor || cc.proposal.compensates) return false;
+  if (stamp.revision <= cc.base) return false;
+  return stamp.userId === cc.actor.userId && (stamp.jobId ?? null) === (cc.actor.jobId ?? cc.proposal.jobId ?? null);
+}
+
 function interveningGroups(cc: ConflictCtx, e: Entity): FieldGroup[] {
   return FIELD_GROUPS.filter((g) => intervening(cc, e.lastEdits[g]));
 }
@@ -897,7 +909,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
         const group = p?.group ?? "meta";
         const current = getEntityPath(e, c.field) ?? null;
         if (c.before !== undefined) {
-          if (!jsonEqual(normaliseFor(p?.schema, c.before), current)) {
+          if (!jsonEqual(normaliseFor(p?.schema, c.before), current) && !ownLaterEdit(cc, e.lastEdits[group])) {
             return { ...tag, class: "conflict:value", reason: "valueChanged", id: c.id, field: c.field, base: c.before, current: json(current), proposed: c.value, currentAuthor: e.lastEdits[group], proposedBy };
           }
         } else if (intervening(cc, e.lastEdits[group])) {
@@ -908,7 +920,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
         const current = { parent: e.parent, transform: e.transform };
         const proposed = { parent: c.parent === undefined ? e.parent : c.parent, transform: c.transform ?? e.transform };
         if (c.before !== undefined) {
-          if (!jsonEqual(c.before, current)) {
+          if (!jsonEqual(c.before, current) && !ownLaterEdit(cc, e.lastEdits.transform)) {
             return { ...tag, class: "conflict:value", reason: "valueChanged", id: c.id, field: "transform", base: json(c.before), current: json(current), proposed: json(proposed), currentAuthor: e.lastEdits.transform, proposedBy };
           }
         } else if (intervening(cc, e.lastEdits.transform)) {
@@ -924,7 +936,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
         if (!existing) {
           return { ...tag, class: "conflict:deleted", reason: "behaviourMissing", id: `${c.id}#${c.key}`, retargetCandidates: [] };
         }
-        if (c.before !== undefined ? !jsonEqual(c.before, existing) : intervening(cc, e.lastEdits.behaviours)) {
+        if (c.before !== undefined ? !jsonEqual(c.before, existing) && !ownLaterEdit(cc, e.lastEdits.behaviours) : intervening(cc, e.lastEdits.behaviours)) {
           return {
             ...tag,
             class: "conflict:value",
@@ -966,7 +978,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
         .map((k) => stamps[k] as EditStamp);
       const latest = overlapping.sort((a, b) => b.revision - a.revision)[0] ?? null;
       if (c.before !== undefined) {
-        if (!jsonEqual(normaliseFor(paths[c.field]?.schema, c.before), current)) {
+        if (!jsonEqual(normaliseFor(paths[c.field]?.schema, c.before), current) && !ownLaterEdit(cc, latest)) {
           return { ...tag, class: "conflict:value", reason: "valueChanged", field: c.field, base: c.before, current: json(current), proposed: c.value, currentAuthor: latest, proposedBy };
         }
       } else if (overlapping.some((s) => intervening(cc, s))) {

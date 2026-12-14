@@ -83,3 +83,13 @@ should happen. Use the live demo (https://build-party.vercel.app) or `npx pnpm@1
 50. Start a round → drums fade in; the music dips under the "go" sound and the win fanfare.
 51. Leave it playing 4 minutes or more → it moves to a new track with no harsh notes, distortion or volume jumps.
 52. Use "Next track" to hear all 20 and note any that sound off, too loud or too quiet.
+
+## I. Self-conflicts, conflict card, world planning (Dec 2026 fixes; only unit-tested)
+
+53. Alone, drag the castle around quickly for 10 s (release and grab again before it settles; also hold an arrow key to nudge) → no "changed this first" dialog ever; the castle ends where you last let go; Undo steps back one move at a time.
+54. Same world open in two tabs as the same person, move the same object in both → no conflict card (last move wins).
+55. Two different people move the same object at once → card titled "<their name> changed this first", values in words ("4.5 m east of Maya's · at 42 m west, 12.5 m north…"), no braces or long numbers; at 320 px and 375 px width the card has no sideways scrollbar and the two versions stack.
+56. Two people recolour the same object → card shows colour names with swatches; Keep mine / Keep <name>'s both work.
+57. Open the history compare, alternatives, publish dialog and a clarification card at 320 px width → nothing cut off, no sideways scroll.
+58. On Home, create "Pirate cove at night with a rope bridge, palm trees and a go-kart race." → planned by Claude (no Template label): night sky, ships, bridge, palms, a kart track with a race.
+59. With the AI unavailable (or AI_PROVIDER=fixture), create "Fairground with a carousel", "Robot town with a rocket base", "Coral reef under the sea", "A farm harvest race" → each world matches its prompt (carousel/ferris wheel; spaceship + robots; submarine + coral; farm + race), not a castle; if the model failed, the job card says "The AI planner had a problem, so this world was built from a template." with no error text.

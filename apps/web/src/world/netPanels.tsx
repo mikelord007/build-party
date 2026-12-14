@@ -15,7 +15,8 @@ import { slotOfColour } from "../net/look";
 import { NAP_COPY } from "../net/outage";
 import { signOut } from "../net/identity";
 import { SIGN_OUT_COPY } from "../net/signOutCopy";
-import { colourName, fieldWords } from "./colourName";
+import { fieldWords } from "./colourName";
+import { describeValue } from "./conflictValue";
 
 const ROLE_LABEL: Record<Role, string> = { owner: "Owner", builder: "Builder", player: "Player", spectator: "Watching" };
 const EXPIRY: { value: string; label: string; sec: number }[] = [
@@ -300,14 +301,6 @@ export function ConnectionBanner({ session }: { session: NetSession }) {
 
 // ------------------------------------------------------------------------------------ conflicts
 
-function fmt(v: unknown): string {
-  if (isHex(v)) return colourName(v);
-  if (typeof v === "string") return v;
-  if (typeof v === "number") return String(Math.round(v * 100) / 100);
-  if (Array.isArray(v)) return v.map((x) => (typeof x === "number" ? Math.round(x * 100) / 100 : String(x))).join(", ");
-  return JSON.stringify(v);
-}
-
 const isHex = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
 
 export function ConflictCards({ session }: { session: NetSession }) {
@@ -321,18 +314,28 @@ export function ConflictCards({ session }: { session: NetSession }) {
     else if (r.kind !== "nothing") toast(r.message);
     else toast(r.message);
   };
+  // Who changed it first: named when we know them; the person themselves only via another tab.
+  const nameOf = (userId: string | null) => (!userId ? null : userId === me.id ? "You (another tab)" : (card.people[userId]?.displayName ?? session.personOf(userId).name));
+  const firstAuthor = card.items.find((x) => x.theirAuthor)?.theirAuthor ?? null;
+  const firstName = nameOf(firstAuthor);
+  const title = !firstAuthor ? "Someone changed this first" : firstAuthor === me.id ? "You changed this in another tab first" : `${firstName} changed this first`;
+  const who = !firstAuthor ? "someone else" : firstAuthor === me.id ? "your other tab" : firstName;
   return (
-    <Dialog title="Someone changed this first" onClose={() => void resolve("cancel")} testId="conflict-card">
-      <p className="dialog__text">“{card.label}” touches something a collaborator just changed. Choose which version to keep.</p>
+    <Dialog title={title} onClose={() => void resolve("cancel")} testId="conflict-card">
+      <p className="dialog__text">
+        “{card.label}” touches something {who} just changed. Choose which version to keep.
+      </p>
       {card.items.map((it, i) => {
-        const theirs = it.theirAuthor ? (card.people[it.theirAuthor]?.displayName ?? session.personOf(it.theirAuthor).name) : "Someone";
+        const theirs = nameOf(it.theirAuthor) ?? "Someone";
         const theirSlot = it.theirAuthor ? session.personOf(it.theirAuthor).slot : 1;
         const mySlot = me.look.colourSlot;
+        const field = String(it.field);
+        const possessive = it.theirAuthor === me.id ? "the other tab's" : it.theirAuthor ? `${theirs}'s` : "theirs";
         // Review P1-20: "Tower three · colour", swatches named by colour, each bordered in its author's colour.
         return (
           <div key={i} className="conflict-row" data-testid="conflict-item">
             <p className="muted">
-              {it.name} · {fieldWords(String(it.field))}
+              {it.name} · {fieldWords(field)}
             </p>
             <div className="conflict-row__choices">
               <div className="conflict-swatch" data-testid="conflict-mine">
@@ -340,7 +343,7 @@ export function ConflictCards({ session }: { session: NetSession }) {
                 <span>
                   <strong>{me.name} (you)</strong>
                   <br />
-                  <span>{fmt(it.mine)}</span>
+                  <span>{describeValue(field, it.mine, it.theirs, possessive)}</span>
                 </span>
               </div>
               <div className="conflict-swatch" data-testid="conflict-theirs">
@@ -348,7 +351,7 @@ export function ConflictCards({ session }: { session: NetSession }) {
                 <span>
                   <strong>{theirs}</strong>
                   <br />
-                  <span>{fmt(it.theirs)}</span>
+                  <span>{describeValue(field, it.theirs, it.mine, "yours")}</span>
                 </span>
               </div>
             </div>
@@ -371,11 +374,7 @@ export function ConflictCards({ session }: { session: NetSession }) {
       <div className="dialog__actions">
         {card.choices.includes("keepTheirs") && (
           <Button variant="secondary" onClick={() => void resolve("keepTheirs")} data-testid="conflict-keep-theirs">
-            {(() => {
-              const a = card.items.find((x) => x.theirAuthor)?.theirAuthor;
-              const n = a ? (card.people[a]?.displayName ?? session.personOf(a).name) : null;
-              return n ? `Keep ${n}'s` : "Keep theirs";
-            })()}
+            {!firstAuthor ? "Keep theirs" : firstAuthor === me.id ? "Keep the other tab's" : `Keep ${firstName}'s`}
           </Button>
         )}
         {card.choices.includes("keepMine") && (

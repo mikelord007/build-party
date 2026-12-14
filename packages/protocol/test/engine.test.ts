@@ -283,6 +283,28 @@ describe("detectConflicts", () => {
     expect(own.status).toBe("clean");
   });
 
+  it("a person never conflicts with themselves: stale `before` from their own in-flight move is last-write-wins", () => {
+    const s0 = castleWorld();
+    const t0 = s0.entities.castle_01!.transform;
+    const at = (x: number) => ({ ...t0, position: [x, t0.position[1], t0.position[2]] as [number, number, number] });
+    // Both moves captured `before` from s0 (the second was proposed before the first was acknowledged).
+    const first = propose(s0, alice, [{ op: "move", id: "castle_01", transform: at(5), before: { parent: null, transform: t0 } }]);
+    const second = propose(s0, alice, [{ op: "move", id: "castle_01", transform: at(9), before: { parent: null, transform: t0 } }]);
+    const a1 = mustApply(s0, first);
+    expect(detectConflicts(a1.state, second).status).toBe("clean");
+    const a2 = mustApply(a1.state, second);
+    expect(a2.state.entities.castle_01!.transform.position[0]).toBe(9);
+    // Undo stays step by step: the second op's inverse restores the first op's value, not s0's.
+    const rec = a2.applied.records[0]!;
+    expect(rec.op === "move" && rec.before.transform.position[0]).toBe(5);
+    // The same stale move from someone else is still a real conflict.
+    const theirs = propose(s0, bob, [{ op: "move", id: "castle_01", transform: at(9), before: { parent: null, transform: t0 } }]);
+    expect(detectConflicts(a1.state, theirs).changes[0]).toMatchObject({ class: "conflict:value", currentAuthor: { userId: "usr_alice" } });
+    // Same for a stale colour `before`.
+    const red = mustApply(s0, propose(s0, alice, [{ op: "set", id: "castle_01", field: "material.wallColour", before: "#A99F90", value: "#B64A36" }]));
+    expect(detectConflicts(red.state, propose(s0, alice, [{ op: "set", id: "castle_01", field: "material.wallColour", before: "#A99F90", value: "#2E8B57" }])).status).toBe("clean");
+  });
+
   it("deleted target: conflict:deleted with retarget candidates", () => {
     let s0 = castleWorld();
     s0 = mustApply(s0, propose(s0, alice, [{ op: "add", entity: content("castle_02", { name: "Castle", transform: { position: [40, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] } }) }])).state;

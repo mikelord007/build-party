@@ -129,7 +129,8 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
       )}
       {templateInfo(m).reason && (
         <p className="muted agent-job__fallback" data-testid="agent-template-reason">
-          Built from a template: {templateInfo(m).reason}
+          {/* The server now sends a full sentence ("The AI planner had a problem, so this world was built from a template."). */}
+          {/\.$/.test(templateInfo(m).reason ?? "") ? templateInfo(m).reason : `Built from a template: ${templateInfo(m).reason}`}
         </p>
       )}
       {running && st !== "needs-input" && (

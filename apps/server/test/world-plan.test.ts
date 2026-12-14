@@ -12,9 +12,8 @@ import type { AgentProviderBundle } from "../src/ai/factory.js";
 import { FixtureProvider } from "../src/ai/fixture.js";
 import { AgentError, type AgentProvider, type AgentTurnRequest, type AgentTurnResult, emptyUsage } from "../src/ai/provider.js";
 import { checkAnthropicRequestBudget, lintPortableSchema, toAnthropicSchema } from "../src/ai/schema.js";
-import { readTools } from "../src/orchestrator/tools.js";
-import { decideWorldPieces, worldPieces, worldTemplateKind } from "../src/orchestrator/world-created.js";
-import { WorldPlan } from "../src/orchestrator/world-plan.js";
+import { FALLBACK_PLANNER, decideWorldPieces, worldPieces, worldTemplateKind } from "../src/orchestrator/world-created.js";
+import { WorldPlanDraft, closest } from "../src/orchestrator/world-plan.js";
 import { WorldView } from "../src/orchestrator/world-view.js";
 
 const EXAMPLES = [
@@ -25,7 +24,7 @@ const EXAMPLES = [
 ];
 
 const view = new WorldView(createWorldState({ worldId: "wld_plan" }), null);
-const step = (id: string, tool: string, args: unknown, dependsOn: string[] = [], waitFor: string | null = null) => ({ id, tool, label: `Doing ${id}`, argsJson: JSON.stringify(args), dependsOn, waitFor });
+const step = (id: string, tool: string, args: unknown, dependsOn: string[] = [], waitFor = "") => ({ id, tool, label: `Doing ${id}`, argsJson: JSON.stringify(args), dependsOn, waitFor });
 const env = { timeOfDay: 11, weather: "clear", weatherIntensity: 0, lake: "auto", skyZenith: "", skyHorizon: "", fogColour: "", waterColour: "#1FB8B0" };
 
 /** What a model might return for each prompt (the fake stands in for the model). */
@@ -95,11 +94,27 @@ async function decide(provider: AgentProvider, prompt: string, db = fakeDb()) {
 }
 
 describe("world creation planned by the model (fake provider)", () => {
-  it("the world-plan schema stays inside the portable strict subset and Anthropic's request budget", () => {
-    const out = toAnthropicSchema(WorldPlan);
+  it("the world-plan output schema is small: no enums, no patterns, no tools in the call", async () => {
+    const out = toAnthropicSchema(WorldPlanDraft);
     expect(lintPortableSchema(out, { target: "anthropic" }).errors).toEqual([]);
-    const tools = readTools(() => view).map((t) => toAnthropicSchema(t.input));
-    expect(checkAnthropicRequestBudget(tools, out)).toEqual([]);
+    expect(checkAnthropicRequestBudget([], out)).toEqual([]);
+    const json = JSON.stringify(out);
+    expect(json).not.toContain('"enum"');
+    expect(json).not.toContain('"pattern"');
+    expect(json.length).toBeLessThan(4000);
+    const model = new FakeModel(fakeModelPlan);
+    await decide(model, EXAMPLES[0]!);
+    expect(model.requests[0]!.tools).toEqual([]);
+    // The vocabulary travels in the prompt context instead.
+    expect(model.requests[0]!.context).toContain("Library prefabs (placePrefab):");
+    expect(model.requests[0]!.context).toContain("Game templates:");
+  });
+
+  it("near-misses are repaired: case, synonyms, plant variants given as kinds", () => {
+    expect(closest("Pirate-Galleon", ["boat", "kart"], { "pirate-galleon": "boat" })).toBe("boat");
+    expect(closest("PlacePrefab", ["placePrefab", "simulate"])).toBe("placePrefab");
+    expect(closest("captureTheFlag", ["teamCapture", "race"], { "capture-the-flag": "teamCapture" })).toBe("teamCapture");
+    expect(closest("zeppelin", ["boat", "kart"])).toBeNull();
   });
 
   it("a pirate prompt and a castle prompt give different validated piece lists, labelled with the model", async () => {
@@ -134,26 +149,64 @@ describe("world creation planned by the model (fake provider)", () => {
     expect(db.usage[0]![1]).toBe("ai:world-plan");
   });
 
-  it("an invalid plan (unknown prefab, dangling waitFor) falls back to the template, labelled as template", async () => {
-    const bad = new FakeModel((p) => {
-      const plan = fakeModelPlan(p) as { pieces: Array<{ steps: Array<{ argsJson: string; waitFor: string | null }> }> };
+  it("near-miss vocabulary and loose values are repaired server-side instead of failing", async () => {
+    const sloppy = new FakeModel((p) => {
+      const plan = fakeModelPlan(p) as { theme: string; environment: { weather: string }; pieces: Array<{ steps: Array<{ tool: string; argsJson: string; waitFor: string }> }>; game: Array<{ template: string }> };
+      plan.theme = "Tropical";
+      plan.environment.weather = "Sunny";
       plan.pieces[0]!.steps[0]!.argsJson = JSON.stringify({ prefab: "pirate-galleon", params: {}, place: { at: "landmark:beach0" } });
+      plan.pieces[0]!.steps[0]!.tool = "PlacePrefab";
       plan.pieces[1]!.steps[0]!.waitFor = "kraken";
+      plan.pieces[3]!.steps[0]!.argsJson = JSON.stringify({ prototypes: [{ kind: "palm", weight: 1 }], around: "landmark:beach0", radius: 30, count: 25 });
+      plan.game[0]!.template = "captureTheFlag";
+      return plan;
+    });
+    const d = await decide(sloppy, EXAMPLES[3]!);
+    expect(d.provider).toEqual({ name: "anthropic", model: "claude-opus-5-5" });
+    expect(d.fallbackReason).toBeNull();
+    const ships = JSON.parse(d.pieces.find((x) => x.name === "ships")!.plan.steps[0]!.argsJson);
+    expect(ships.prefab).toBe("boat");
+    expect(d.pieces.find((x) => x.name === "bridge")!.plan.steps[0]!.waitFor).toBeNull();
+    const palms = JSON.parse(d.pieces.find((x) => x.name === "palms")!.plan.steps[0]!.argsJson);
+    expect(palms.prototypes[0]).toMatchObject({ kind: "plant", params: { variant: "palm", theme: "tropical" } });
+    expect(JSON.parse(d.pieces.find((x) => x.name === "game")!.plan.steps[0]!.argsJson).template).toBe("teamCapture");
+  });
+
+  it("an unrepairable plan is retried once with the errors, then falls back to a plain-worded template", async () => {
+    const bad = new FakeModel((p) => {
+      const plan = fakeModelPlan(p) as { pieces: Array<{ steps: Array<{ argsJson: string }> }> };
+      for (const pc of plan.pieces) for (const st of pc.steps) st.argsJson = JSON.stringify({ prefab: "zeppelin", kind: "zeppelin", place: { at: "landmark:spawn" } });
       return plan;
     });
     const d = await decide(bad, EXAMPLES[3]!);
+    expect(bad.requests).toHaveLength(2);
+    expect(bad.requests[1]!.messages.at(-1)!.text).toContain("failed these server checks");
     expect(d.provider).toEqual({ name: "template" });
     expect(d.meta.source).toBe("template");
-    expect(d.fallbackReason).toBe("the plan did not pass validation");
-    expect(d.meta.fallbackReason).toBe("the plan did not pass validation");
+    expect(d.fallbackReason).toBe(FALLBACK_PLANNER);
+    expect(d.meta.fallbackReason).toBe(FALLBACK_PLANNER);
     expect(d.pieces.map((p) => p.name)).toEqual(worldPieces(EXAMPLES[3]!, view).map((p) => p.name));
+  });
+
+  it("a retry that fixes the plan is used (both calls billed as one world plan)", async () => {
+    let n = 0;
+    const flaky = new FakeModel((p) => {
+      const plan = fakeModelPlan(p) as { pieces: unknown[] };
+      if (n++ === 0) plan.pieces = plan.pieces.slice(0, 1);
+      return plan;
+    });
+    const d = await decide(flaky, EXAMPLES[0]!);
+    expect(flaky.requests).toHaveLength(2);
+    expect(d.meta.source).toBe("model");
+    expect(d.meta.usage.requests).toBe(2);
   });
 
   it("a provider failure (schema-invalid output) also falls back to the labelled template", async () => {
     const broken = new FakeModel(() => ({ reply: "oops", pieces: [] }));
     const d = await decide(broken, EXAMPLES[0]!);
     expect(d.provider.name).toBe("template");
-    expect(d.fallbackReason).toBe("the planner failed (output_invalid)");
+    expect(d.fallbackReason).toBe(FALLBACK_PLANNER);
+    expect(d.fallbackReason).not.toMatch(/output_invalid|400|schema/);
   });
 });
 
@@ -180,5 +233,36 @@ describe("template worlds (fixture mode)", () => {
     expect(snowEnv).toEqual(expect.arrayContaining([{ field: "weather", value: { kind: "snow", intensity: 0.8 } }, { field: "lakeFrozen", value: true }, { field: "theme", value: "winter" }]));
     const palms = JSON.parse(sets[3]!.find((p) => p.name === "palms")!.plan.steps[0]!.argsJson);
     expect(palms.prototypes[0].params).toMatchObject({ variant: "palm", theme: "tropical" });
+  });
+
+  it("other Home ideas get a matching composed world, not the castle", () => {
+    const kinds = (p: string) => worldPieces(p, view).map((x) => x.name);
+    const argsOf = (p: string) => worldPieces(p, view).flatMap((x) => x.plan.steps).map((st) => JSON.parse(st.argsJson) as { prefab?: string; kind?: string; template?: string; params?: { variant?: string }; prototypes?: Array<{ params?: { variant?: string } }> });
+    const vocab = (p: string) => argsOf(p).flatMap((a) => [a.prefab, a.kind, a.template, a.params?.variant, ...(a.prototypes ?? []).map((x) => x.params?.variant)]).filter(Boolean);
+    const cases: Array<[string, string[]]> = [
+      ["A farm where everyone races to harvest the crops", ["farm", "race"]],
+      ["Fairground with a carousel and a ferris wheel", ["ride", "amusementRide"]],
+      ["Mushroom forest treasure hunt", ["mushroom", "treasure-chest", "treasureHunt"]],
+      ["Jungle obstacle course", ["swinging-hammer", "palm"]],
+      ["Robot town with a rocket base", ["spaceship", "npc-robot"]],
+      ["Coral reef under the sea", ["submarine", "coral"]],
+      ["Ride horses around a lake", ["horse", "friendlyMount"]],
+      ["A flying lever on a beach", ["lever", "grantFlight", "palm"]],
+      ["A village quest to find a lost key", ["npc-villager", "npcQuest", "village"]],
+      ["A go-kart race in the forest", ["race-track", "race", "oak"]],
+    ];
+    for (const [prompt, expected] of cases) {
+      expect(worldTemplateKind(prompt), prompt).toBe("composed");
+      expect(vocab(prompt), prompt).toEqual(expect.arrayContaining(expected));
+      expect(vocab(prompt), prompt).not.toContain("castle");
+      const builds = kinds(prompt).filter((n) => n !== "environment");
+      expect(builds.length, prompt).toBeGreaterThanOrEqual(3);
+      expect(builds.length, prompt).toBeLessThanOrEqual(6);
+    }
+    expect(worldTemplateKind("A knight's castle")).toBe("castle");
+    expect(worldTemplateKind("something lovely")).toBe("castle");
+    // Underwater / sci-fi themes reach the environment piece.
+    const reefEnv = JSON.parse(worldPieces("Coral reef under the sea", view)[0]!.plan.steps[0]!.argsJson).changes;
+    expect(reefEnv).toEqual(expect.arrayContaining([{ field: "theme", value: "underwater" }]));
   });
 });

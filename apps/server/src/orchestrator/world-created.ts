@@ -6,8 +6,8 @@
  * - With a real AI provider (anthropic / openai) the pieces come from ONE strict-schema planning
  *   call on the person's prompt (world-plan.ts), labelled with that provider and model.
  * - In fixture mode, and as the labelled fallback when model planning fails, built-in template
- *   pieces are used (provider "template", no model call). Templates are keyword-sensitive for the
- *   Home examples (castle island, snowy race, dragon keep-away, pirate cove).
+ *   pieces are used (provider "template", no model call). Templates are keyword-sensitive: the four
+ *   Home examples keep hand-made templates, other settings / game modes get a composed world.
  */
 import { createId, type SelectionContext } from "@buildparty/protocol";
 import type { Theme } from "@buildparty/procgen";
@@ -36,14 +36,24 @@ function piece(reply: string, intent: Plan["intent"], produces: string[], steps:
   return { reply, intent, costCategory, clarification: null, affectedEntityIds: [], produces, steps, successConditions: [], preview: false };
 }
 
-/** Which built-in template a prompt maps to (keywords of the Home examples; castle island otherwise). */
-export type WorldTemplateKind = "castle" | "snowRace" | "dragon" | "pirate";
+/**
+ * Which built-in template a prompt maps to. The four Home examples keep their hand-made templates;
+ * any other recognisable setting / game mode (ideas.ts on Home) gets a composed world; the castle
+ * island only when the prompt asks for a castle or says nothing recognisable.
+ */
+export type WorldTemplateKind = "castle" | "snowRace" | "dragon" | "pirate" | "composed";
+
+const SNOWY_RE = /\b(snow\w*|winter\w*|icy|ice|frozen|mountains?|alpine|igloos?)\b/;
+const RACE_RE = /\b(race|races|racing|racer|track|karts?|go-?karts?|laps?|grand prix)\b/;
+const CASTLE_RE = /\b(castles?|fort|fortress|keep|knights?|kingdom|medieval|king|queen|princess|prince)\b/;
 
 export function worldTemplateKind(prompt: string): WorldTemplateKind {
   const p = prompt.toLowerCase();
-  if (/\b(pirates?|cove|ships?|boats?|harbou?r|anchors?|sail\w*)\b/.test(p)) return "pirate";
-  if (/\b(sled\w*|sledg\w*|toboggan\w*|ski\w*|race|races|racing|track)\b/.test(p)) return "snowRace";
+  if (/\b(pirates?|cove|ships?|harbou?r|anchors?|sail\w*)\b/.test(p)) return "pirate";
+  if (/\b(sled\w*|sledg\w*|toboggan\w*|ski|skis|skiing)\b/.test(p) || (RACE_RE.test(p) && SNOWY_RE.test(p))) return "snowRace";
   if (/\bdragons?\b/.test(p)) return "dragon";
+  if (CASTLE_RE.test(p)) return "castle";
+  if (promptFeatures(p).recognised) return "composed";
   return "castle";
 }
 
@@ -155,10 +165,11 @@ function dragonPieces(p: string, view: WorldView): WorldPiece[] {
   return out;
 }
 
-function piratePieces(_p: string, view: WorldView): WorldPiece[] {
+function piratePieces(p: string, view: WorldView): WorldPiece[] {
   const l = view.terrain.landmarks;
   const theme: Theme = "tropical";
-  const out: WorldPiece[] = [envPiece(ENV({ timeOfDay: 11, skyZenith: "#3FA8E8", waterColour: "#1FB8B0" }), theme)];
+  const night = /\b(night\w*|moon\w*|dark|spooky|midnight)\b/.test(p);
+  const out: WorldPiece[] = [envPiece(ENV({ timeOfDay: night ? 21.5 : 11, ...(night ? {} : { skyZenith: "#3FA8E8" }), waterColour: "#1FB8B0" }), theme)];
   const beach = l.beach.length ? l.beach : [l.spawn ?? [0, 0, 0]];
   const b0 = "landmark:beach0";
   out.push({
@@ -190,14 +201,223 @@ function piratePieces(_p: string, view: WorldView): WorldPiece[] {
   return out;
 }
 
+/** Settings and game modes a prompt mentions (the Home idea vocabulary, apps/web/src/routes/ideas.ts). */
+export interface PromptFeatures {
+  recognised: boolean;
+  theme: Theme;
+  night: boolean;
+  sunset: boolean;
+  snowy: boolean;
+  settings: Set<string>;
+  modes: Set<string>;
+}
+
+const SETTING_RES: Array<[string, RegExp]> = [
+  ["farm", /\b(farms?|farmyard|barns?|crops?|tractors?|harvest\w*|fields?)\b/],
+  ["fairground", /\b(fair|fairground|funfair|carnival|amusement|theme park|circus)\b/],
+  ["mushroom", /\b(mushrooms?|toadstools?|fung\w+)\b/],
+  ["jungle", /\b(jungles?|rainforests?|tropic\w*)\b/],
+  ["beach", /\b(beach\w*|seaside|sand\w*|shore|island paradise|palms?|palm trees?)\b/],
+  ["lake", /\b(lakes?|ponds?|river|bridges?)\b/],
+  ["snowy", SNOWY_RE],
+  ["scifi", /\b(sci-?fi|robots?|rockets?|space\w*|alien\w*|futur\w*|moon ?base|mars|planet\w*|cyber\w*)\b/],
+  ["underwater", /\b(coral|reefs?|underwater|under the sea|ocean\w*|submarines?|mermaids?|whales?|fish|sea)\b/],
+  ["village", /\b(villages?|towns?|houses?|market\w*|cottages?|hamlet)\b/],
+  ["forest", /\b(forests?|woods|woodland|trees)\b/],
+];
+const MODE_RES: Array<[string, RegExp]> = [
+  ["race", RACE_RE],
+  ["obstacle", /\b(obstacles?|obstacle course|parkour|assault course|ninja|hammers?)\b/],
+  ["treasure", /\b(treasure\w*|chests?|hunt\w*|coins?|gold|loot)\b/],
+  ["flag", /\b(capture|flags?|ctf|teams?)\b/],
+  ["horse", /\b(horses?|pony|ponies|riding)\b/],
+  ["flight", /\b(fly|flying|flight|levers?|wings?|soar\w*)\b/],
+  ["iceSlide", /\b(ice slide|slides?|skat\w+|sliding)\b/],
+  ["rides", /\b(carousels?|ferris\w*|merry-go-round|rides?)\b/],
+  ["quest", /\b(quests?|npcs?|villagers?|errands?|adventure)\b/],
+];
+
+export function promptFeatures(prompt: string): PromptFeatures {
+  const p = prompt.toLowerCase();
+  const settings = new Set(SETTING_RES.filter(([, re]) => re.test(p)).map(([k]) => k));
+  const modes = new Set(MODE_RES.filter(([, re]) => re.test(p)).map(([k]) => k));
+  if (/\bfarm\b/.test(p) && /\bharvest/.test(p)) modes.add("harvest");
+  if (settings.has("farm")) modes.add("harvest");
+  const theme: Theme = settings.has("scifi") ? "scifi" : settings.has("underwater") ? "underwater" : settings.has("snowy") || modes.has("iceSlide") ? "winter" : settings.has("jungle") || settings.has("beach") ? "tropical" : "medieval";
+  return {
+    recognised: settings.size + modes.size > 0,
+    theme,
+    night: /\b(night\w*|moon\w*|dark|spooky|stars?|midnight)\b/.test(p),
+    sunset: /\b(sunset|dusk|evening|sunrise|dawn)\b/.test(p),
+    snowy: settings.has("snowy") || modes.has("iceSlide"),
+    settings,
+    modes,
+  };
+}
+
 /**
- * Template plans for the starter world (no model call). Keyword-sensitive for the Home examples so
- * a pirate, snowy-race, dragon or castle prompt each gives a visibly different world.
+ * A world composed from the prompt's settings and game modes (fallback / fixture path, no model):
+ * gameplay pieces first, then the setting, padded with a fitting forest to at least three pieces.
+ */
+function composedPieces(p: string, view: WorldView): WorldPiece[] {
+  const f = promptFeatures(p);
+  const l = view.terrain.landmarks;
+  const theme = f.theme;
+  const th = (steps: PlanStep[]) => applyTheme(steps, theme);
+  const env = ENV({
+    timeOfDay: f.night ? 21.5 : f.sunset ? 18.5 : 11,
+    weather: f.snowy ? "snow" : "clear",
+    weatherIntensity: f.snowy ? 0.7 : 0,
+    lake: f.snowy ? "frozen" : "auto",
+    ...(theme === "underwater" ? { waterColour: "#1F7FA8", fogColour: "#3C8FB0", skyHorizon: "#8FD3E8" } : {}),
+    ...(theme === "tropical" ? { skyZenith: "#3FA8E8", waterColour: "#1FB8B0" } : {}),
+    ...(theme === "scifi" ? { skyZenith: "#1B1F4A", skyHorizon: "#6B5BD6" } : {}),
+  });
+  const out: WorldPiece[] = [envPiece(env, theme)];
+  // Sites handed out once each so pieces don't pile up in one place.
+  const free: string[] = [
+    ...(l.villageSite ? ["landmark:villageSite"] : []),
+    ...(l.hilltop ? ["landmark:hilltop"] : []),
+    ...l.forestSites.slice(0, 3).map((_, i) => `landmark:forest${i}`),
+    ...l.beach.slice(0, 3).map((_, i) => `landmark:beach${i}`),
+  ];
+  const site = (...prefer: string[]): string => {
+    const pick = prefer.find((x) => free.includes(x)) ?? free[0] ?? "landmark:spawn";
+    const i = free.indexOf(pick);
+    if (i >= 0) free.splice(i, 1);
+    return pick;
+  };
+  const add = (name: string, publicLabel: string, produces: string[], steps: PlanStep[], cost: Plan["costCategory"] = "cheap", intent: Plan["intent"] = "build") => {
+    if (out.some((x) => x.name === name)) return;
+    out.push({ name, publicLabel, plan: piece(`${publicLabel}.`, intent, produces, th(steps), cost) });
+  };
+  const builds = () => out.length - 1;
+  const treeMix = (): Array<{ kind: string; params: { variant: string }; weight: number }> =>
+    f.settings.has("mushroom") ? [{ kind: "plant", params: { variant: "mushroom" }, weight: 3 }, { kind: "plant", params: { variant: "flowers" }, weight: 1 }]
+    : theme === "tropical" ? [{ kind: "plant", params: { variant: "palm" }, weight: 3 }, { kind: "plant", params: { variant: "bush" }, weight: f.settings.has("jungle") ? 3 : 1 }]
+    : theme === "underwater" ? [{ kind: "plant", params: { variant: "kelp" }, weight: 2 }, { kind: "plant", params: { variant: "coral" }, weight: 3 }]
+    : f.snowy ? [{ kind: "plant", params: { variant: "pine" }, weight: 3 }]
+    : [{ kind: "plant", params: { variant: "oak" }, weight: 3 }, { kind: "plant", params: { variant: "pine" }, weight: 2 }];
+  const scatter = (name: string, label: string, at: string, count: number, prototypes = treeMix()) =>
+    add(name, label, [name], [s(name, "scatterInstances", label, { prototypes, around: at, radius: 36, count, minSpacing: 4, keepEntrancesClear: true, corridorWidth: 3, name: label.replace(/^Planting /, "").replace(/^./, (c) => c.toUpperCase()) })], "standard");
+
+  // --- game modes -------------------------------------------------------------------------------
+  if (f.modes.has("race")) {
+    const from = l.hilltop ?? l.spawn ?? [0, 0, 0];
+    const at = trackSite(view, from, 50);
+    add("track", "Laying a race track", ["track"], [
+      s("track", "generateStructure", "Laying a race track", { kind: "race-track", params: { size: 40, checkpoints: 4, startSlots: 8, barriers: true, hills: 3 }, place: at ? { at: `xz:${at[0]},${at[2]}`, faceToward: "landmark:spawn" } : { at: site("landmark:villageSite") }, name: "Race track", levelGround: false }),
+      s("drive-track", "simulate", "Test-running a lap", { test: "trackDriveable", subject: "track" }, ["track"]),
+      s("race", "attachBehaviour", "Setting up the race", { template: "race", target: "step:track", args: targs({ laps: 2, vehicle: "kart", powerUps: true }) }, ["track"]),
+    ], "standard", "mixed");
+  }
+  if (f.modes.has("obstacle")) {
+    const at = site("landmark:hilltop", "landmark:villageSite");
+    add("course", "Building an obstacle course", ["course"], [
+      s("hammers", "placePrefab", "Hanging swinging hammers", { prefab: "swinging-hammer", params: {}, place: { at, relation: "near", distance: 6 }, count: 2, spacing: 8, name: "Hammer" }),
+      s("spinners", "placePrefab", "Placing spinners", { prefab: "spinner", params: {}, place: { at, relation: "near", distance: 16 }, count: 2, spacing: 8, name: "Spinner" }),
+      s("pads", "placePrefab", "Placing bounce pads", { prefab: "bounce-pad", params: {}, place: { at, relation: "near", distance: 24 }, count: 2, spacing: 6, name: "Bounce pad" }),
+      s("finish", "placePrefab", "Putting up the finish gate", { prefab: "finish-gate", params: {}, place: { at, relation: "near", distance: 32 }, name: "Finish" }),
+    ], "cheap");
+  }
+  if (f.modes.has("treasure")) {
+    const pts = spreadPoints(view, l.spawn ?? [0, 0, 0], 5, 45);
+    if (pts.length >= 3) {
+      add("chests", "Hiding treasure chests", ["chests"], [
+        s("chests", "placePrefab", `Hiding ${pts.length} treasure chests`, { prefab: "treasure-chest", params: {}, place: { at: "landmark:spawn" }, places: pts.map((q) => ({ at: `xz:${q[0]},${q[2]}`, faceToward: "landmark:spawn" })), name: "Treasure chest" }),
+        s("check-chests", "simulate", "Checking every chest can be reached", { test: "reachability", include: ["chests"], from: "landmark:spawn" }, ["chests"]),
+        s("hunt", "attachBehaviour", "Setting up the treasure hunt", { template: "treasureHunt", target: "step:chests", args: targs({ coins: 100, winCount: pts.length }) }, ["chests"]),
+      ], "cheap", "mixed");
+    }
+  }
+  if (f.modes.has("flag")) {
+    add("flag", "Planting the capture flag", ["flag"], [
+      s("flag", "placePrefab", "Planting the capture flag", { prefab: "flag", params: {}, place: { at: "landmark:spawn", relation: "near", distance: 30 }, name: "Capture flag" }),
+      s("capture", "attachBehaviour", "Setting up the capture round", { template: "teamCapture", target: "step:flag", args: targs({ radius: 6, target: 100 }) }, ["flag"]),
+    ], "cheap", "mixed");
+  }
+  if (f.modes.has("horse")) {
+    add("horses", "Bringing horses to ride", ["horses"], [
+      s("horse", "placePrefab", "Bringing a horse to ride", { prefab: "horse", params: {}, place: { at: "landmark:spawn", relation: "near", distance: 14 }, name: "Horse" }),
+      s("mount", "attachBehaviour", "Making the horse rideable", { template: "friendlyMount", target: "step:horse", args: targs({ kind: "horse" }) }, ["horse"]),
+    ], "cheap", "mixed");
+  }
+  if (f.modes.has("flight")) {
+    add("lever", "Placing a flying lever", ["lever"], [
+      s("lever", "placePrefab", "Placing a lever that lets everyone fly", { prefab: "lever", params: {}, place: { at: "landmark:spawn", relation: "near", distance: 8 }, name: "Flying lever" }),
+      s("fly", "attachBehaviour", "Wiring the lever to flight", { template: "grantFlight", target: "step:lever", args: targs({ durationS: 0 }) }, ["lever"]),
+    ], "cheap", "mixed");
+  }
+  if (f.modes.has("rides") || f.settings.has("fairground")) {
+    const at = site("landmark:villageSite", "landmark:hilltop");
+    add("carousel", "Building a carousel", ["carousel"], [
+      s("carousel", "generateStructure", "Building a carousel", { kind: "ride", params: { variant: "carousel" }, place: { at }, name: "Carousel", levelGround: true }),
+      s("spin", "attachBehaviour", "Making the carousel turn", { template: "amusementRide", target: "step:carousel", args: [] }, ["carousel"]),
+    ], "standard", "mixed");
+    add("ferris", "Building a ferris wheel", ["ferris"], [
+      s("ferris", "generateStructure", "Building a ferris wheel", { kind: "ride", params: { variant: "ferris-wheel" }, place: { at, relation: "near", distance: 24 }, name: "Ferris wheel", levelGround: true }),
+      s("turn", "attachBehaviour", "Making the ferris wheel turn", { template: "amusementRide", target: "step:ferris", args: [] }, ["ferris"]),
+    ], "standard", "mixed");
+  }
+  if (f.modes.has("quest")) {
+    add("quest", "Giving a villager a quest", ["quest"], [
+      s("npc", "placePrefab", "Placing a villager with a quest", { prefab: "npc-villager", params: {}, place: { at: "landmark:spawn", relation: "near", distance: 10 }, name: "Villager" }),
+      s("key", "placePrefab", "Hiding the lost key", { prefab: "key", params: {}, place: { at: l.forestSites.length ? "landmark:forest0" : "landmark:villageSite" }, name: "Lost key" }),
+      s("ask", "attachBehaviour", "Setting up the quest", { template: "npcQuest", target: "step:npc", args: targs({ item: "key", reward: 50, ask: "I lost my key somewhere out there. Can you find it?", thanks: "My key! Thank you!" }) }, ["npc", "key"]),
+    ], "cheap", "mixed");
+  }
+  if (f.modes.has("harvest") || f.settings.has("farm")) {
+    const at = site("landmark:villageSite", "landmark:forest0");
+    add("farm", "Planting a farm", ["farm"], [
+      s("farm", "generateStructure", "Planting a farm with crop plots", { kind: "farm", params: {}, place: { at }, name: "Farm", levelGround: true }),
+      s("harvest", "attachBehaviour", "Setting up the harvest game", { template: "farm", target: "step:farm", args: [] }, ["farm"]),
+    ], "standard", "mixed");
+    add("windmill", "Raising a windmill", ["windmill"], [s("windmill", "placePrefab", "Raising a windmill", { prefab: "windmill", params: {}, place: { at, relation: "near", distance: 22 }, name: "Windmill" })]);
+  }
+
+  // --- settings ---------------------------------------------------------------------------------
+  if (f.settings.has("scifi")) {
+    add("rocket", "Landing a spaceship", ["rocket"], [s("rocket", "placePrefab", "Landing a spaceship", { prefab: "spaceship", params: {}, place: { at: site("landmark:hilltop", "landmark:villageSite") }, name: "Spaceship" })]);
+    add("robots", "Waking up the robots", ["robots"], [s("robots", "placePrefab", "Waking up three robots", { prefab: "npc-robot", params: {}, place: { at: "landmark:spawn", relation: "near", distance: 16 }, count: 3, spacing: 6, name: "Robot" })]);
+    scatter("crystals", "Growing crystal fields", site("landmark:forest0", "landmark:forest1"), 40, [{ kind: "rock", params: { variant: "crystal" }, weight: 2 }, { kind: "plant", params: { variant: "pine" }, weight: 2 }]);
+  }
+  if (f.settings.has("underwater")) {
+    add("sub", "Docking a submarine", ["sub"], [s("sub", "placePrefab", "Docking a submarine", { prefab: "submarine", params: {}, place: { at: l.lakeCentre ? "landmark:lakeCentre" : site("landmark:beach0") }, name: "Submarine" })]);
+    add("whale", "Bringing a whale", ["whale"], [s("whale", "placePrefab", "Bringing a friendly whale", { prefab: "whale", params: {}, place: { at: l.lakeCentre ? "landmark:lakeCentre" : "landmark:spawn", relation: "near", distance: 18 }, name: "Whale" })]);
+    scatter("reef", "Growing a coral reef", site("landmark:beach0", "landmark:forest0"), 45);
+  }
+  if (f.settings.has("snowy")) {
+    add("lodge", "Building snowy cabins", ["lodge"], [s("lodge", "placePrefab", "Building three snowy cabins", { prefab: "cottage", params: {}, place: { at: site("landmark:hilltop", "landmark:villageSite"), relation: "near", distance: 14 }, count: 3, spacing: 12, name: "Cabin" })]);
+  }
+  if (f.settings.has("village")) {
+    add("village", "Building a village", ["village"], [s("village", "generateStructure", "Building a small village", { kind: "village", params: { houses: 6, radius: 25 }, place: { at: site("landmark:villageSite") }, name: "Village", levelGround: false })], "standard");
+  }
+  if (f.settings.has("lake") && l.lakeCentre) {
+    add("bridge", "Building a bridge over the lake", ["bridge"], [s("bridge", "generateStructure", "Building a bridge over the lake", { kind: "bridge", params: { variant: "plank", length: 14 }, place: { at: "landmark:lakeCentre", relation: "near", distance: Math.max(6, l.lakeRadius ?? 10) }, name: "Bridge", levelGround: false })]);
+  }
+  if (f.settings.has("beach") || f.settings.has("jungle")) scatter("palms", f.settings.has("jungle") ? "Planting a thick jungle" : "Planting palm trees along the beach", site("landmark:beach0", "landmark:forest0"), f.settings.has("jungle") ? 70 : 35);
+  if (f.settings.has("mushroom")) scatter("mushrooms", "Growing a mushroom forest", site("landmark:forest0", "landmark:forest1"), 55);
+  if (f.settings.has("forest")) scatter("forest", "Planting a forest", site("landmark:forest0", "landmark:forest1"), 55);
+  // Pad with fitting scenery to at least three build pieces.
+  if (builds() < 3) scatter("forest", f.settings.has("mushroom") ? "Growing more mushrooms" : "Planting trees", site("landmark:forest0", "landmark:forest1", "landmark:beach0"), 50);
+  if (builds() < 3 && l.lakeCentre) {
+    const r = Math.max(6, l.lakeRadius ?? 20);
+    add("shore", "Dressing the lake shore", ["shore"], [s("shore", "scatterInstances", "Placing rocks along the lake shore", { prototypes: [{ kind: "rock", params: { variant: f.snowy ? "ice" : "boulder" }, weight: 1 }, { kind: "rock", params: { variant: "rock" }, weight: 2 }], around: "landmark:lakeCentre", radius: Math.min(400, r + 12), innerRadius: r + 1, count: 24, minSpacing: 3, keepEntrancesClear: false, corridorWidth: 3, name: "Lake shore" })]);
+  }
+  if (builds() < 3) add("cottages", "Building a few cottages", ["cottages"], [s("cottages", "placePrefab", "Building a few cottages", { prefab: "cottage", params: {}, place: { at: site("landmark:villageSite", "landmark:hilltop"), relation: "near", distance: 10 }, count: 3, spacing: 12, name: "Cottage" })]);
+  // At most six build pieces (gameplay first).
+  return [out[0]!, ...out.slice(1, 7)];
+}
+
+/**
+ * Template plans for the starter world (no model call). The Home examples keep their hand-made
+ * templates; any other recognisable setting or game mode gets a composed world, so even the
+ * fallback matches the prompt. The castle island only for castles or unrecognisable prompts.
  */
 export function worldPieces(prompt: string, view: WorldView): WorldPiece[] {
   const p = prompt.toLowerCase();
   const kind = worldTemplateKind(p);
-  const out = kind === "pirate" ? piratePieces(p, view) : kind === "snowRace" ? snowRacePieces(p, view) : kind === "dragon" ? dragonPieces(p, view) : castlePieces(p, view);
+  const out = kind === "pirate" ? piratePieces(p, view) : kind === "snowRace" ? snowRacePieces(p, view) : kind === "dragon" ? dragonPieces(p, view) : kind === "composed" ? composedPieces(p, view) : castlePieces(p, view);
   return out.filter((x) => validatePlan(x.plan, "owner").length === 0);
 }
 
@@ -206,6 +426,10 @@ export function defaultSelection(revision: number): SelectionContext {
 }
 
 const emptyMeta = (): PlanMeta => ({ source: "template", provider: "template", model: null, latencyMs: 0, firstTokenMs: null, toolRounds: 0, toolCalls: [], usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 0 }, requestIds: [], fastPath: false, contextTokens: 0, repairs: [] });
+
+/** Player-facing fallback reasons (shown on the job card / thread). Never API error text. */
+export const FALLBACK_PLANNER = "The AI planner had a problem, so this world was built from a template.";
+export const FALLBACK_BUDGET = "Today's AI budget is used up, so this world was built from a template.";
 
 /** Rough upper bound of one world-planning call (USD), checked against the daily caps first. */
 const WORLD_PLAN_COST_USD = 0.25;
@@ -227,7 +451,7 @@ export async function decideWorldPieces(a: { db: Db; config: ServerConfig; logge
   const template = (fallbackReason: string | null): WorldPiecesDecision => ({ pieces: worldPieces(a.prompt, a.view), meta: { ...emptyMeta(), ...(fallbackReason ? { fallbackReason } : {}) }, provider: { name: "template" }, fallbackReason });
   if ("error" in ai || ai.provider.id === "fixture") return template(null);
   const over = await spendCapCrossed(a.db, a.config, { userId: a.world.ownerId, addUsd: WORLD_PLAN_COST_USD }).catch(() => null);
-  if (over) return template("today's agent budget is used up");
+  if (over) return template(FALLBACK_BUDGET);
   const r = await planWorldWithModel({ ai, prompt: a.prompt, view: a.view });
   if (r.turn) {
     const u = r.turn.usage;
@@ -235,9 +459,10 @@ export async function decideWorldPieces(a: { db: Db; config: ServerConfig; logge
   }
   if (!r.ok) {
     a.logger.warn("world planning failed; using the template", { worldId: a.world.worldId, reason: r.reason, errors: r.errors.slice(0, 5) });
-    return template(r.reason);
+    return template(FALLBACK_PLANNER);
   }
   const t = r.turn;
+  if (r.notes.length) a.logger.info("world plan repaired", { worldId: a.world.worldId, notes: r.notes.slice(0, 8) });
   const meta: PlanMeta = {
     source: "model",
     provider: t.provider,
@@ -299,7 +524,7 @@ export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logg
         deadlineSec: a.config.quotas.jobDeadlineSec,
       });
     }
-    const how = d.provider.name === "template" ? (d.fallbackReason ? ` I couldn't plan it with the AI model (${d.fallbackReason}), so I'm using a built-in template instead.` : " [Template: a built-in plan, not an AI model.]") : "";
+    const how = d.provider.name === "template" ? (d.fallbackReason ? ` ${d.fallbackReason}` : " [Template: a built-in plan, not an AI model.]") : "";
     await addThreadMessage(a.db, { worldId: world.worldId, branchId: world.branchId, ownerId: world.ownerId, authorKind: "agent", body: `Building your world in ${d.pieces.length} pieces: ${d.pieces.map((x) => x.name).join(", ")}. Each piece appears as it's ready, and any piece can be retried on its own.${how}`, jobId: null });
     a.orchestrator.kick();
   };

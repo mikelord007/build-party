@@ -119,7 +119,7 @@ export class AnthropicProvider implements AgentProvider {
     const res = await this.client.beta.messages.countTokens({
       model: req.model ?? this.model,
       system,
-      tools,
+      ...(tools.length ? { tools } : {}),
       messages: toMessages(req),
       output_config: { format: { type: "json_schema", schema: outputSchema } },
     });
@@ -159,7 +159,8 @@ export class AnthropicProvider implements AgentProvider {
           model,
           max_tokens: req.limits.maxOutputTokens,
           system,
-          tools,
+          // A turn with no tools (e.g. world planning) sends neither tools nor tool_choice.
+          ...(tools.length ? { tools } : {}),
           messages,
           stream: true,
           // Adaptive thinking is always on for Opus 5.5 (sending `disabled` or `budget_tokens` is a 400);
@@ -168,7 +169,7 @@ export class AnthropicProvider implements AgentProvider {
           // Automatic caching of the growing conversation (second breakpoint; max 4 per request).
           cache_control: { type: "ephemeral" },
           // Forced tool_choice (any/tool) is a 400 on Opus 5.5; only auto/none are used.
-          tool_choice: toolsExhausted ? { type: "none" } : { type: "auto" },
+          ...(tools.length ? { tool_choice: toolsExhausted ? ({ type: "none" } as const) : ({ type: "auto" } as const) } : {}),
           ...(this.opts.refusalFallback === "default" && supportsRefusalFallback(model) ? { betas: [REFUSAL_FALLBACK_BETA], fallbacks: "default" as const } : {}),
         };
 
