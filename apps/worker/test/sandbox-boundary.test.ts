@@ -14,7 +14,7 @@ const HOSTILE_NAMES = ["__proto__", "constructor", "toString", "hasOwnProperty",
 describe("worker tool allow-list", () => {
   it("the registry is exactly the fixed tool set and matches the contracts", () => {
     expect(Object.keys(TOOL_REGISTRY).sort()).toEqual(
-      ["composePrefab", "generateStructure", "inspectWorld", "optimiseModel", "renderPreview", "scatterInstances", "simulate", "validateAsset"].sort(),
+      ["composePrefab", "composeShapes", "generateStructure", "inspectWorld", "optimiseModel", "renderPreview", "scatterInstances", "simulate", "validateAsset"].sort(),
     );
     expect(Object.keys(TOOL_CONTRACTS).sort()).toEqual(Object.keys(TOOL_REGISTRY).sort());
   });

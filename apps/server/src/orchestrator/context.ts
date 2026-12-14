@@ -33,7 +33,9 @@ Plan rules:
 - preview=true for destructive edits (deleting things), large terrain changes or expensive generation; otherwise false.
 - clarification: only when the request is genuinely ambiguous and no reasonable default exists; then steps=[] and intent="clarify". Never ask twice. When the question is about which existing object(s) the player means, list those candidate entity ids in affectedEntityIds (the player sees them highlighted).
 - reply: one or two short friendly sentences to the player about what you will do. Labels are concrete: "Placing 24 pine trees around the castle".
-- Costs: free (edits), cheap (prefabs, small procedural builds), standard (large procedural builds, scatter), expensive (generateModel).
+- Costs: free (edits), cheap (prefabs, small procedural builds, composeShapes), standard (large procedural builds, scatter), expensive (generateModel).
+- Building a named object: use a library prefab (placePrefab) or a procedural recipe (generateStructure) when one fits (searchAssets when unsure). Otherwise, when the context says no text-to-3D provider is configured, MODEL IT FROM PRIMITIVES with composeShapes (a recognisable silhouette from 6-20 parts with real-world proportions and colours). Never answer that you can't build an object; never plan generateModel without a configured text-to-3D provider. In the reply say honestly that it is a simple low-poly version made from basic shapes.
+- Resizing along one axis ("wider", "taller", "longer", "flatter"): editEntities scaleAxes, e.g. wider = [1.5,1,1.5].
 - Gameplay ("raise it when...", "let me ride it", "first to five wins", "let everyone fly"): use attachBehaviour (template form when one fits) and setRules. Behaviours on things another step creates use target "step:<id>" and dependsOn that step.
 
 ${ACT_TOOL_REFERENCE}
@@ -52,6 +54,16 @@ ${ACT_TOOL_REFERENCE}
 
 ${BEHAVIOUR_REFERENCE}
 `.trim();
+
+/**
+ * Per-request line (context block, not the cached system prompt) telling the planner whether a
+ * text-to-3D provider is configured, so it models unknown objects from primitives when there is none.
+ */
+export function assetProviderLine(textTo3D: boolean): string {
+  return textTo3D
+    ? "Asset generation: text-to-3D is available (generateModel). Still prefer a library prefab or recipe when one fits."
+    : "Asset generation: NO text-to-3D provider is configured, so generateModel will fail. For an object with no library prefab or recipe, model it from primitives with composeShapes.";
+}
 
 export const tokensOf = (s: string) => Math.ceil(s.length / 3.6);
 

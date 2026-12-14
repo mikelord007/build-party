@@ -5,7 +5,7 @@
  * All coordinates are metres, world space, Y-up; ground points are `[x, z]`; yaw is degrees about
  * +Y (0 faces +Z, 90 faces +X). Paths are job-relative (`in/...` inputs, `out/...` outputs).
  */
-import { RecipeInput } from "@buildparty/procgen";
+import { RecipeInput, ShapePart } from "@buildparty/procgen";
 import { ContentHash, ENTITY_TYPES, EntityType, Id, TerrainEdit, TerrainEditChange } from "@buildparty/protocol";
 import { z } from "zod";
 import { JobFilePath, RelPath } from "./runtime/job.js";
@@ -175,6 +175,27 @@ export const GenerateStructureResult = z.strictObject({
     plan: FileRef.nullable(),
   }),
 });
+
+// ---------------------------------------------------------------------------------------------
+// composeShapes
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * An arbitrary object modelled from primitive parts (procgen recipe `shapes`): validated part list
+ * -> one entity with a merged GLB, LODs and a box-compound collision proxy, placed like a structure.
+ * The result is exactly the generateStructure result (the same pipeline builds it).
+ */
+export const ComposeShapesArgs = z.strictObject({
+  name: z.string().trim().min(1).max(80),
+  parts: z.array(ShapePart).min(1).max(40),
+  scale: z.number().min(0.1).max(10).default(1),
+  rootId: Id.optional(),
+  placement: PlacementSchema.optional(),
+  terrain: InlineTerrain.optional(),
+  lods: z.boolean().default(true),
+  preview: z.union([PreviewOptions, z.literal(false)]).default(false),
+});
+export const ComposeShapesResult = GenerateStructureResult;
 
 // ---------------------------------------------------------------------------------------------
 // scatterInstances
@@ -534,6 +555,7 @@ export const InspectWorldResult = z.strictObject({ query: z.string(), revisionId
 export const TOOL_CONTRACTS = {
   generateStructure: { version: 1, args: GenerateStructureArgs, result: GenerateStructureResult, description: "Build a procgen recipe (castle, tower, house, village, track, obstacle, farm, ride, floating island, ...) into GLB + LODs, collision meshes, an entity tree, recipe JSON and previews; optionally place it on the pinned terrain (ground snap, foundation levelling proposal, entrance facing a target)." },
   scatterInstances: { version: 1, args: ScatterInstancesArgs, result: ScatterInstancesResult, description: "Seeded scatter of prototype meshes (trees, flowers, rocks) over real terrain, avoiding entities, keep-outs and corridors; reports placed vs requested and why candidates were rejected." },
+  composeShapes: { version: 1, args: ComposeShapesArgs, result: ComposeShapesResult, description: "Model an arbitrary object from up to 40 primitive parts (box, roundedBox, sphere, cylinder, cone, capsule, torus, wedge; size, position, rotation, colour, material) into one entity: GLB + LODs, box-compound collision, entity tree, recipe JSON; placed on the pinned terrain like a structure." },
   composePrefab: { version: 1, args: ComposePrefabArgs, result: ComposePrefabResult, description: "Combine library prefabs / recipes with relative transforms into one grouped entity tree; verifies required gaps between parts with bounds maths." },
   optimiseModel: { version: 1, args: OptimiseModelArgs, result: OptimiseModelResult, description: "Strictly validate an input GLB (in/...), normalise units/pivot/up-axis, weld, decimate to a triangle budget, build a convex/box collision proxy and re-export." },
   validateAsset: { version: 1, args: ValidateAssetArgs, result: ValidateAssetResult, description: "Strict GLB + entity-tree + budget validation with typed findings." },

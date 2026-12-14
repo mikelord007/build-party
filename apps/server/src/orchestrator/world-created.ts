@@ -24,7 +24,7 @@ import { validatePlan } from "./orchestrator.js";
 import type { Plan, PlanStep } from "./plan.js";
 import { addThreadMessage, type PlanMeta } from "./store.js";
 import { createAgentJob, spendCapCrossed } from "./submit.js";
-import { applyTheme, environmentChanges, planWorldWithModel, type WorldPiece, type WorldPlan } from "./world-plan.js";
+import { applyTheme, environmentChanges, planWorldWithModel, worldPlanModel, type WorldPiece, type WorldPlan } from "./world-plan.js";
 import { WorldView } from "./world-view.js";
 
 export type { WorldPiece } from "./world-plan.js";
@@ -255,6 +255,43 @@ export function promptFeatures(prompt: string): PromptFeatures {
   };
 }
 
+/** Sky, weather and lake from the prompt's keywords alone (no model). */
+function keywordEnvironment(f: PromptFeatures): WorldPlan["environment"] {
+  const theme = f.theme;
+  return ENV({
+    timeOfDay: f.night ? 21.5 : f.sunset ? 18.5 : 11,
+    weather: f.snowy ? "snow" : "clear",
+    weatherIntensity: f.snowy ? 0.7 : 0,
+    lake: f.snowy ? "frozen" : "auto",
+    ...(theme === "underwater" ? { waterColour: "#1F7FA8", fogColour: "#3C8FB0", skyHorizon: "#8FD3E8" } : {}),
+    ...(theme === "tropical" ? { skyZenith: "#3FA8E8", waterColour: "#1FB8B0" } : {}),
+    ...(theme === "scifi" ? { skyZenith: "#1B1F4A", skyHorizon: "#6B5BD6" } : {}),
+  });
+}
+
+/**
+ * The sky / weather piece started the moment a world is created from a prompt, while the model is
+ * still planning (keyword detection only; the model's own environment piece, when different, runs
+ * after it and wins). Named `sky` so it never collides with the plan's `environment` piece.
+ */
+export function earlySkyPiece(prompt: string): WorldPiece {
+  const f = promptFeatures(prompt);
+  const p = envPiece(keywordEnvironment(f), f.theme);
+  return { ...p, name: "sky" };
+}
+
+/** setEnvironment changes of a piece (for de-duplicating the early sky against the plan's). */
+function envChangesOf(pc: WorldPiece): string | null {
+  const st = pc.plan.steps.length === 1 && pc.plan.steps[0]!.tool === "setEnvironment" ? pc.plan.steps[0]! : null;
+  if (!st) return null;
+  try {
+    const changes = (JSON.parse(st.argsJson) as { changes?: Array<{ field: string; value: unknown }> }).changes ?? [];
+    return JSON.stringify([...changes].sort((a, b) => a.field.localeCompare(b.field)));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A world composed from the prompt's settings and game modes (fallback / fixture path, no model):
  * gameplay pieces first, then the setting, padded with a fitting forest to at least three pieces.
@@ -264,16 +301,7 @@ function composedPieces(p: string, view: WorldView): WorldPiece[] {
   const l = view.terrain.landmarks;
   const theme = f.theme;
   const th = (steps: PlanStep[]) => applyTheme(steps, theme);
-  const env = ENV({
-    timeOfDay: f.night ? 21.5 : f.sunset ? 18.5 : 11,
-    weather: f.snowy ? "snow" : "clear",
-    weatherIntensity: f.snowy ? 0.7 : 0,
-    lake: f.snowy ? "frozen" : "auto",
-    ...(theme === "underwater" ? { waterColour: "#1F7FA8", fogColour: "#3C8FB0", skyHorizon: "#8FD3E8" } : {}),
-    ...(theme === "tropical" ? { skyZenith: "#3FA8E8", waterColour: "#1FB8B0" } : {}),
-    ...(theme === "scifi" ? { skyZenith: "#1B1F4A", skyHorizon: "#6B5BD6" } : {}),
-  });
-  const out: WorldPiece[] = [envPiece(env, theme)];
+  const out: WorldPiece[] = [envPiece(keywordEnvironment(f), theme)];
   // Sites handed out once each so pieces don't pile up in one place.
   const free: string[] = [
     ...(l.villageSite ? ["landmark:villageSite"] : []),
@@ -481,12 +509,13 @@ export async function decideWorldPieces(a: { db: Db; config: ServerConfig; logge
 }
 
 export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logger; services: () => WorldServices; orchestrator: AgentOrchestrator }): WorldCreatedHook {
-  return async (world, prompt) => {
+  return async (world, prompt, onStep) => {
     if (!prompt || !prompt.trim()) return;
     if (a.orchestrator.aiError && a.config.hosted) {
       a.logger.warn("world created from a prompt but the AI provider is not configured", { worldId: world.worldId });
       return;
     }
+    const t0 = Date.now();
     const services = a.services();
     const host = await services.registry.acquire(world.worldId, world.branchId);
     let view: WorldView;
@@ -498,9 +527,8 @@ export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logg
       await services.registry.release(host);
     }
     await addThreadMessage(a.db, { worldId: world.worldId, branchId: world.branchId, ownerId: world.ownerId, authorKind: "user", body: prompt.slice(0, 2000), jobId: null });
-    const d = await decideWorldPieces({ db: a.db, config: a.config, logger: a.logger, orchestrator: a.orchestrator, world, prompt, view });
     const groupId = `grp_world_${world.worldId}`.slice(0, 64);
-    for (const pc of d.pieces) {
+    const create = async (pc: WorldPiece, d: Pick<WorldPiecesDecision, "provider" | "meta">) => {
       const jobId = createId("job");
       await createAgentJob(a.db, {
         jobId,
@@ -523,9 +551,29 @@ export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logg
         thread: false,
         deadlineSec: a.config.quotas.jobDeadlineSec,
       });
+    };
+    // A real model plans the world (seconds): start the sky / weather piece from the prompt's keywords
+    // right away so the world visibly changes while the plan is in flight.
+    const ai = a.orchestrator.o.ai;
+    const modelPlans = !("error" in ai) && ai.provider.id !== "fixture";
+    let early: WorldPiece | null = null;
+    if (modelPlans) {
+      early = earlySkyPiece(prompt);
+      if (validatePlan(early.plan, "owner").length === 0) {
+        await create(early, { provider: { name: "template" }, meta: { ...emptyMeta(), source: "template" } });
+        a.orchestrator.kick();
+      } else early = null;
     }
+    onStep?.({ key: "wake", label: "Agents waking up", status: "done", ms: Date.now() - t0, detail: early ? "Setting the sky while the plan is drawn up." : null });
+    if (modelPlans) onStep?.({ key: "plan", label: "Planning your world", status: "pending", ms: null, detail: worldPlanModel(ai.models, prompt).role === "fast" ? "Fast planner" : "Full planner (long idea)" });
+    const d = await decideWorldPieces({ db: a.db, config: a.config, logger: a.logger, orchestrator: a.orchestrator, world, prompt, view });
+    const earlyEnv = early ? envChangesOf(early) : null;
+    // The plan's own environment piece runs after the early sky only when it changes something.
+    const pieces = d.pieces.filter((pc) => !(earlyEnv && pc.name === "environment" && envChangesOf(pc) === earlyEnv));
+    for (const pc of pieces) await create(pc, d);
     const how = d.provider.name === "template" ? (d.fallbackReason ? ` ${d.fallbackReason}` : " [Template: a built-in plan, not an AI model.]") : "";
-    await addThreadMessage(a.db, { worldId: world.worldId, branchId: world.branchId, ownerId: world.ownerId, authorKind: "agent", body: `Building your world in ${d.pieces.length} pieces: ${d.pieces.map((x) => x.name).join(", ")}. Each piece appears as it's ready, and any piece can be retried on its own.${how}`, jobId: null });
+    const all = [...(early ? [early] : []), ...pieces];
+    await addThreadMessage(a.db, { worldId: world.worldId, branchId: world.branchId, ownerId: world.ownerId, authorKind: "agent", body: `Building your world in ${all.length} pieces: ${all.map((x) => x.name).join(", ")}. Each piece appears as it's ready, and any piece can be retried on its own.${how}`, jobId: null });
     a.orchestrator.kick();
   };
 }

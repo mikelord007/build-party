@@ -24,6 +24,9 @@ const u = r.turn?.usage;
 const out = {
   prompt,
   provider: ai.label,
+  model: r.turn?.model ?? null,
+  firstTokenMs: r.turn?.firstTokenMs ?? null,
+  modelLatencyMs: r.turn?.latencyMs ?? null,
   apiAccepted: r.ok || !/invalid_request/.test(r.reason),
   ok: r.ok,
   ...(r.ok

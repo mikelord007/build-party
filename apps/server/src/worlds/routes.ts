@@ -191,10 +191,21 @@ export function worldRoutes(ctx: AppContext): Router {
         step({ key: "room", label: "World ready to open", status: "done", ms: 0, detail: "The live room starts when the first player joins." });
         const hook = services.onWorldCreated;
         if (hook) {
-          if (body.prompt?.trim()) step({ key: "agent", label: "Your agent is building from your prompt", status: "pending", ms: null, detail: "Each piece is a separate agent job; it does not count against your agent limits." });
-          Promise.resolve(hook({ worldId, branchId: MAIN_BRANCH, ownerId: a.user.id, revision, startEmpty: body.startEmpty ?? false }, body.prompt ?? null)).catch((err) =>
-            req.log.error("onWorldCreated hook failed", { err, worldId }),
-          );
+          const prompted = !!body.prompt?.trim();
+          if (prompted) step({ key: "agent", label: "Your agent is building from your prompt", status: "pending", ms: null, detail: "Each piece is a separate agent job; it does not count against your agent limits." });
+          // The hook reports `wake` / `plan` steps while it starts; the response waits for them only
+          // briefly (never for the plan itself, which runs on after the world is open).
+          let open = true;
+          let woke: () => void = () => undefined;
+          const started = new Promise<void>((r) => (woke = r));
+          const run = Promise.resolve(
+            hook({ worldId, branchId: MAIN_BRANCH, ownerId: a.user.id, revision, startEmpty: body.startEmpty ?? false }, body.prompt ?? null, (st) => {
+              if (open && steps.length < 8) step(st);
+              if (st.key === "plan" || st.key === "wake") woke();
+            }),
+          ).catch((err) => req.log.error("onWorldCreated hook failed", { err, worldId }));
+          if (prompted) await Promise.race([started.then(() => new Promise((r) => setTimeout(r, 25))), run, new Promise((r) => setTimeout(r, 1500))]);
+          open = false;
         }
       }
       const out = CreateWorldResponse.parse({ worldId, branchId: MAIN_BRANCH, revision, steps });

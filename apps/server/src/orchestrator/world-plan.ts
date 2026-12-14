@@ -92,13 +92,14 @@ World plan rules:
 - theme: the palette that fits the idea (medieval, scifi, underwater, tropical, winter). The server applies it to every themable piece.
 - environment: time of day (0-24 h), weather, lake (frozen for ice), optional colours ("" keeps the default).
 - terrainEdits: 0-4 small edits (radius <= 28 m) only when the idea needs them (a raised lookout, a flattened arena, a sand-painted cove).
-- pieces: 3-6 independent build jobs. Each piece is a small plan (1-6 steps) with the SAME step format as a normal plan: {id, tool, label, argsJson, dependsOn, waitFor}. Allowed tools in pieces: ${WORLD_PIECE_TOOLS.join(", ")}. No generateModel (paid), no proposeChanges.
+- pieces: 3-6 independent build jobs. Each piece is a small plan (1-4 steps) with the SAME step format as a normal plan: {id, tool, label, argsJson, dependsOn, waitFor}. Allowed tools in pieces: ${WORLD_PIECE_TOOLS.join(", ")}. No generateModel (paid), no proposeChanges.
 - Use ONLY real vocabulary: generateStructure kinds are recipe kinds from the context; placePrefab ids are library prefab ids from the context; scatterInstances prototypes are plant/rock variants. Use place refs (landmark:<name>, xz:<x>,<z>, tag:<tag>), never invent ids.
 - Pieces run in parallel. A step that needs something another piece builds sets waitFor to that piece's produces tag and refers to it as tag:<tag>. Within a piece use step:<id> refs and dependsOn.
 - Spread pieces over the island (hilltop, villageSite, lakeCentre, beach0, forest0, spawn) so they do not overlap; keep the spawn clear.
 - Add simulate checks where gameplay depends on them (reachability of chests/checkpoints from landmark:spawn, trackDriveable for race tracks, entranceUsable for castles).
 - game: at most one game template (e.g. race on a track, treasureHunt on chests, teamCapture on a flag zone, friendlyMount on a creature) targeting tag:<targetTag> produced by a piece; or [].
-- reply: one or two short sentences for the player. Labels are concrete ("Mooring two ships in the cove").
+- reply: ONE short sentence for the player. Labels are concrete and short (<= 6 words: "Mooring two ships in the cove").
+- Be terse: at most 6 pieces, at most 4 steps per piece, no prose, no explanations, no optional fields beyond the schema; argsJson holds only the arguments that matter (defaults are filled in by the server). Speed matters: the player is waiting.
 
 ${ACT_TOOL_REFERENCE}
 
@@ -563,8 +564,21 @@ export function validateWorldDraft(draft: WorldPlanDraft, view: WorldView): { ok
  * validated server-side; ONE retry feeds the validation errors back. Never throws: provider errors and
  * invalid plans come back as `ok: false` so the caller can fall back to the labelled template.
  */
+/** Ideas longer than this (characters) go to the full planning model; shorter ones to the fast model. */
+export const WORLD_PLAN_LONG_PROMPT = 280;
+/** Output cap for one world plan: <= 6 compact pieces fit in ~3K tokens; the rest is headroom. */
+export const WORLD_PLAN_MAX_OUTPUT = 6000;
+
+/**
+ * Model for world planning: the FAST model (AI_FAST_MODEL, low effort) for ordinary one-line ideas;
+ * the planning model (AI_MODEL) only for long, detailed prompts.
+ */
+export function worldPlanModel(models: AgentProviderBundle["models"], prompt: string): ReturnType<typeof modelFor> {
+  return prompt.trim().length > WORLD_PLAN_LONG_PROMPT ? { ...modelFor(models, "planning"), effort: "low" } : modelFor(models, "fast");
+}
+
 export async function planWorldWithModel(a: { ai: AgentProviderBundle; prompt: string; view: WorldView; deadlineMs?: number; signal?: AbortSignal }): Promise<WorldPlanOutcome> {
-  const mp = modelFor(a.ai.models, "planning");
+  const mp = worldPlanModel(a.ai.models, a.prompt);
   const deadlineAt = Date.now() + (a.deadlineMs ?? 180_000);
   const idea = `The player's idea for their new world: ${a.prompt.slice(0, 2000)}`;
   let turn: AgentTurnResult<WorldPlanDraft> | null = null;
@@ -581,7 +595,7 @@ export async function planWorldWithModel(a: { ai: AgentProviderBundle; prompt: s
         tools: [],
         allowedPermissions: ["read"],
         output: { name: "world_plan", schema: WorldPlanDraft },
-        limits: { maxToolCalls: 0, maxOutputTokens: 16000, maxIterations: 2, deadlineAt, ...(a.signal ? { signal: a.signal } : {}) },
+        limits: { maxToolCalls: 0, maxOutputTokens: WORLD_PLAN_MAX_OUTPUT, maxIterations: 2, deadlineAt, ...(a.signal ? { signal: a.signal } : {}) },
       });
     } catch (err) {
       const kind = (err as { kind?: string }).kind;

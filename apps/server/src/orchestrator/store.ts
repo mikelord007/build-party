@@ -4,7 +4,7 @@
  * (chat_messages scope private_agent), agent_memory, and the agent-aware job claim.
  */
 import { randomBytes } from "node:crypto";
-import type { DisplacedAvatar, JobRecord, JobResultBounds } from "@buildparty/protocol";
+import { type DisplacedAvatar, type JobPlacement, type JobRecord, type JobResultBounds, jobResultBounds } from "@buildparty/protocol";
 import type { Db, Queryable } from "../db/db.js";
 import type { LeasedJob } from "../db/repos/jobs.js";
 import type { Plan } from "./plan.js";
@@ -71,6 +71,8 @@ export interface Checkpoint {
   /** Operation ids already submitted (stepId -> operationId). */
   ops?: Record<string, string>;
   firstVisibleMs?: number;
+  /** Where each step's build lands, resolved before its worker ran (placeholder for the client). */
+  placements?: Record<string, JobPlacement>;
 }
 
 export interface AgentJobState {
@@ -157,6 +159,25 @@ export async function saveStepCheckpoint(q: Queryable, jobId: string, fence: num
     [jobId, stepId, JSON.stringify(cp), fence],
   );
   return (r.rowCount ?? 0) > 0;
+}
+
+/** Record one step's resolved placement (fenced; merged into the checkpoint JSON). */
+export async function savePlacement(q: Queryable, jobId: string, fence: number, stepId: string, p: JobPlacement): Promise<boolean> {
+  const r = await q.query(
+    `UPDATE agent_job_state SET checkpoint = jsonb_set(jsonb_set(checkpoint, '{placements}', COALESCE(checkpoint->'placements', '{}'::jsonb)), ARRAY['placements', $2::text], $3::jsonb), updated_at = now()
+     WHERE job_id = $1 AND (SELECT fence FROM jobs WHERE job_id = $1) = $4`,
+    [jobId, stepId, JSON.stringify(p), fence],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** The job-level placement: union of its steps' placement boxes, positioned at the first one. */
+export function jobPlacement(cp: Checkpoint | null | undefined): JobPlacement | null {
+  const all = Object.values(cp?.placements ?? {});
+  if (all.length === 0) return null;
+  const bounds = jobResultBounds(all.map((p) => p.bounds));
+  if (!bounds) return null;
+  return { position: all[0]!.position, bounds, estimated: all.some((p) => p.estimated) };
 }
 
 // ---------------------------------------------------------------------------------------------

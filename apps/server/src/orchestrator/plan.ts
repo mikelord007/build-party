@@ -6,6 +6,7 @@
  * step runs, and invalid arguments are a machine-readable error the repair turn sees.
  */
 import { TEMPLATE_IDS, templateCatalogueText, vocabularyText } from "@buildparty/game-sdk";
+import { SHAPE_KINDS, SHAPE_MATERIALS, SHAPES_LIMITS, ShapePart, ShapesParams } from "@buildparty/procgen";
 import { WORLD_THEMES } from "@buildparty/protocol";
 import { z } from "zod";
 
@@ -13,6 +14,7 @@ export const ACT_TOOLS = [
   "generateStructure",
   "scatterInstances",
   "composePrefab",
+  "composeShapes",
   "placePrefab",
   "generateModel",
   "optimiseModel",
@@ -157,6 +159,19 @@ export const ActArgs = {
     gaps: z.array(z.strictObject({ a: z.string(), b: z.string(), minGap: z.number().min(0).max(100) })).max(16).default([]),
     place: Placement,
   }),
+  // Arbitrary objects modelled from primitives (procgen recipe `shapes`). The parts ride inside
+  // argsJson (not the provider's strict grammar) and are validated here, extents included.
+  composeShapes: z
+    .strictObject({
+      name: z.string().trim().min(1).max(80),
+      parts: z.array(ShapePart).min(1).max(SHAPES_LIMITS.maxParts),
+      scale: z.number().min(0.1).max(10).default(1),
+      place: Placement,
+    })
+    .superRefine((a, ctx) => {
+      const r = ShapesParams.safeParse({ name: a.name, parts: a.parts, scale: a.scale });
+      if (!r.success) for (const i of r.error.issues) ctx.addIssue({ code: "custom", path: i.path, message: i.message });
+    }),
   placePrefab: z.strictObject({
     prefab: z.string().min(1).max(64),
     params: Params,
@@ -183,6 +198,8 @@ export const ActArgs = {
           target: TargetRef,
           colour: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
           scale: z.number().min(0.05).max(20).optional(),
+          /** Per-axis multipliers [x, y, z] ("make it wider" = [1.5, 1, 1.5]); combined with `scale`. */
+          scaleAxes: z.tuple([z.number().min(0.05).max(20), z.number().min(0.05).max(20), z.number().min(0.05).max(20)]).optional(),
           move: z.strictObject({ x: Num.default(0), y: Num.default(0), z: Num.default(0) }).optional(),
           moveTo: PlaceRef.optional(),
           rotateYawDeg: Num.optional(),
@@ -300,12 +317,17 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
   Trees: {kind:"plant", params:{variant:"pine"|"oak"|"birch"|"palm"|"bush"|"flowers"|"mushroom"}}; rocks: {kind:"rock", params:{variant:"rock"|"boulder"|"pebbles"}}. Keeps entrances of structures in the area clear.
 - composePrefab {name, parts:[{key, prefab?|kind?, params?, offset:{x,y,z}, yawDeg?}], gaps:[{a,b,minGap}], place}
   Fails with gapViolation when parts are closer than minGap; widen offsets and retry.
+- composeShapes {name, parts:[{shape, size:[x,y,z], at?:[x,y,z], rot?:[xDeg,yDeg,zDeg], color:"#RRGGBB", mat?, solid?}], scale?=1, place}  Models ANY object from primitives as ONE entity (simple low-poly look, LODs, box-compound collision).
+  shape: ${SHAPE_KINDS.join(" | ")}. size = full extents in metres in the part's own frame (sphere = ellipsoid; cylinder/cone/capsule: x,z = diameters, y = height along their axis; torus = ring in the x/y plane facing front: [outer diameter, outer diameter, thickness]; wedge = ramp rising from front to back). at = part centre; object space is metres, y up, +z = front, x = right; the object is set on the ground automatically. rot = degrees about x, y, z (applied z, then x, then y): rot [0,0,90] lays a cylinder along x, rot [90,0,0] points it along +z. mat: ${SHAPE_MATERIALS.join(" | ")} (default matte). solid:false for thin decorations.
+  Limits: 1-${SHAPES_LIMITS.maxParts} parts (aim for 6-20), each size ${SHAPES_LIMITS.minPartSize}-${SHAPES_LIMITS.maxPartSize} m, whole object <= ${SHAPES_LIMITS.maxExtent} m per axis; use real-world sizes and scale for "giant"/"tiny".
+  Example banana: {"name":"Banana","parts":[{"shape":"capsule","size":[0.2,0.55,0.2],"at":[-0.22,0.2,0],"rot":[0,0,55],"color":"#F2D33C"},{"shape":"capsule","size":[0.22,0.5,0.22],"at":[0,0.12,0],"rot":[0,0,90],"color":"#F4D63F"},{"shape":"capsule","size":[0.2,0.55,0.2],"at":[0.26,0.2,0],"rot":[0,0,125],"color":"#F2D33C"},{"shape":"cylinder","size":[0.05,0.1,0.05],"at":[-0.46,0.38,0],"rot":[0,0,35],"color":"#6B4A2B"}],"scale":3,"place":{"at":"hit"}}
+  Example cart: {"name":"Hand cart","parts":[{"shape":"roundedBox","size":[1.2,0.4,0.8],"at":[0,0.55,0],"color":"#A0522D"},{"shape":"torus","size":[0.6,0.6,0.12],"at":[-0.3,0.3,0.45],"color":"#333333"},{"shape":"torus","size":[0.6,0.6,0.12],"at":[-0.3,0.3,-0.45],"color":"#333333"},{"shape":"cylinder","size":[0.06,1.0,0.06],"at":[0.95,0.6,0],"rot":[0,0,80],"color":"#6B4A2B"}],"place":{"at":"player","relation":"inFrontOf"}}
 - placePrefab {prefab, params?, place, count?=1, spacing?=4, name?, places?:[place,...]}  Library prefabs: dragon, horse, whale (rideable, rigged), treasure-chest, kart, cottage, shop, tavern, windmill, farm, tower, drawbridge, castle, flag, checkpoint-gate, npc-villager, carousel, ...
   places: one placement per instance (spread things out, e.g. chests hidden around the island); then count = places.length.
-- generateModel {prompt, targetHeight?=2, rideable?=false, place, referenceImage?:"job"}  Text-to-3D (only when ASSET_PROVIDER=meshy). Static meshes are never rideable: rideable creatures use placePrefab.
+- generateModel {prompt, targetHeight?=2, rideable?=false, place, referenceImage?:"job"}  Text-to-3D, ONLY when the context says a text-to-3D provider is configured; otherwise use composeShapes. Static meshes are never rideable: rideable creatures use placePrefab.
   referenceImage:"job" turns the picture the player attached to this request into the model (image-to-3D); only when the context says a reference image is attached. prompt then names the subject.
 - optimiseModel {fromStep, targetHeight?, triangleBudget?}
-- editEntities {edits:[{target, colour?:"#RRGGBB", scale? (multiplier), move?:{x,y,z}, moveTo?, rotateYawDeg?, rename?, delete?}]}
+- editEntities {edits:[{target, colour?:"#RRGGBB", scale? (uniform multiplier), scaleAxes?:[x,y,z] (per-axis multipliers: "wider" = [1.5,1,1.5], "taller" = [1,1.5,1], "flatter" = [1,0.6,1]), move?:{x,y,z}, moveTo?, rotateYawDeg?, rename?, delete?}]}
   Targets: selected, selected:left, selected:right, selected:nearest, selected:<n>, entity:<id>, tag:<tag>, lastJob, step:<id>.
 - attachBehaviour, two forms (gameplay; compiled by the game SDK, errors come back as diagnostics):
   a) template: {template, target, args:[{name, valueJson}]}  exactly the input of the checkBehaviourTemplate read tool. Expands to behaviour documents on the target (and its parts) plus the game rules the template needs (mode, win condition, scoring).

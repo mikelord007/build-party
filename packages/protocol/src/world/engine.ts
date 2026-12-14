@@ -805,14 +805,25 @@ function intervening(cc: ConflictCtx, stamp: EditStamp | undefined): boolean {
 
 /**
  * Was the current value last written, after the proposal's base, by the proposer themselves (same
- * user, same job-ness, any seat or tab)? A person never conflicts with themselves: a stale `before`
- * caused by their own earlier, still-in-flight edit (rapid drags, nudges, two tabs) is last-write-wins.
+ * user, any seat or tab, by hand OR through any of their own agent jobs)? A person never conflicts
+ * with themselves: a stale `before` caused by their own earlier, still-in-flight edit (rapid drags,
+ * nudges, two tabs, their agent finishing a resize they also nudged by hand) is last-write-wins.
  * Compensating proposals (undo / redo) keep the strict check so out-of-order undo never clobbers.
  */
 function ownLaterEdit(cc: ConflictCtx, stamp: EditStamp | null | undefined): boolean {
   if (!stamp || !cc.actor || cc.proposal.compensates) return false;
   if (stamp.revision <= cc.base) return false;
-  return stamp.userId === cc.actor.userId && (stamp.jobId ?? null) === (cc.actor.jobId ?? cc.proposal.jobId ?? null);
+  return stamp.userId === cc.actor.userId;
+}
+
+/**
+ * {@link intervening}, but never for the proposer's own later edits (any job-ness): the field-level
+ * checks (same field modified since base, stale reads, deletes) only conflict with OTHER people.
+ * Spatial reads and rebase bookkeeping keep {@link intervening}.
+ */
+function interveningOther(cc: ConflictCtx, stamp: EditStamp | undefined): boolean {
+  if (!intervening(cc, stamp)) return false;
+  return !(cc.actor && !cc.proposal.compensates && stamp && stamp.userId === cc.actor.userId);
 }
 
 function interveningGroups(cc: ConflictCtx, e: Entity): FieldGroup[] {
@@ -912,7 +923,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
           if (!jsonEqual(normaliseFor(p?.schema, c.before), current) && !ownLaterEdit(cc, e.lastEdits[group])) {
             return { ...tag, class: "conflict:value", reason: "valueChanged", id: c.id, field: c.field, base: c.before, current: json(current), proposed: c.value, currentAuthor: e.lastEdits[group], proposedBy };
           }
-        } else if (intervening(cc, e.lastEdits[group])) {
+        } else if (interveningOther(cc, e.lastEdits[group])) {
           return { ...tag, class: "conflict:value", reason: "modifiedSinceBase", id: c.id, field: c.field, current: json(current), proposed: c.value, currentAuthor: e.lastEdits[group], proposedBy };
         }
       } else if (c.op === "move") {
@@ -923,7 +934,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
           if (!jsonEqual(c.before, current) && !ownLaterEdit(cc, e.lastEdits.transform)) {
             return { ...tag, class: "conflict:value", reason: "valueChanged", id: c.id, field: "transform", base: json(c.before), current: json(current), proposed: json(proposed), currentAuthor: e.lastEdits.transform, proposedBy };
           }
-        } else if (intervening(cc, e.lastEdits.transform)) {
+        } else if (interveningOther(cc, e.lastEdits.transform)) {
           return { ...tag, class: "conflict:value", reason: "modifiedSinceBase", id: c.id, field: "transform", current: json(current), proposed: json(proposed), currentAuthor: e.lastEdits.transform, proposedBy };
         }
       } else if (c.op === "behaviour.attach") {
@@ -936,7 +947,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
         if (!existing) {
           return { ...tag, class: "conflict:deleted", reason: "behaviourMissing", id: `${c.id}#${c.key}`, retargetCandidates: [] };
         }
-        if (c.before !== undefined ? !jsonEqual(c.before, existing) && !ownLaterEdit(cc, e.lastEdits.behaviours) : intervening(cc, e.lastEdits.behaviours)) {
+        if (c.before !== undefined ? !jsonEqual(c.before, existing) && !ownLaterEdit(cc, e.lastEdits.behaviours) : interveningOther(cc, e.lastEdits.behaviours)) {
           return {
             ...tag,
             class: "conflict:value",
@@ -952,7 +963,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
         }
       } else {
         // delete: anything others changed since base (or children they attached) would be destroyed.
-        const groups = interveningGroups(cc, e);
+        const groups = FIELD_GROUPS.filter((g) => interveningOther(cc, e.lastEdits[g]));
         const first = groups[0];
         if (first !== undefined) {
           return { ...tag, class: "conflict:value", reason: "modifiedSinceBase", id: c.id, field: first, current: json(e.version), proposed: null, currentAuthor: e.lastEdits[first], proposedBy };
@@ -981,7 +992,7 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
         if (!jsonEqual(normaliseFor(paths[c.field]?.schema, c.before), current) && !ownLaterEdit(cc, latest)) {
           return { ...tag, class: "conflict:value", reason: "valueChanged", field: c.field, base: c.before, current: json(current), proposed: c.value, currentAuthor: latest, proposedBy };
         }
-      } else if (overlapping.some((s) => intervening(cc, s))) {
+      } else if (overlapping.some((s) => interveningOther(cc, s))) {
         return { ...tag, class: "conflict:value", reason: "modifiedSinceBase", field: c.field, current: json(current), proposed: c.value, currentAuthor: latest, proposedBy };
       }
       return { ...tag, class: "clean" };
@@ -1041,7 +1052,7 @@ function classifyReads(cc: ConflictCtx, state: WorldState): ReadAssessment[] {
       return { index, class: "conflict:deleted", reason: "targetMissing", id: r.id, retargetCandidates: retargetCandidates(state, cc.options.lookupDeleted?.(r.id)) };
     }
     const group = fieldGroupOf(r.field) ?? "meta";
-    if (e.fieldVersions[group] !== r.version && intervening(cc, e.lastEdits[group])) {
+    if (e.fieldVersions[group] !== r.version && interveningOther(cc, e.lastEdits[group])) {
       return {
         index,
         class: "conflict:value",

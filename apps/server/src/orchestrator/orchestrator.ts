@@ -15,6 +15,7 @@ import {
   type JobEvent,
   type JobRecord,
   type DisplacedAvatar,
+  type JobPlacement,
   type JobResultBounds,
   type JobStep,
   type Role,
@@ -37,7 +38,7 @@ import { getMembership } from "../db/repos/worlds.js";
 import type { Logger } from "../log/logger.js";
 import type { WorldServices } from "../services.js";
 import type { BehaviourCompiler } from "./behaviour.js";
-import { buildContext, PLANNER_SYSTEM, REPAIR_SYSTEM } from "./context.js";
+import { assetProviderLine, buildContext, PLANNER_SYSTEM, REPAIR_SYSTEM } from "./context.js";
 import { doneLine, jobErrorFor, previewLine, stripIdsAndCoords, uniqueLines } from "./failure-copy.js";
 import { fixturePlanner, fixtureRepair } from "./fixture-planner.js";
 import { ACT_TOOLS, parseActArgs, Plan, type PlanStep, Repair, repairSchemaFor, STEP_ID_RE } from "./plan.js";
@@ -51,10 +52,12 @@ import {
   getAgentState,
   getMemory,
   heartbeatAgentJob,
+  jobPlacement,
   lastAppliedJob,
   listThread,
   patchAgentState,
   type PlanMeta,
+  savePlacement,
   saveStepCheckpoint,
   tagInProduction,
 } from "./store.js";
@@ -553,7 +556,9 @@ export class AgentOrchestrator {
       const view = this.view(run);
       const [thread, memory] = await Promise.all([listThread(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, limit: 12 }), getMemory(db, { userId: job.creatorId, worldId: job.worldId, branchId: job.branchId })]);
       const adjustOf = st.options.adjusts ? await getAgentState(db, st.options.adjusts) : null;
-      const extra = adjustOf?.plan ? `The player is adjusting your previous plan (job ${st.options.adjusts}). Reuse it and change only what they ask:\n${JSON.stringify(adjustOf.plan.steps)}` : null;
+      const textTo3D = this.o.assets.id === "meshy" && this.o.assets.configured;
+      const adjust = adjustOf?.plan ? `The player is adjusting your previous plan (job ${st.options.adjusts}). Reuse it and change only what they ask:\n${JSON.stringify(adjustOf.plan.steps)}` : null;
+      const extra = [assetProviderLine(textTo3D), adjust].filter(Boolean).join("\n\n");
       const ctx = buildContext({ job, view, thread, memory, extra, budgetTokens: 5000, referenceImage: !!st.options.referenceImage });
       const messages: ChatMessage[] = [{ role: "user", text: job.prompt }];
       if (st.clarification) {
@@ -601,7 +606,8 @@ export class AgentOrchestrator {
         this.addTurn(meta, res);
         run.usage = addUsage(run.usage, res.usage);
         await this.billTurn(run, `plan${attempt ? `-${attempt}` : ""}${st.clarification ? "-c" : ""}`, res);
-        errors = validatePlan(res.output, run.role);
+        // The fixture planner is scripted (its generateModel rules exercise the provider errors).
+        errors = validatePlan(res.output, run.role, ai.provider.id === "fixture" ? {} : { textTo3D });
         if (errors.length === 0) plan = res.output;
         else this.o.logger.warn("plan rejected", { jobId: job.jobId, errors: errors.slice(0, 5) });
       }
@@ -691,7 +697,8 @@ export class AgentOrchestrator {
   private async executeSteps(run: Run): Promise<void> {
     const db = this.o.db;
     const plan = run.st.plan!;
-    const cp: Checkpoint = run.st.checkpoint ?? {};
+    // One object: placements recorded by running steps land in the same checkpoint that is saved.
+    const cp: Checkpoint = (run.st.checkpoint ??= {});
     cp.args ??= {};
     cp.attempts ??= {};
     cp.repairsUsed ??= 0;
@@ -860,6 +867,18 @@ export class AgentOrchestrator {
         if (now - run.lastPush < 400) return;
         run.lastPush = now;
         void this.publish(job, "work", { stepId: step.id, fraction, label: lbl }, false);
+      },
+      placed: (position, size) => {
+        const r2 = (n: number) => Math.round(n * 100) / 100;
+        const p = position.map(r2) as [number, number, number];
+        const bounds = jobResultBounds([{ min: [p[0] - size.halfX, p[1], p[2] - size.halfZ], max: [p[0] + size.halfX, p[1] + size.height, p[2] + size.halfZ] }]);
+        if (!bounds || !p.every(Number.isFinite)) return;
+        const placement: JobPlacement = { position: p, bounds, estimated: !size.exact };
+        const cp = (run.st.checkpoint ??= {});
+        cp.placements = { ...(cp.placements ?? {}), [step.id]: placement };
+        void savePlacement(this.o.db, job.jobId, job.fence, step.id, placement).catch(() => undefined);
+        // Persisted progress event (replayed after a refresh) + private agent.focus with `placement`.
+        void this.publish(job, "placement", { stepId: step.id, ...placement, job: jobPlacement(cp) });
       },
     };
     const out = await (def.execute as (a: unknown, c: ExecCtx) => Promise<StepOutput>)(parsed.value, ctx);
@@ -1212,7 +1231,24 @@ export class AgentOrchestrator {
             await this.publish(job, "rebase", { stepId: item.stepId, operationId: p.operationId });
             continue;
           }
-          await this.publish(job, "conflict", { stepId: item.stepId, report: res.report, committedOperationIds: operationIds });
+          // Relative edits ("make it bigger", "move it 2 m left") computed on a world someone else has
+          // since changed: re-run the edit once on the latest state instead of asking anyone to choose.
+          const redone = item.out && item.rebase === 0 && !rebased ? await this.rederive(run, item.stepId, p, res.report) : null;
+          if (redone) {
+            item.rebase = 1;
+            item.out = redone.out;
+            p = redone.proposal;
+            run.st.checkpoint.ops = { ...(run.st.checkpoint.ops ?? {}), [`${item.stepId}:${phase === "commit" && run.st.preview ? "edit" : "main"}`]: p.operationId };
+            await patchAgentState(this.o.db, job.jobId, { checkpoint: run.st.checkpoint }, job.fence);
+            await this.publish(job, "rebase", { stepId: item.stepId, operationId: p.operationId, rederived: true });
+            continue;
+          }
+          const pureAdds = items.every((i) => i.proposal.changes.every((c) => c.op === "add" || c.op === "terrain.edit" || (c.op === "set" && c.field === "pending")));
+          const valueHit = [...res.report.changes, ...res.report.reads].some((x) => x.class === "conflict:value" || x.class === "conflict:deleted");
+          const autoRebuild = phase === "commit" && operationIds.length === 0 && pureAdds && !valueHit && run.job.retryCount === 0;
+          // The conflict payload is only published when the job really stops for a decision; a safe
+          // automatic rebuild must not leave the client holding a "two versions" report.
+          if (!autoRebuild) await this.publish(job, "conflict", { stepId: item.stepId, report: res.report, committedOperationIds: operationIds });
           if (phase === "preview" && operationIds.length) {
             await this.discardGhosts(job, run.st, { operationIds, ghostIds: [], rootIds: items.flatMap((i) => i.out.rootIds), affected: [], bounds: null }, run.role).catch(() => undefined);
           }
@@ -1220,9 +1256,7 @@ export class AgentOrchestrator {
           await this.statusChanged(run);
           // Safe automatic rebuild: nothing of ours is committed yet, every proposal only adds new
           // objects and nobody edited what we read. Re-run the plan's steps once on the latest world.
-          const pureAdds = items.every((i) => i.proposal.changes.every((c) => c.op === "add" || c.op === "terrain.edit" || (c.op === "set" && c.field === "pending")));
-          const valueHit = [...res.report.changes, ...res.report.reads].some((x) => x.class === "conflict:value" || x.class === "conflict:deleted");
-          if (phase === "commit" && operationIds.length === 0 && pureAdds && !valueHit && run.job.retryCount === 0) {
+          if (autoRebuild) {
             const r2 = await applyJobEvent(this.o.db, { jobId: job.jobId, event: { type: "retry" } });
             if (r2.ok) {
               await patchAgentState(this.o.db, job.jobId, { checkpoint: {}, preview: null, waitingOn: null, resumable: false });
@@ -1232,6 +1266,7 @@ export class AgentOrchestrator {
               this.kick();
               throw new Stop("parked");
             }
+            await this.publish(job, "conflict", { stepId: item.stepId, report: res.report, committedOperationIds: operationIds });
           }
           await addThreadMessage(this.o.db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: "Someone changed that part of the world while I was working, so I stopped. Retry to rebuild on the latest version.", jobId: job.jobId });
           throw new Stop("parked");
@@ -1267,6 +1302,55 @@ export class AgentOrchestrator {
       }
     }
     return { ...p, baseRevision: run.host!.service.head.revision, operationId: `${p.operationId.replace(/-r\d+$/, "")}-r1` };
+  }
+
+  /**
+   * Re-run a relative `editEntities` step (scale / scaleAxes / move by / turn by) once on the latest
+   * world when the only conflicts are transform values someone else changed since the step ran.
+   * Absolute edits (moveTo, colour, rename, delete) stay real conflicts.
+   */
+  private async rederive(run: Run, stepId: string, p: AttributedProposal, report: ConflictReport): Promise<{ proposal: AttributedProposal; out: StepOutput } | null> {
+    const step = run.st.plan?.steps.find((s) => s.id === stepId);
+    if (!step || step.tool !== "editEntities") return null;
+    const hits = [...report.changes, ...report.reads].filter((a) => a.class.startsWith("conflict"));
+    if (hits.length === 0 || hits.some((a) => a.class !== "conflict:value" || ("field" in a && a.field !== undefined && a.field !== "transform"))) return null;
+    if (!p.changes.every((c) => c.op === "move")) return null;
+    const cpStep = run.st.checkpoint.steps?.[stepId];
+    const argsJson = run.st.checkpoint.args?.[stepId] ?? cpStep?.argsJson ?? step.argsJson;
+    const parsed = parseArgs("editEntities", argsJson);
+    if (!parsed.ok) return null;
+    const edits = (parsed.value as { edits: Array<Record<string, unknown>> }).edits;
+    if (edits.some((e) => e.moveTo !== undefined || e.colour !== undefined || e.rename !== undefined || e.delete)) return null;
+    const outputs = new Map(Object.entries(run.st.checkpoint.steps ?? {}).filter(([id]) => id !== stepId).map(([id, c]) => [id, c.output] as const));
+    const host = run.host!;
+    const lastJob = await lastAppliedJob(this.o.db, { userId: run.job.creatorId, worldId: run.job.worldId, branchId: run.job.branchId, excludeJobId: run.job.jobId }).catch(() => null);
+    let out: StepOutput;
+    try {
+      out = await (ACT_TOOL_DEFS.editEntities.execute as (a: unknown, c: ExecCtx) => Promise<StepOutput>)(parsed.value, {
+        job: run.job,
+        stepId,
+        attempt: cpStep?.attempt ?? 0,
+        view: this.view(run, outputs),
+        head: host.service.head,
+        disk: host.service.disk,
+        workspaces: this.o.workspaces,
+        prefabs: this.o.services.prefabs,
+        assets: this.o.assets,
+        behaviours: this.o.behaviours,
+        outputs,
+        signal: run.ctl.signal,
+        deadlineAt: run.deadlineAt,
+        lastJob: lastJob?.result ? { jobId: lastJob.jobId, roots: lastJob.result.roots, inverse: lastJob.result.inverse as Change[] } : null,
+        referenceImage: run.st.options.referenceImage ?? null,
+        progress: () => undefined,
+      });
+    } catch {
+      return null; // the target is gone or the new scale is out of range: a real conflict.
+    }
+    if (!out.changes.every((c) => c.op === "move")) return null;
+    if (cpStep) run.st.checkpoint.steps = { ...run.st.checkpoint.steps, [stepId]: { ...cpStep, output: out } };
+    const proposal: AttributedProposal = { ...p, changes: out.changes, reads: out.reads, baseRevision: out.baseRevision, operationId: `${p.operationId.replace(/-r\d+$/, "")}-r1` };
+    return { proposal, out };
   }
 
   private async finish(run: Run, revision: number | null): Promise<void> {
@@ -1397,7 +1481,7 @@ export function clarificationCandidates(view: WorldView, plan: Plan, job: JobRec
 }
 
 /** Server-side plan validation (structure, DAG, typed arguments, permissions). */
-export function validatePlan(plan: Plan, role: Role): string[] {
+export function validatePlan(plan: Plan, role: Role, opts: { textTo3D?: boolean } = {}): string[] {
   const errors: string[] = [];
   if (plan.steps.length > 24) errors.push(`too many steps (${plan.steps.length} > 24)`);
   const ids = new Set<string>();
@@ -1412,6 +1496,10 @@ export function validatePlan(plan: Plan, role: Role): string[] {
     const a = parseArgs(s.tool, s.argsJson);
     if (!a.ok) errors.push(`step ${s.id} (${s.tool}): ${a.error}`);
     if (ACT_TOOL_DEFS[s.tool]?.costly && !can(role, "costlyOperation")) errors.push(`step ${s.id}: ${s.tool} needs the costlyOperation permission`);
+    // Text-to-3D without a provider can only fail at run time: send the planner to composeShapes now.
+    if (opts.textTo3D === false && s.tool === "generateModel" && a.ok && !(a.value as { referenceImage?: unknown; rideable?: boolean }).referenceImage && !(a.value as { rideable?: boolean }).rideable) {
+      errors.push(`step ${s.id}: generateModel is unavailable (no text-to-3D provider is configured); model the object from primitives with composeShapes instead`);
+    }
   }
   // Cycle check.
   const state = new Map<string, number>();
@@ -1438,7 +1526,7 @@ export function isSimpleEdit(prompt: string, selected: number): boolean {
   if (selected === 0) return false;
   const p = prompt.toLowerCase();
   if (/\b(build|create|add|place|plant|put|generate|make an?|make some)\b/.test(p)) return false;
-  return /\b(paint|colou?r|red|blue|green|yellow|purple|orange|white|black|pink|gold|bigger|larger|smaller|twice|half|delete|remove|rotate|turn|rename|undo)\b/.test(p) && p.length < 200;
+  return /\b(paint|colou?r|red|blue|green|yellow|purple|orange|white|black|pink|gold|bigger|larger|smaller|wider|narrower|taller|shorter|thinner|thicker|longer|flatter|resize|stretch|twice|half|delete|remove|rotate|turn|rename|undo)\b/.test(p) && p.length < 200;
 }
 
 /** Prompt-free public label (templates from the plan's tools, never prompt or model text). */

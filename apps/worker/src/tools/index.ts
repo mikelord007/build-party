@@ -1,4 +1,5 @@
 import { composePrefabTool } from "./compose-prefab.js";
+import { composeShapesTool } from "./compose-shapes.js";
 import { generateStructureTool } from "./generate-structure.js";
 import { inspectWorldTool } from "./inspect-world.js";
 import { optimiseModelTool } from "./optimise-model.js";
@@ -15,6 +16,7 @@ export const TOOL_REGISTRY: Record<string, AnyTool> = {
   generateStructure: generateStructureTool as unknown as AnyTool,
   scatterInstances: scatterInstancesTool as unknown as AnyTool,
   composePrefab: composePrefabTool as unknown as AnyTool,
+  composeShapes: composeShapesTool as unknown as AnyTool,
   optimiseModel: optimiseModelTool as unknown as AnyTool,
   validateAsset: validateAssetTool as unknown as AnyTool,
   renderPreview: renderPreviewTool as unknown as AnyTool,

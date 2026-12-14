@@ -5,6 +5,7 @@ import {
   type Environment,
   type IslandParams,
   type TerrainDescriptor,
+  type WorldCreateStep,
 } from "@buildparty/protocol";
 import { generateTerrain } from "@buildparty/simulation";
 
@@ -109,4 +110,9 @@ export function seedFromId(id: string): number {
  * the job orchestrator registers a hook here to turn the creation prompt into content (through the
  * same commit path, attributed to the creator). The prompt is private: never broadcast it.
  */
-export type WorldCreatedHook = (world: { worldId: string; branchId: string; ownerId: string; revision: number; startEmpty: boolean }, prompt: string | null) => void | Promise<void>;
+export type WorldCreatedHook = (
+  world: { worldId: string; branchId: string; ownerId: string; revision: number; startEmpty: boolean },
+  prompt: string | null,
+  /** Optional: extra creation steps (`wake`, `plan`) streamed to the creator while the request is still open. */
+  onStep?: (step: WorldCreateStep) => void,
+) => void | Promise<void>;

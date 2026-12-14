@@ -305,6 +305,26 @@ describe("detectConflicts", () => {
     expect(detectConflicts(red.state, propose(s0, alice, [{ op: "set", id: "castle_01", field: "material.wallColour", before: "#A99F90", value: "#2E8B57" }])).status).toBe("clean");
   });
 
+  it("a person's own agent job never conflicts with their manual edits (or vice versa); other people's still do", () => {
+    const s0 = castleWorld();
+    const t0 = s0.entities.castle_01!.transform;
+    const scaled = (k: number) => ({ ...t0, scale: [k, k, k] as [number, number, number] });
+    const v0 = s0.entities.castle_01!.fieldVersions.transform;
+    // Alice nudges by hand while her agent (planned on s0) resizes: stale `before` + stale read.
+    const manual = mustApply(s0, propose(s0, alice, [{ op: "move", id: "castle_01", transform: scaled(1.2), before: { parent: null, transform: t0 } }]));
+    const agentEdit = propose(s0, aliceAgent, [{ op: "move", id: "castle_01", transform: scaled(2), before: { parent: null, transform: t0 } }], { reads: [{ id: "castle_01", field: "transform", version: v0 }] });
+    // Applies (clean or merged as rebasable), never a conflict.
+    expect(detectConflicts(manual.state, agentEdit).status).not.toBe("conflict");
+    expect(mustApply(manual.state, agentEdit).state.entities.castle_01!.transform.scale).toEqual([2, 2, 2]);
+    // ...and the other way round (her manual edit after her agent's commit), without `before`.
+    const viaAgent = mustApply(s0, propose(s0, aliceAgent, [{ op: "set", id: "castle_01", field: "material.roofColour", value: "#111111" }]));
+    expect(detectConflicts(viaAgent.state, propose(s0, alice, [{ op: "set", id: "castle_01", field: "material.roofColour", value: "#222222" }])).status).not.toBe("conflict");
+    // Bob's agent with the same stale view is a real conflict:value.
+    const bobAgent = { userId: "usr_bob", role: "builder" as const, via: "agent" as const, jobId: "job_b1" };
+    const theirs = propose(s0, bobAgent, [{ op: "move", id: "castle_01", transform: scaled(2), before: { parent: null, transform: t0 } }]);
+    expect(detectConflicts(manual.state, theirs).changes[0]).toMatchObject({ class: "conflict:value", currentAuthor: { userId: "usr_alice" } });
+  });
+
   it("deleted target: conflict:deleted with retarget candidates", () => {
     let s0 = castleWorld();
     s0 = mustApply(s0, propose(s0, alice, [{ op: "add", entity: content("castle_02", { name: "Castle", transform: { position: [40, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] } }) }])).state;

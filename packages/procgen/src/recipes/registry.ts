@@ -14,6 +14,7 @@ import { plantRecipe, rockRecipe, scatterRecipe } from "./vegetation.js";
 import { pathRecipe, raceTrackRecipe } from "./track.js";
 import { obstacleRecipe, farmRecipe, rideRecipe, floatingIslandRecipe, spawnPadRecipe, questPropRecipe } from "./play.js";
 import { LIBRARY_RECIPES } from "../library/recipes.js";
+import { shapesRecipe } from "./shapes.js";
 
 export const RECIPE_DEFINITIONS: readonly RecipeDefinition[] = [
   castleRecipe,
@@ -35,6 +36,7 @@ export const RECIPE_DEFINITIONS: readonly RecipeDefinition[] = [
   floatingIslandRecipe,
   spawnPadRecipe,
   questPropRecipe,
+  shapesRecipe,
   ...LIBRARY_RECIPES,
 ] as unknown as RecipeDefinition[];
 

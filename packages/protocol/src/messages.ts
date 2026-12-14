@@ -3,7 +3,7 @@ import { utf8ByteLength } from "./canonical.js";
 import { ClientProposal } from "./change.js";
 import { GameMode, GameRules } from "./environment.js";
 import { ContentHash, EntityId, Id, JobId, NameKey, OperationId, RevisionId, UserId } from "./ids.js";
-import { JobError, JobStatus, JobStep, Ray } from "./jobs.js";
+import { JobError, JobResultBounds, JobStatus, JobStep, Ray } from "./jobs.js";
 import { DEFAULT_LIMITS } from "./limits.js";
 import { AppliedOperation, ConflictReport, ResolutionChoice, ValidationError } from "./operation.js";
 import { AABB, Colour, EpochMs, RevisionNumber, Role, Vec3 } from "./primitives.js";
@@ -316,6 +316,10 @@ export const PlayerProfileUpdate = z.strictObject({
 });
 export type PlayerProfileUpdate = z.infer<typeof PlayerProfileUpdate>;
 
+/** Resolved placement of a job step (or a whole job): ground position and placeholder bounds. */
+export const JobPlacement = z.strictObject({ position: Vec3, bounds: JobResultBounds, estimated: z.boolean() });
+export type JobPlacement = z.infer<typeof JobPlacement>;
+
 /**
  * Private agent focus hint: what the receiving user's own agent job is working on right now
  * (camera / indicator target). Sent ONLY to the job creator's connections, never broadcast.
@@ -328,6 +332,12 @@ export const AgentFocus = z.strictObject({
   entityIds: z.array(EntityId).max(32),
   /** World-space region to frame (null = frame `entityIds`). */
   bounds: AABB.nullable(),
+  /**
+   * Optional (additive): where the step's build will land, resolved BEFORE the worker runs, so the
+   * client can draw the placeholder there. `estimated` is true while the size is the planner's
+   * estimate (the step's later `focus` carries the real bounds).
+   */
+  placement: JobPlacement.optional(),
   at: EpochMs,
 });
 export type AgentFocus = z.infer<typeof AgentFocus>;

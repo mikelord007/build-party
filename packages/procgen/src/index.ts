@@ -42,6 +42,7 @@ export {
   SpawnPadParams,
   QuestPropParams,
 } from "./recipes/play.js";
+export { shapesRecipe, buildShapes, shapesBounds, partCorners, partMatrix, ShapePart, ShapesParams, SHAPE_KINDS, SHAPE_MATERIALS, SHAPES_LIMITS, type ShapeKind, type ShapeMaterial } from "./recipes/shapes.js";
 export { groundSampler, ribbonMesh, ribbonEdges, type Ground, type RibbonOptions } from "./recipes/ribbon.js";
 
 // Export

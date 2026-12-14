@@ -222,7 +222,8 @@ describe("agent spatial conflicts (fixture provider)", () => {
       const done = await waitJob(s.baseUrl, w.owner, w.worldId, x.jobId, ["applied"], 60_000);
       expect(done.retryCount).toBe(1);
       const ev = await events(s.baseUrl, w.owner, w.worldId, x.jobId);
-      expect(ev.events.some((e) => e.kind === "conflict")).toBe(true);
+      // A safe automatic rebuild never publishes a conflict report (the client would show "two versions").
+      expect(ev.events.some((e) => e.kind === "conflict")).toBe(false);
       expect(ev.events.some((e) => e.kind === "rebuild")).toBe(true);
       expect(ev.transitions.map((t) => t.type)).toEqual(expect.arrayContaining(["conflict", "retry"]));
       expect(await rootsOf(w.worldId, x.jobId)).toHaveLength(3);
@@ -234,6 +235,52 @@ describe("agent spatial conflicts (fixture provider)", () => {
       await a.stop();
     }
   }, 120_000);
+
+  it("two people resizing the same object one after the other both apply (relative edit re-derived)", async () => {
+    const w = await worldWithRoles(s.baseUrl);
+    const lm = await landmarks(s, w.worldId);
+    const hit: [number, number, number] = [lm.spawn[0] + 6, lm.spawn[1], lm.spawn[2] + 6];
+    const g = gate();
+    let held: string | null = null;
+    let entered = false;
+    const a = secondRuntime(s, {
+      workerId: "orc-a",
+      hooks: {
+        async beforeCommit(jobId) {
+          if (jobId === held) {
+            entered = true;
+            await g.p;
+          }
+        },
+      },
+    });
+    a.start();
+    try {
+      const base = await submit(s.baseUrl, w.owner, w.worldId, { prompt: "place a treasure chest here", selection: selection({ revision: 1, hit }), baseRevision: 1 });
+      await waitJob(s.baseUrl, w.owner, w.worldId, base.jobId, ["applied"], 60_000);
+      const [root] = await rootsOf(w.worldId, base.jobId);
+      expect(root).toBeTruthy();
+      const st0 = await stateOf(s, w.worldId);
+      const scale0 = st0.state.entities[root!.id]!.transform.scale[0];
+      const sel = () => selection({ revision: st0.head.revision, hit, selected: [{ id: root!.id, version: st0.state.entities[root!.id]!.version }] });
+      const x = await submit(s.baseUrl, w.owner, w.worldId, { prompt: "make it bigger", selection: sel(), baseRevision: st0.head.revision, jobId: `job_${"r".repeat(4)}${Date.now().toString(36)}` });
+      held = x.jobId;
+      await until(() => entered);
+      const y = await submit(s.baseUrl, w.builder, w.worldId, { prompt: "make it bigger", selection: sel(), baseRevision: st0.head.revision });
+      await waitJob(s.baseUrl, w.builder, w.worldId, y.jobId, ["applied"]);
+      g.open();
+      const done = await waitJob(s.baseUrl, w.owner, w.worldId, x.jobId, ["applied", "conflict", "failed"], 60_000);
+      expect(done.status).toBe("applied");
+      const ev = await events(s.baseUrl, w.owner, w.worldId, x.jobId);
+      expect(ev.events.some((e) => e.kind === "conflict")).toBe(false);
+      expect(ev.events.some((e) => e.kind === "rebase")).toBe(true);
+      const st1 = await stateOf(s, w.worldId);
+      expect(st1.state.entities[root!.id]!.transform.scale[0]).toBeCloseTo(scale0 * 4, 5);
+    } finally {
+      g.open();
+      await a.stop();
+    }
+  }, 180_000);
 });
 
 describe("agent quotas and roles", () => {

@@ -27,7 +27,7 @@ import { RAW_IMAGE_BODY_TYPES } from "../http/security.js";
 import { authorize, worldAccess } from "../worlds/authorize.js";
 import type { AgentOrchestrator, HubEvent } from "./orchestrator.js";
 import { checkReferenceImage, recordReferenceImage, REFERENCE_IMAGE_MAX_BYTES, referenceBlobKind, type ReferenceImageRef, resolveReferenceImage } from "./reference-images.js";
-import { addThreadMessage, type AgentJobState, getAgentState, listProgress, listThread, listWorkLabels, patchAgentState } from "./store.js";
+import { addThreadMessage, type AgentJobState, getAgentState, jobPlacement, listProgress, listThread, listWorkLabels, patchAgentState } from "./store.js";
 import { checkActiveQuotas, checkAgentAvailable, checkQuotas, createAgentJob, estimateCost, estimateJobCost, normalisePrompt, requireHighCostConfirmation, withQuotaLock } from "./submit.js";
 
 const CancelBody = z.strictObject({ reason: z.string().max(200).optional() });
@@ -83,6 +83,8 @@ export function publicJobView(job: JobRecord, st: AgentJobState | null, sets?: R
     operationIds: job.operationIds,
     appliedRevision: job.appliedRevision ?? null,
     timings: job.timings,
+    /** Where the build lands, known before the worker runs (null until a step resolved it). */
+    placement: jobPlacement(st?.checkpoint),
   };
 }
 

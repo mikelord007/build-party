@@ -37,9 +37,11 @@ export type CreateWorldRequest = z.infer<typeof CreateWorldRequest>;
  * as revision 1), `room` (the world can be opened; its live room starts on the first join), `agent`
  * (pending: the creator's agent builds the prompt's pieces as separate jobs). Also streamed as SSE
  * `step` events when POST /api/worlds is called with `Accept: text/event-stream`.
+ * Additive (prompted worlds only): `wake` (done: the agents started; the sky piece is already
+ * running from the prompt's keywords) and `plan` (pending: the model is planning the pieces).
  */
 export const WorldCreateStep = z.strictObject({
-  key: z.enum(["disk", "seed", "room", "agent"]),
+  key: z.enum(["disk", "seed", "room", "agent", "wake", "plan"]),
   label: z.string().min(1).max(120),
   status: z.enum(["done", "pending", "failed"]),
   /** Time this step took on the server (null when pending). */

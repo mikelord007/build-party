@@ -11,7 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import type { BlobKind, WorldDisk } from "@buildparty/archil";
-import { getPrefab, searchAssets as searchCatalogue, listRecipes } from "@buildparty/procgen";
+import { getPrefab, searchAssets as searchCatalogue, listRecipes, shapesBounds } from "@buildparty/procgen";
 import {
   type AddPrefabChange,
   type AttributedProposal,
@@ -105,6 +105,20 @@ export interface ExecCtx {
   /** The reference image the player attached to this job (image-to-3D), if any. */
   referenceImage?: ReferenceImageRef | null;
   progress(fraction: number, label: string | null): void;
+  /**
+   * The step resolved where its build will land (before the worker runs): ground position and an
+   * estimated placeholder box (half extents on x / z, height above the ground point).
+   */
+  placed?(position: V3, size: { halfX: number; halfZ: number; height: number; exact?: boolean }): void;
+}
+
+/** Announce a resolved placement (estimated footprint radius / height) to the orchestrator. */
+function announce(ctx: ExecCtx, position: readonly number[], radius: number, height: number): void {
+  try {
+    ctx.placed?.([position[0]!, position[1]!, position[2]!], { halfX: radius, halfZ: radius, height: Math.max(0.2, height) });
+  } catch {
+    /* progress only */
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -336,7 +350,9 @@ export interface ActToolDef<T extends ActTool = ActTool> {
 }
 
 const generateStructure: Exec<"generateStructure"> = async (a, ctx) => {
-  const { pl, worker } = placementArgs(ctx, a.place, structureFootprintRadius(a.kind, a.params));
+  const fr = structureFootprintRadius(a.kind, a.params);
+  const { pl, worker } = placementArgs(ctx, a.place, fr);
+  announce(ctx, pl.position, fr, a.kind === "race-track" || a.kind === "path" ? 3 : Math.min(40, Math.max(4, fr * 0.9)));
   const rootId = idFor(ctx.job.jobId, ctx.stepId);
   const build = (c: ExecCtx, w: typeof worker) =>
     runWorker(c, "generateStructure", {
@@ -388,6 +404,7 @@ const generateStructure: Exec<"generateStructure"> = async (a, ctx) => {
 
 const scatterInstances: Exec<"scatterInstances"> = async (a, ctx) => {
   const centre = ctx.view.resolvePlace(a.around).position;
+  announce(ctx, centre, a.radius, 10);
   const batchId = idFor(ctx.job.jobId, ctx.stepId);
   const area = a.innerRadius > 0 ? { kind: "ring" as const, centre: [centre[0], centre[2]] as [number, number], inner: a.innerRadius, outer: a.radius } : { kind: "circle" as const, centre: [centre[0], centre[2]] as [number, number], radius: a.radius };
   const anchorCorridors: Array<{ entityId: string; anchor: string; length: number; halfWidth: number }> = [];
@@ -436,7 +453,9 @@ const scatterInstances: Exec<"scatterInstances"> = async (a, ctx) => {
 };
 
 const composePrefab: Exec<"composePrefab"> = async (a, ctx) => {
-  const { pl, worker } = placementArgs(ctx, a.place, composeFootprintRadius(a.parts));
+  const cr = composeFootprintRadius(a.parts);
+  const { pl, worker } = placementArgs(ctx, a.place, cr);
+  announce(ctx, pl.position, cr, 10);
   const rootId = idFor(ctx.job.jobId, ctx.stepId);
   const build = (c: ExecCtx, w: typeof worker) => runWorker(c, "composePrefab", {
     name: a.name,
@@ -475,6 +494,52 @@ const composePrefab: Exec<"composePrefab"> = async (a, ctx) => {
   out.worker = { jobId: r.jobId, ms: r.ms, outcome: r.outcome };
   return out;
 };
+
+/**
+ * An arbitrary object modelled from primitives (worker `composeShapes`, procgen recipe `shapes`):
+ * placed like a small structure (ground snap, facing, clear of avatars), never levels the ground.
+ */
+const composeShapes: Exec<"composeShapes"> = async (a, ctx) => {
+  const lb = shapesBounds(a.parts);
+  const radius = (Math.hypot(lb.max[0] - lb.min[0], lb.max[2] - lb.min[2]) / 2) * a.scale + 0.5;
+  const { pl, worker } = placementArgs(ctx, a.place, radius);
+  announce(ctx, pl.position, radius - 0.5, (lb.max[1] - lb.min[1]) * a.scale);
+  const rootId = idFor(ctx.job.jobId, ctx.stepId);
+  const build = (c: ExecCtx, w: typeof worker) => runWorker(c, "composeShapes", { name: a.name, parts: a.parts, scale: a.scale, rootId, placement: w, lods: true, preview: false });
+  let { r, files } = await build(ctx, worker);
+  let doc = await readEntities(ctx.disk, r.result!.files.entities.sha256);
+  const shift = ctx.view.avatarShiftFor(solidBoxesOfAdds(ctx, doc.entities));
+  if (shift[0] !== 0 || shift[1] !== 0) {
+    ({ r, files } = await build({ ...ctx, attempt: ctx.attempt + 100 }, workerPlacement(pl, [worker.position[0] + shift[0], worker.position[1] + shift[1]])));
+    doc = await readEntities(ctx.disk, r.result!.files.entities.sha256);
+    if (solidBoxesOfAdds(ctx, doc.entities).some((b) => ctx.view.avatarsIn(b).length)) throw new ToolError("noClearSpot", `the ${a.name.toLowerCase()} would cover a player`, { hint: "pick an open spot away from the players" });
+  }
+  const res = r.result!;
+  const out = emptyOutput("composeShapes", `Modelling ${articled(a.name)} from simple shapes`, ctx.head.revision);
+  out.adds = doc.entities.map((e, i) => (i === 0 ? { ...e, name: a.name, tags: e.tags.length < 16 && !e.tags.includes(tagOf(a.name)) ? [...e.tags, tagOf(a.name)] : e.tags } : e));
+  out.rootIds = [res.rootId];
+  out.assets = files.map((f) => ({ hash: f.hash, kind: f.kind }));
+  out.files = { entities: res.files.entities.sha256, model: res.files.model.sha256, recipe: res.files.recipe.sha256 };
+  const bounds = boxOf(res.bounds.world);
+  out.anchor = anchorInfo([res.transform.position[0], res.transform.position[1], res.transform.position[2]], res.placement?.yawDeg ?? null, out.rootIds, {}, bounds);
+  out.reads = [spatialRead(bounds, 0.25)];
+  const overlaps = res.placement?.overlaps ?? [];
+  if (overlaps.length) throw new ToolError("placementOverlap", `the ${a.name.toLowerCase()} would overlap ${overlaps.map((o) => `${o.name} (${o.id})`).join(", ")}`, { hint: "move it (relation/distance) or pick a clear spot", details: { overlaps, position: pl.position } });
+  const size = [0, 1, 2].map((k) => Math.round((bounds.max[k]! - bounds.min[k]!) * 10) / 10);
+  out.summary = `${a.name} modelled from ${a.parts.length} primitive shapes (${size.join(" x ")} m, ${res.stats.triangles} triangles) at ${pl.label}`;
+  out.note = `This ${a.name.toLowerCase()} is a simple low-poly version made from ${a.parts.length} basic shapes.`;
+  out.worker = { jobId: r.jobId, ms: r.ms, outcome: r.outcome };
+  return out;
+};
+
+function articled(name: string): string {
+  const n = name.trim().toLowerCase();
+  return /^(a|an|the|some)\s/.test(n) ? n : `${/^[aeiou]/.test(n) ? "an" : "a"} ${n}`;
+}
+
+function tagOf(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z]+/, "").replace(/-+$/, "").slice(0, 32) || "object";
+}
 
 const placePrefab: Exec<"placePrefab"> = async (a, ctx) => {
   const info = getPrefab(a.prefab);
@@ -521,6 +586,14 @@ const placePrefab: Exec<"placePrefab"> = async (a, ctx) => {
     boxes.push({ min: [x - s[0] / 2, y, z - s[2] / 2], max: [x + s[0] / 2, y + s[1], z + s[2] / 2] });
   }
   const bounds = aabbUnion(boxes);
+  if (bounds) {
+    const c: V3 = [(bounds.min[0] + bounds.max[0]) / 2, bounds.min[1], (bounds.min[2] + bounds.max[2]) / 2];
+    try {
+      ctx.placed?.(c, { halfX: (bounds.max[0] - bounds.min[0]) / 2, halfZ: (bounds.max[2] - bounds.min[2]) / 2, height: bounds.max[1] - bounds.min[1], exact: true });
+    } catch {
+      /* progress only */
+    }
+  }
   out.anchor = anchorInfo(spread ? (bounds ? [(bounds.min[0] + bounds.max[0]) / 2, pl.position[1], (bounds.min[2] + bounds.max[2]) / 2] : pl.position) : pl.position, yaw, out.rootIds, {}, bounds);
   // Spread instances read only their own footprints (not the whole area between them).
   if (spread) out.reads = boxes.map((b) => spatialRead(b, 0.25));
@@ -556,6 +629,7 @@ const generateModel: Exec<"generateModel"> = async (a, ctx) => {
     return out;
   }
   const pl0 = ctx.view.resolvePlacement(a.place, { footprintRadius: a.targetHeight * 0.6 + 1 });
+  announce(ctx, pl0.position, a.targetHeight * 0.6, a.targetHeight);
   const image = a.referenceImage ? await referenceImageBytes(a.referenceImage, ctx) : undefined;
   const model = await ctx.assets.generateModel({ jobId: ctx.job.jobId, stepId: ctx.stepId, prompt: a.prompt, ...(image ? { image } : {}), signal: ctx.signal, deadlineAt: ctx.deadlineAt, onProgress: (f, l) => ctx.progress(f * 0.7, l) });
   const { r, files } = await runWorker(ctx, "optimiseModel", { input: "in/model.glb", targetHeight: a.targetHeight, triangleBudget: 8000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" }, { "in/model.glb": model.bytes });
@@ -641,12 +715,15 @@ const editEntities: Exec<"editEntities"> = async (a, ctx) => {
         }
         parts.push(`painted ${ent.name} ${e.colour}`);
       }
-      if (e.scale || e.move || e.moveTo || e.rotateYawDeg) {
+      if (e.scale || e.scaleAxes || e.move || e.moveTo || e.rotateYawDeg) {
         const t = ent.transform;
         let position: V3 = [t.position[0], t.position[1], t.position[2]];
         let rotation = t.rotation;
         let scale: V3 = [t.scale[0], t.scale[1], t.scale[2]];
         if (e.scale) scale = [scale[0] * e.scale, scale[1] * e.scale, scale[2] * e.scale];
+        if (e.scaleAxes) scale = [scale[0] * e.scaleAxes[0], scale[1] * e.scaleAxes[1], scale[2] * e.scaleAxes[2]];
+        // Protocol limit: every axis stays within (0, 1000] (and sensible for gameplay).
+        if (scale.some((v) => !(v > 0.01) || v > 1000)) throw new ToolError("scaleOutOfRange", `${ent.name} would be scaled to ${scale.map((v) => v.toFixed(2)).join(" x ")}`, { hint: "use a smaller multiplier" });
         if (e.move) position = [position[0] + e.move.x, position[1] + e.move.y, position[2] + e.move.z];
         if (e.moveTo) {
           if (ent.parent !== null) throw new ToolError("cannotMoveChild", `${ent.name} is part of another object; move its root instead`);
@@ -663,6 +740,7 @@ const editEntities: Exec<"editEntities"> = async (a, ctx) => {
         out.inverse.push({ op: "move", id, transform: t });
         readGroup("transform");
         if (e.scale) parts.push(`scaled ${ent.name} x${e.scale}`);
+        if (e.scaleAxes) parts.push(`scaled ${ent.name} x${e.scaleAxes.join("/")} (x/y/z)`);
         if (e.move || e.moveTo) parts.push(`moved ${ent.name}`);
         if (e.rotateYawDeg) parts.push(`turned ${ent.name}`);
       }
@@ -1080,6 +1158,7 @@ export const ACT_TOOL_DEFS: { [K in ActTool]: ActToolDef<K> } = {
   generateStructure: { name: "generateStructure", permission: "generate", costly: false, args: ActArgs.generateStructure, publicLabel: (a) => `Building a ${prettyKind(a.kind)}`, execute: generateStructure },
   scatterInstances: { name: "scatterInstances", permission: "generate", costly: false, args: ActArgs.scatterInstances, publicLabel: (a) => (a.prototypes[0]?.kind === "plant" ? `Planting about ${a.count} trees` : `Scattering about ${a.count} ${prettyKind(a.prototypes[0]?.kind ?? "item")}s`), execute: scatterInstances },
   composePrefab: { name: "composePrefab", permission: "generate", costly: false, args: ActArgs.composePrefab, publicLabel: (a) => `Placing ${a.parts.length} new structures`, execute: composePrefab },
+  composeShapes: { name: "composeShapes", permission: "generate", costly: false, args: ActArgs.composeShapes, publicLabel: (a) => `Modelling ${articled(a.name)} from simple shapes`, execute: composeShapes },
   placePrefab: { name: "placePrefab", permission: "propose", costly: false, args: ActArgs.placePrefab, publicLabel: (a) => `Placing ${a.count > 1 ? a.count : "a"} ${getPrefab(a.prefab)?.name.toLowerCase() ?? "object"}${a.count > 1 ? "s" : ""}`, execute: placePrefab },
   generateModel: { name: "generateModel", permission: "generate", costly: true, args: ActArgs.generateModel, publicLabel: () => "Generating a custom 3D model", execute: generateModel },
   optimiseModel: { name: "optimiseModel", permission: "generate", costly: false, args: ActArgs.optimiseModel, publicLabel: () => "Optimising a model", execute: optimiseModel },
@@ -1206,12 +1285,12 @@ function worldReadTools(getView: () => WorldView): AnyToolSpec[] {
     },
     {
       name: "searchAssets",
-      description: "Search the curated asset library (prefabs: creatures, vehicles, buildings, props, treasure, markers) and procedural recipe kinds. Use before placePrefab when unsure of an id.",
+      description: "Search the curated asset library (prefabs: creatures, vehicles, buildings, props, treasure, markers) and procedural recipe kinds. Use before placePrefab when unsure of an id. No good hit: model the object with composeShapes.",
       permission: "read",
       input: z.strictObject({ query: z.string().min(1).max(120), category: z.string().max(32).nullable(), limit: z.number().int().min(1).max(20) }),
       async execute(i: { query: string; category: string | null; limit: number }) {
         const hits = searchCatalogue(i.query, { ...(i.category ? { category: i.category as never } : {}), limit: i.limit });
-        const recipes = listRecipes().filter((r) => i.query.toLowerCase().split(/\s+/).some((w) => r.kind.includes(w) || r.tags.includes(w))).slice(0, 5).map((r) => ({ kind: r.kind, title: r.title }));
+        const recipes = listRecipes().filter((r) => r.kind !== "shapes" && i.query.toLowerCase().split(/\s+/).some((w) => r.kind.includes(w) || r.tags.includes(w))).slice(0, 5).map((r) => ({ kind: r.kind, title: r.title }));
         return { prefabs: hits.map((x) => ({ id: x.id, name: x.name, category: x.category, tags: x.tags.slice(0, 8), rideable: x.tags.includes("rideable") })), recipes };
       },
     },
