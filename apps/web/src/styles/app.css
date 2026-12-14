@@ -725,15 +725,18 @@ hr {
   display: block;
   text-align: center;
   white-space: nowrap;
-  min-height: 1.15em;
-  line-height: 1.15;
+  /* Fixed height: the line keeps exactly this box whether or not a word is showing. */
+  height: 1.3em;
+  line-height: 1.3em;
+  /* Clear the descenders of the line above (the y in "you") so they never touch the highlight. */
+  margin-top: 0.2em;
 }
 .typewriter__caret {
   display: inline-block;
   width: 3px;
   height: 0.9em;
   margin: 0 1px 0 2px;
-  vertical-align: -0.08em;
+  vertical-align: middle;
   border-radius: 2px;
   background: var(--bp-coral-500);
   animation: bp-caret 1s steps(1) infinite;
@@ -3655,8 +3658,10 @@ button.account {
 /* The typed word sits on a soft highlight, like selected text. */
 .typewriter__word {
   display: inline-block;
-  padding: 0 0.14em 0.04em;
-  margin: 0 0.02em 0 0;
+  height: 1.16em;
+  line-height: 1.16em;
+  vertical-align: middle;
+  padding: 0 0.14em;
   border-radius: 0.2em;
   background: rgba(255, 255, 255, 0.16);
 }
