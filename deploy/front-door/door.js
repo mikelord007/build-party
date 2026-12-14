@@ -35,7 +35,7 @@
   }
 
   function setState(s) {
-    body.classList.remove("is-up", "is-down", "is-checking");
+    body.classList.remove("is-up", "is-down", "is-checking", "is-rechecking");
     body.classList.add(s);
   }
 
@@ -46,7 +46,10 @@
     busy = true;
     clearInterval(timer);
     if (!body.classList.contains("is-down")) setState("is-checking");
-    else next.textContent = "Checking now…";
+    else {
+      next.textContent = "Checking now…";
+      body.classList.add("is-rechecking"); // styling hook: the mascot peeks with one eye
+    }
     var ctl = "AbortController" in window ? new AbortController() : null;
     var t = setTimeout(function () { if (ctl) ctl.abort(); }, TIMEOUT);
     fetch(origin + "/api/health/public", {

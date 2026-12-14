@@ -7,48 +7,271 @@
     <meta name="referrer" content="no-referrer" />
     <title>Build Party</title>
     <meta name="theme-color" content="#1E1430" />
+    <meta name="theme-color" content="#FFF6E9" media="(prefers-color-scheme: light)" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <style>
-      :root { color-scheme: dark; }
+      /* Self-contained: no web fonts, no images beyond the favicon. Colours mirror apps/web/src/styles/tokens.css. */
+      :root {
+        color-scheme: dark;
+        --page: radial-gradient(120% 80% at 50% 0%, #30224A 0%, #1E1430 55%, #140C22 100%);
+        --page-flat: #1E1430;
+        --card: #251937;
+        --card-border: #40305E;
+        --card-shadow: 0 18px 40px rgb(10 5 20 / 0.45);
+        --text: #FFF6E9;
+        --text-2: #CFC3DC;
+        --text-3: #A99BBD;
+        --focus: #FFC24B;
+        --zz: #CFC3DC;
+        --moon: #FFC24B;
+        --star: #FFE27A;
+        --eye: #1E1430;
+        --pom: #FFF6E9;
+        --pom-edge: transparent;
+        --float-shadow: rgb(8 4 16 / 0.5);
+        --font-display: "Fredoka", "Baloo 2", ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN", "Varela Round", "Nunito", "Segoe UI", system-ui, sans-serif;
+        --font-text: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          color-scheme: light;
+          --page: radial-gradient(120% 80% at 50% 0%, #FFFDF8 0%, #FFF6E9 55%, #F5E8D4 100%);
+          --page-flat: #FFF6E9;
+          --card: #FFFFFF;
+          --card-border: rgb(43 26 63 / 0.14);
+          --card-shadow: 0 18px 40px rgb(43 26 63 / 0.12);
+          --text: #2B1A3F;
+          --text-2: #5A4A70;
+          --text-3: #6E5F82;
+          --focus: #5B40AE;
+          --zz: #5B40AE;
+          --moon: #F2AE2B;
+          --star: #F2AE2B;
+          --pom: #FFFFFF;
+          --pom-edge: rgb(43 26 63 / 0.3);
+          --float-shadow: rgb(43 26 63 / 0.22);
+        }
+      }
+
       * { box-sizing: border-box; }
       html, body { margin: 0; min-height: 100%; }
+      html { background: var(--page-flat); }
       body {
-        min-height: 100vh; display: grid; place-items: center; padding: 24px 16px;
-        background: radial-gradient(120% 80% at 50% 0%, #30224A 0%, #1E1430 55%, #140C22 100%);
-        color: #FFF6E9; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 24px 16px;
+        background: var(--page); color: var(--text);
+        font: 16px/1.5 var(--font-text); -webkit-text-size-adjust: 100%;
       }
       main { width: 100%; max-width: 440px; text-align: center; }
-      .logo { width: 240px; max-width: 80%; height: auto; }
-      .opening { margin: 16px 0 0; color: #CFC3DC; }
-      .card { display: none; margin-top: 24px; padding: 24px 20px; border-radius: 16px; background: #251937; border: 1px solid #40305E; text-align: left; }
-      #mascot { min-height: 0; }
-      h1 { margin: 0 0 8px; font-size: 1.375rem; line-height: 1.3; }
-      .card p { margin: 0 0 12px; color: #CFC3DC; }
-      .next { font-size: 0.875rem; color: #A99BBD; }
+      .logo { display: block; width: 208px; max-width: 70%; height: auto; margin: 0 auto; color: var(--text); }
+
+      /* The mascot keeps one fixed box in every state, and the two messages share one grid cell,
+         so nothing moves when the state changes. */
+      #mascot { position: relative; z-index: 1; width: 180px; height: 175px; margin: 10px auto -46px; pointer-events: none; }
+      #mascot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+      .stage { display: grid; }
+      .stage > * { grid-area: 1 / 1; min-width: 0; }
+
+      .opening { align-self: start; margin: 58px 0 0; color: var(--text-2); font-family: var(--font-display); font-size: 1.125rem; font-weight: 500; }
+      .card {
+        visibility: hidden; opacity: 0; transform: translateY(8px);
+        padding: 60px 24px 24px; border-radius: 24px; background: var(--card); border: 1px solid var(--card-border);
+        box-shadow: var(--card-shadow);
+        transition: opacity 0.35s ease, transform 0.35s ease, visibility 0s 0.35s;
+      }
+      h1 { margin: 0 0 10px; font: 600 1.5rem/1.25 var(--font-display); letter-spacing: 0.005em; text-wrap: balance; }
+      .card p { margin: 0 auto 10px; max-width: 38ch; color: var(--text-2); text-wrap: balance; }
       button {
-        font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 999px;
-        padding: 12px 22px; min-height: 44px; background: #FF6B4A; color: #2B1A3F;
+        margin-top: 10px; font: 600 1rem/1.2 var(--font-display); letter-spacing: 0.01em; cursor: pointer;
+        border: 0; border-radius: 999px; padding: 12px 28px; min-height: 46px;
+        background: #FF6B4A; color: #2B1A3F; box-shadow: 0 3px 0 #B8361C;
+        transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.15s ease;
       }
       button:hover { background: #FF8468; }
-      button:focus-visible { outline: 3px solid #FFC24B; outline-offset: 3px; }
-      body.is-down .card { display: block; }
-      body.is-down .opening { display: none; }
-      body.is-checking .logo { animation: bob 1.6s ease-in-out infinite; }
-      @keyframes bob { 50% { transform: translateY(-4px); } }
-      @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+      button:active { transform: translateY(2px); box-shadow: 0 1px 0 #B8361C; }
+      button:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+      .card p.next { margin: 16px auto 0; min-height: 1.5em; font-size: 0.875rem; color: var(--text-3); }
+      .next::before {
+        content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
+        background: #16B8A6; vertical-align: 0.02em;
+      }
+      .noscript { margin: 58px 0 0; color: var(--text-2); }
+
+      @media (min-width: 720px) and (min-height: 760px) {
+        .logo { width: 240px; }
+        #mascot { width: 216px; height: 210px; margin-bottom: -55px; }
+        .card { padding-top: 70px; }
+        .opening, .noscript { margin-top: 68px; }
+      }
+
+      body.is-down .card { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
+      body.is-down .opening { visibility: hidden; }
+
+      /* ------------------------------------------------------------ mascot */
+      /* Base styles are the static sleeping pose; that is what reduced motion shows. */
+      #mascot .eye-open, #mascot .mouth-smile { opacity: 0; }
+      #mascot .eye-open, #mascot .eye-shut, #mascot .mouth-o, #mascot .mouth-smile, #mascot .zz, #mascot .sky { transition: opacity 0.25s ease; }
+      #mascot .eye-open { transform-box: fill-box; transform-origin: center; }
+      #mascot .flag-up { opacity: 0; transform: rotate(40deg); transition: opacity 0.2s ease, transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1); }
+      #mascot .flag-limp { transition: opacity 0.2s ease; }
+      #mascot .zz { color: var(--zz); }
+      #mascot .z1 { opacity: 1; }
+      #mascot .z2 { opacity: 0.75; }
+      #mascot .z3 { opacity: 0.5; }
+      #mascot .ground { fill: var(--float-shadow); transform-box: fill-box; transform-origin: center; }
+      #mascot .star { transform-box: fill-box; transform-origin: center; }
+
+      /* Asleep (down) */
+      body.is-down #mascot .isle { animation: drift 5s ease-in-out infinite; }
+      body.is-down #mascot .ground { animation: ground 5s ease-in-out infinite; }
+      body.is-down #mascot .belly { animation: breathe 5s ease-in-out infinite; }
+      body.is-down #mascot .flag-limp { animation: droop 5s ease-in-out infinite; }
+      body.is-down #mascot .z { animation: zfloat 3.6s ease-in-out infinite backwards; }
+      body.is-down #mascot .z2 { animation-delay: 0.9s; }
+      body.is-down #mascot .z3 { animation-delay: 1.8s; }
+      body.is-down #mascot .star { animation: twinkle 3.2s ease-in-out infinite; }
+      body.is-down #mascot .star + .star { animation-delay: 1.1s; }
+      body.is-down #mascot .star + .star + .star { animation-delay: 2s; }
+
+      /* One eye peeks while a re-check is in flight (class set by door.js) */
+      body.is-rechecking #mascot .eye-shut.r { opacity: 0; }
+      body.is-rechecking #mascot .eye-open.r { opacity: 1; }
+
+      /* Checking: awake-ish, looking around */
+      body.is-checking #mascot .zz, body.is-checking #mascot .sky, body.is-checking #mascot .flag-limp,
+      body.is-up #mascot .zz, body.is-up #mascot .sky, body.is-up #mascot .flag-limp { opacity: 0; }
+      body.is-checking #mascot .eye-shut, body.is-up #mascot .eye-shut,
+      body.is-checking #mascot .mouth-o, body.is-up #mascot .mouth-o { opacity: 0; }
+      body.is-checking #mascot .eye-open, body.is-up #mascot .eye-open,
+      body.is-checking #mascot .mouth-smile, body.is-up #mascot .mouth-smile { opacity: 1; }
+      body.is-checking #mascot .flag-up { opacity: 1; transform: rotate(12deg); animation: flutter 1.6s ease-in-out infinite; }
+      body.is-checking #mascot .isle { animation: bob 1.6s ease-in-out infinite; }
+      body.is-checking #mascot .ground { animation: ground 1.6s ease-in-out infinite; }
+      body.is-checking #mascot .eye-open { animation: look 3.2s ease-in-out infinite; }
+
+      /* Up: flag raised, a happy hop before the redirect */
+      body.is-up #mascot .flag-up { opacity: 1; transform: rotate(0deg); }
+      body.is-up #mascot .isle { animation: hop 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+
+      @keyframes drift { 50% { transform: translateY(-3px); } }
+      @keyframes bob { 50% { transform: translateY(-5px); } }
+      @keyframes hop { 40% { transform: translateY(-10px); } 100% { transform: translateY(-2px); } }
+      @keyframes ground { 50% { transform: scaleX(0.88); opacity: 0.75; } }
+      @keyframes breathe { 50% { transform: scale(1.035, 1.025); } }
+      @keyframes droop { 50% { transform: rotate(-4deg); } }
+      @keyframes flutter { 0%, 100% { transform: rotate(12deg); } 50% { transform: rotate(2deg); } }
+      @keyframes look {
+        0%, 100% { transform: translateX(-1.2px); }
+        44% { transform: translateX(-1.2px); }
+        47% { transform: translateX(0) scaleY(0.1); }
+        50%, 94% { transform: translateX(1.2px); }
+        97% { transform: translateX(0) scaleY(0.1); }
+      }
+      @keyframes zfloat {
+        0% { opacity: 0; transform: translate(3px, 5px); }
+        30% { opacity: 1; }
+        70% { opacity: 0.8; }
+        100% { opacity: 0; transform: translate(-3px, -7px); }
+      }
+      @keyframes twinkle { 50% { opacity: 0.35; transform: scale(0.8); } }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { animation: none !important; transition: none !important; }
+      }
     </style>
+    <noscript><style>.opening { display: none; }</style></noscript>
   </head>
   <body class="is-checking">
     <main>
-      <img class="logo" src="/logo.svg" alt="Build Party" width="384" height="96" />
-      <p class="opening" role="status" id="opening">Opening Build Party…</p>
-      <section class="card" aria-labelledby="down-title">
-        <div id="mascot" aria-hidden="true"></div>
-        <h1 id="down-title">Build Party is taking a nap.</h1>
-        <p>This demo runs on its maker's own PC, and that PC is off or offline right now. Please try again in a little while — this page will open the game by itself as soon as it's back.</p>
-        <p class="next" role="status" aria-live="polite" id="next">Checking again soon…</p>
-        <button type="button" id="retry">Retry now</button>
-      </section>
+      <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 96" width="384" height="96" role="img" aria-label="Build Party">
+        <polygon points="48,81 39,94 63,88.15" fill="#4D3497" stroke="#4D3497" stroke-width="1" stroke-linejoin="round"/>
+        <polygon points="13.56,63.78 48,81 39,94" fill="#8263D9" stroke="#8263D9" stroke-width="1" stroke-linejoin="round"/>
+        <polygon points="48,81 82.44,63.78 63,88.15" fill="#6A4CC2" stroke="#6A4CC2" stroke-width="1" stroke-linejoin="round"/>
+        <polygon points="89,47.5 64.19,59.9 64.19,69.9 89,57.5" fill="#0A7269" stroke="#0A7269" stroke-width="1.6" stroke-linejoin="round"/>
+        <polygon points="48,27 89,47.5 64.19,59.9 45.13,50.37 56.61,44.63 34.68,33.66" fill="#16B8A6" stroke="#16B8A6" stroke-width="1.6" stroke-linejoin="round"/>
+        <polygon points="7,47.5 48,68 48,78 7,57.5" fill="#E04E2E" stroke="#E04E2E" stroke-width="1.6" stroke-linejoin="round"/>
+        <polygon points="61.33,61.34 48,68 48,78 61.33,71.34" fill="#B93A20" stroke="#B93A20" stroke-width="1.6" stroke-linejoin="round"/>
+        <polygon points="31.81,35.1 50.87,44.63 39.39,50.37 61.33,61.34 48,68 7,47.5" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="1.6" stroke-linejoin="round"/>
+        <rect x="53.18" y="9.61" width="4.4" height="27" rx="2.2" fill="#FFC24B"/>
+        <polygon points="59.08,10.11 80.08,18.11 59.08,26.11" fill="#FFC24B" stroke="#FFC24B" stroke-width="1.6" stroke-linejoin="round"/>
+        <g transform="translate(112 30) scale(0.62)" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M0 0V60M0 0H13a15 15 0 0 1 0 30H0M0 30H16a15 15 0 0 1 0 30H0"/>
+          <path transform="translate(50.5 0)" d="M0 20V45a15 15 0 0 0 30 0V20M30 20V60"/>
+          <path transform="translate(101 0)" d="M0 22V60"/>
+          <path transform="translate(101 0)" d="M0 -4.1L7.6 3.5L0 11.1L-7.6 3.5Z" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="2.4"/>
+          <path transform="translate(121.5 0)" d="M0 0V51a9 9 0 0 0 9 9"/>
+          <path transform="translate(150 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 0V60"/>
+          <path transform="translate(221 0)" d="M0 60V0H13a17 17 0 0 1 0 34H0"/>
+          <path transform="translate(268.5 0)" d="M34 40a17 20 0 1 0-34 0a17 20 0 1 0 34 0M34 20V60"/>
+          <path transform="translate(322 0)" d="M0 20V60M0 37a17 17 0 0 1 17-17"/>
+          <path transform="translate(353.5 0)" d="M9 5V49a11 11 0 0 0 11 11h2M0 20H21"/>
+          <path transform="translate(393 0)" d="M0 20V43a15 15 0 0 0 30 0V20M30 20V64a14 14 0 0 1-14 14H9"/>
+        </g>
+      </svg>
+
+      <!-- Mascot: the Snap Island symbol with a sleepy face on its rock. Its pennant droops into a nightcap tassel. -->
+      <div id="mascot" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-24 -12 144 140" focusable="false">
+          <g class="sky">
+            <path d="M103 -0.6A11 11 0 1 0 110.6 13A8.5 8.5 0 0 1 103 -0.6Z" fill="var(--moon)"/>
+            <path class="star" d="M86 -8l1.2 3 3 1.2-3 1.2-1.2 3-1.2-3-3-1.2 3-1.2z" fill="var(--star)"/>
+            <path class="star" d="M112 28l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9z" fill="var(--star)"/>
+            <path class="star" d="M-14 44l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z" fill="var(--star)"/>
+          </g>
+          <ellipse class="ground" cx="48" cy="122.5" rx="25" ry="3.2"/>
+          <g class="isle">
+            <g transform="translate(48 60)">
+              <g class="belly">
+                <g transform="translate(-48 -60)">
+                  <path d="M10 59L48 78.5V116C27 116 12 93 10 59Z" fill="#8263D9" stroke="#8263D9" stroke-width="1.6" stroke-linejoin="round"/>
+                  <path d="M86 59L48 78.5V116C69 116 84 93 86 59Z" fill="#7052CB" stroke="#7052CB" stroke-width="1.6" stroke-linejoin="round"/>
+                  <ellipse cx="26.5" cy="96" rx="4.2" ry="2.5" fill="#FFA58F" opacity="0.6"/>
+                  <ellipse cx="69.5" cy="96" rx="4.2" ry="2.5" fill="#FFA58F" opacity="0.6"/>
+                  <g fill="none" stroke="var(--eye)" stroke-width="2.4" stroke-linecap="round">
+                    <path class="eye-shut l" d="M31 89.5q5 4.6 10 0"/>
+                    <path class="eye-shut r" d="M55 89.5q5 4.6 10 0"/>
+                    <path class="mouth-smile" d="M44.6 96q3.4 3.4 6.8 0"/>
+                  </g>
+                  <ellipse class="mouth-o" cx="48" cy="97.4" rx="1.9" ry="2.3" fill="var(--eye)"/>
+                  <g class="eye-open l"><circle cx="36" cy="90.5" r="3.5" fill="var(--eye)"/><circle cx="37.2" cy="89.2" r="1.1" fill="#FFF6E9"/></g>
+                  <g class="eye-open r"><circle cx="60" cy="90.5" r="3.5" fill="var(--eye)"/><circle cx="61.2" cy="89.2" r="1.1" fill="#FFF6E9"/></g>
+                </g>
+              </g>
+            </g>
+            <polygon points="89,47.5 64.19,59.9 64.19,69.9 89,57.5" fill="#0A7269" stroke="#0A7269" stroke-width="1.6" stroke-linejoin="round"/>
+            <polygon points="48,27 89,47.5 64.19,59.9 45.13,50.37 56.61,44.63 34.68,33.66" fill="#16B8A6" stroke="#16B8A6" stroke-width="1.6" stroke-linejoin="round"/>
+            <polygon points="7,47.5 48,68 48,78 7,57.5" fill="#E04E2E" stroke="#E04E2E" stroke-width="1.6" stroke-linejoin="round"/>
+            <polygon points="61.33,61.34 48,68 48,78 61.33,71.34" fill="#B93A20" stroke="#B93A20" stroke-width="1.6" stroke-linejoin="round"/>
+            <polygon points="31.81,35.1 50.87,44.63 39.39,50.37 61.33,61.34 48,68 7,47.5" fill="#FF6B4A" stroke="#FF6B4A" stroke-width="1.6" stroke-linejoin="round"/>
+            <rect x="53.18" y="9.61" width="4.4" height="27" rx="2.2" fill="#FFC24B"/>
+            <g transform="translate(57.6 18.1)">
+              <g class="flag-up">
+                <polygon points="1.5,-8 22.5,0 1.5,8" fill="#FFC24B" stroke="#FFC24B" stroke-width="1.6" stroke-linejoin="round"/>
+              </g>
+              <g class="flag-limp">
+                <path d="M0.5 -8C11 -8 17.5 1 16.5 14C12.5 7 7 3.5 0.5 3.5Z" fill="#FFC24B" stroke="#FFC24B" stroke-width="1.6" stroke-linejoin="round"/>
+                <circle cx="16.8" cy="16" r="3.6" fill="var(--pom)" stroke="var(--pom-edge)" stroke-width="0.8"/>
+              </g>
+            </g>
+          </g>
+          <g class="zz" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <g transform="translate(25 17) scale(0.8)"><path class="z z1" d="M0 0h7l-7 8h7"/></g>
+            <g transform="translate(13 3)"><path class="z z2" d="M0 0h7l-7 8h7"/></g>
+            <g transform="translate(-2 -11) scale(1.3)"><path class="z z3" d="M0 0h7l-7 8h7"/></g>
+          </g>
+        </svg>
+      </div>
+
+      <div class="stage">
+        <p class="opening" role="status" id="opening">Opening Build Party…</p>
+        <noscript><p class="noscript">This page needs JavaScript to find and open the game. Please turn it on and reload.</p></noscript>
+        <section class="card" aria-labelledby="down-title">
+          <h1 id="down-title">Build Party is taking a nap.</h1>
+          <p>This demo runs on its maker's own PC, and that PC is off or offline right now.</p>
+          <p>Please try again in a little while. This page will open the game by itself as soon as it's back.</p>
+          <button type="button" id="retry">Retry now</button>
+          <p class="next" role="status" aria-live="polite" id="next">Checking again soon…</p>
+        </section>
+      </div>
     </main>
     <script src="/config.js"></script>
     <script src="/door.js"></script>
