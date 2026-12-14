@@ -266,10 +266,11 @@
         <noscript><p class="noscript">This page needs JavaScript to find and open the game. Please turn it on and reload.</p></noscript>
         <section class="card" aria-labelledby="down-title">
           <h1 id="down-title">Build Party is taking a nap.</h1>
-          <p>This demo runs on its maker's own PC, and that PC is off or offline right now.</p>
+          <p>This demo is hosted on the maker's own PC, and that PC is off or offline right now.</p>
           <p>Please try again in a little while. This page will open the game by itself as soon as it's back.</p>
           <button type="button" id="retry">Retry now</button>
-          <p class="next" role="status" aria-live="polite" id="next">Checking again soon…</p>
+          <p class="next" id="next" aria-hidden="true">Checking again soon…</p>
+          <p role="status" aria-live="polite" id="next-sr" style="position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0">Checking again soon…</p>
         </section>
       </div>
     </main>

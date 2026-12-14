@@ -81,8 +81,12 @@
     setState("is-down");
     var left = EVERY;
     var tick = function () {
-      // Update every 5 s, not every second, so screen readers are not flooded (it is a live region).
-      if (message || left % 5 === 0) next.textContent = message || "Checking again in " + left + " s.";
+      // The visible line ticks every second; the hidden live region updates every 5 s so screen
+      // readers are not flooded.
+      var text = message || "Checking again in " + left + " s.";
+      next.textContent = text;
+      var sr = document.getElementById("next-sr");
+      if (sr && (message || left % 5 === 0)) sr.textContent = text;
       if (left <= 0) return check();
       left -= 1;
     };
