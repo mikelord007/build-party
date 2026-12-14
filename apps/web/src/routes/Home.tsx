@@ -5,24 +5,36 @@ import { Button } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import { personStore } from "../lib/identity";
 import { useStore } from "../lib/store";
+import { effectiveReducedMotion, settingsStore } from "../lib/settings";
+import { useTypewriterWords } from "./useTypewriterWords";
 import { Discover } from "../gallery/Discover";
 import { MyWorlds } from "../gallery/MyWorlds";
 import { emptyWorldTitle } from "../gallery/model";
 import { CreateProgress } from "../gallery/CreateProgress";
 import { HomeAbout } from "./HomeAbout";
+import { type Idea, type IdeaIcon, pickIdeas } from "./ideas";
 import type { WorldCreateStep } from "@buildparty/protocol";
 
 const HomeLook = lazy(() => import("./HomeLook"));
 
-export const EXAMPLES = [
-  "Make a low-poly medieval island with a castle on the hill, a village, a forest and a lake at sunset.",
-  "A snowy mountain race: sled down from the peak, first to the frozen lake wins.",
-  "Dragon keep-away: one player rides the dragon, everyone else hides the treasure chests.",
-  "Pirate cove with two ships, a rope bridge and a capture-the-flag round.",
-] as const;
+/** Headline words, typed in turn; "play" first so the page reads right before any animation. */
+const HEADLINE_WORDS = ["play", "build", "explore", "imagine", "race"] as const;
 
-// Review P2-10: each icon matches its idea (castle block, snowflake, flag, anchor).
-const EXAMPLE_ICONS = [Icon.Block, Icon.Snowflake, Icon.Flag, Icon.Anchor];
+// Review P2-10: each icon matches its idea (by setting, else by game mode; see ideas.ts).
+const IDEA_ICONS: Record<IdeaIcon, (typeof Icon)[keyof typeof Icon]> = {
+  block: Icon.Block,
+  snowflake: Icon.Snowflake,
+  anchor: Icon.Anchor,
+  flag: Icon.Flag,
+  magnet: Icon.Magnet,
+  users: Icon.Users,
+  hill: Icon.Hill,
+  spark: Icon.Spark,
+  up: Icon.Up,
+  tree: Icon.Tree,
+  play: Icon.Play,
+  find: Icon.Find,
+};
 
 /** Developer-only link to the local sandbox (review P1-22): dev builds or `?dev=1`. */
 function showDevLink(): boolean {
@@ -65,8 +77,14 @@ const loadIdentity = () => import("../net/identity");
 export function Home() {
   const person = useStore(personStore);
   const online = useOnline();
+  const reducedMotion = effectiveReducedMotion(useStore(settingsStore));
+  const headWord = useTypewriterWords(HEADLINE_WORDS, { reduced: reducedMotion });
   const [text, setText] = useState("");
-  const [pendingExample, setPendingExample] = useState<number | null>(null);
+  // A random four ideas per visit, stable for the page's lifetime; Shuffle picks four new ones.
+  const [ideas, setIdeas] = useState<Idea[]>(() => pickIdeas(4));
+  // Every idea shown on this page, so a filled-in idea from before a shuffle still counts as one.
+  const shown = useRef<Set<string>>(new Set(ideas.map((i) => i.text)));
+  const [pendingExample, setPendingExample] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   // The server's creation steps (live over SSE, or from the JSON answer when it didn't stream).
@@ -92,19 +110,19 @@ export function Home() {
     if (window.matchMedia?.("(min-width: 1024px) and (pointer: fine)").matches) field.current?.focus();
   }, []);
 
-  const activeExample = EXAMPLES.findIndex((e) => e === text);
+  const activeExample = ideas.findIndex((e) => e.text === text);
   const canCreate = text.trim().length >= 3 && online && !creating;
 
-  const useExample = (i: number) => {
-    const isOwn = text.trim().length > 0 && !EXAMPLES.includes(text as (typeof EXAMPLES)[number]);
+  const useExample = (idea: string) => {
+    const isOwn = text.trim().length > 0 && !shown.current.has(text);
     if (isOwn) {
-      setPendingExample(i);
+      setPendingExample(idea);
       return;
     }
-    fill(i);
+    fill(idea);
   };
-  const fill = (i: number) => {
-    setText(EXAMPLES[i]!);
+  const fill = (idea: string) => {
+    setText(idea);
     setPendingExample(null);
     requestAnimationFrame(() => {
       const f = field.current;
@@ -112,6 +130,12 @@ export function Home() {
       f.focus();
       f.setSelectionRange(f.value.length, f.value.length);
     });
+  };
+
+  const shuffle = () => {
+    const next = pickIdeas(4, undefined, new Set(ideas.map((i) => i.text)));
+    for (const i of next) shown.current.add(i.text);
+    setIdeas(next);
   };
 
   const create = async (empty = false) => {
@@ -200,7 +224,15 @@ export function Home() {
       <main className="home__main">
         <section className="hero" aria-labelledby="hero-title">
           <h1 id="hero-title" className="hero__title">
-            What do you want to play?
+            {/* Screen readers get one stable sentence; the typed word is decorative. */}
+            <span className="sr-only">What do you want to play?</span>
+            <span aria-hidden="true">
+              What do you want to{" "}
+              <span className="typewriter">
+                {headWord}
+                {!reducedMotion && <span className="typewriter__caret" />}?
+              </span>
+            </span>
           </h1>
           <div className="prompt-card">
             <textarea
@@ -248,16 +280,22 @@ export function Home() {
             )}
           </div>
           <div className="examples">
-            <span className="caps-pill">Or start from an idea. Tap one to edit it.</span>
-            <ul>
-              {EXAMPLES.map((ex, i) => {
-                const I = EXAMPLE_ICONS[i]!;
+            <div className="examples__head">
+              <span className="caps-pill">Or start from an idea. Tap one to edit it.</span>
+              <button type="button" className="caps-pill examples__shuffle" aria-label="Show other ideas" title="Show other ideas" onClick={shuffle} data-testid="ideas-shuffle">
+                <Icon.Rotate size={14} />
+                Shuffle
+              </button>
+            </div>
+            <ul aria-live="polite">
+              {ideas.map((ex, i) => {
+                const I = IDEA_ICONS[ex.icon];
                 const on = activeExample === i;
                 return (
-                  <li key={ex}>
-                    <button type="button" className="example" aria-pressed={on} onClick={() => useExample(i)}>
+                  <li key={ex.text}>
+                    <button type="button" className="example" aria-pressed={on} onClick={() => useExample(ex.text)} data-testid="home-idea" data-mode={ex.mode}>
                       <I size={20} />
-                      <span className="example__text">{ex}</span>
+                      <span className="example__text">{ex.text}</span>
                       <span className="example__hint">{on ? "In the box" : "Use this"}</span>
                     </button>
                   </li>

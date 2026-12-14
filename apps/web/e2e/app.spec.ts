@@ -37,6 +37,27 @@ test.describe("home", () => {
     await page.screenshot({ path: `${SCREENS}desktop-home.png` });
   });
 
+  test("ideas: four random prompts fill the box, Shuffle shows four others", async ({ page }) => {
+    // The ideas are random per visit, so nothing here depends on their text.
+    await page.goto("/");
+    const ideas = page.getByTestId("home-idea");
+    await expect(ideas).toHaveCount(4);
+    const modes = await ideas.evaluateAll((els) => els.map((e) => e.getAttribute("data-mode")));
+    expect(new Set(modes).size).toBe(4);
+    const before = await page.locator(".example__text").allTextContents();
+    await ideas.first().click();
+    await expect(page.getByTestId("home-prompt")).toHaveValue(before[0]!);
+    await expect(ideas.first()).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Show other ideas" }).click();
+    await expect(ideas).toHaveCount(4);
+    const after = await page.locator(".example__text").allTextContents();
+    expect(after.some((t) => before.includes(t))).toBe(false);
+    // An idea from before the shuffle is still "an idea", so tapping a new one replaces it without asking.
+    await ideas.nth(1).click();
+    await expect(page.getByTestId("home-prompt")).toHaveValue(after[1]!);
+    await expect(page.getByRole("group", { name: "Replace what you wrote?" })).toHaveCount(0);
+  });
+
   test("Start Empty creates a real empty world on the server", async ({ page }) => {
     await seedSettings(page);
     await page.goto("/");
