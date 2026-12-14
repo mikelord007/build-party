@@ -5,7 +5,7 @@
  */
 import path from "node:path";
 import { type Browser, type Page, expect, test } from "@playwright/test";
-import { DOCS_SCREENS, type Friend, closeAll, createInvite, joinViaInvite, myUserId, newFriend, waitLive } from "./net-helpers";
+import { DOCS_SCREENS, type Friend, closeAll, createInvite, joinViaInvite, myUserId, newFriend, shotScale, waitLive } from "./net-helpers";
 import { approach, createFlatWorld, createWorld, holdInput, interact, myPos, play, playMode, prefabNear, propose, walkPath, walkTo, withBehaviour } from "./play-helpers";
 
 // Not serial: the tests share A / B's world while they pass, but each can set up on its own
@@ -42,7 +42,8 @@ async function backToLobby(): Promise<void> {
 }
 
 test("race: grid, countdown lights, gates in order (wrong gate hint), laps, finish order", async ({ browser }) => {
-  test.setTimeout(420_000);
+  // Two laps on foot take about 4 minutes at 1x; 2x screenshot runs render far slower.
+  test.setTimeout(shotScale() > 1 ? 720_000 : 420_000);
   await setup(browser);
   await propose(A.page, [await prefabNear(A.page, "ent_e2e_track", "race-track", 0, 45, { size: 30, width: 8, startSlots: 4, checkpoints: 4, barriers: false })], "Add a race track");
   await propose(
@@ -159,20 +160,29 @@ test("race: grid, countdown lights, gates in order (wrong gate hint), laps, fini
     }
     console.log(`[play] race gate ${gate.index} passed at ${Math.round((Date.now() - raceT0) / 100) / 10} s`);
     if (!shot && i === 1) {
-      // Face the infield (camera follows) from high and further back, so the shot shows the racer,
-      // the loop of gates, the rival in the infield and the HUD (a low camera behind a racer on a
-      // banked deck sees mostly the deck wall).
-      const me = await myPos(A.page);
-      await holdInput(A.page, { move: [0, 0], yawDeg: (Math.atan2(cx - me[0], cz - me[2]) * 180) / Math.PI });
-      await A.page.waitForTimeout(700);
-      await A.page.evaluate(() => {
-        const v = (window as unknown as { __bpDebug: { view?: { camera: { zoom(f: number): void }; touch: { look(dx: number, dy: number): void } } } }).__bpDebug.view;
-        v?.camera.zoom(3.2);
-        v?.touch.look(0, 180); // about +40 degrees of pitch (~56 in all): over the gates, not into them
-      });
-      await A.page.waitForTimeout(1500);
-      await A.page.screenshot({ path: path.join(DOCS_SCREENS, "play-race.png") });
-      await A.page.evaluate(() => (window as unknown as { __bpDebug: { view?: { camera: { reset(): void } } } }).__bpDebug.view?.camera.reset());
+      // Shoot from B, parked in the infield: B's camera looks across the infield at A on the loop,
+      // so the frame shows the racer, the gates and B's race HUD (A's own follow camera on the
+      // banked deck sees mostly deck).
+      const bAt = await myPos(B.page);
+      const aAt = await myPos(A.page);
+      type V = { __bpDebug: { view?: { camera: { zoom(f: number): void; reset(): void }; touch: { look(dx: number, dy: number): void } } } };
+      const variant = async (name: string, zoom: number, lookDy: number) => {
+        // B turns its back to A with the camera behind B, so the camera looks past B at A.
+        await holdInput(B.page, { move: [0, 0], yawDeg: (Math.atan2(aAt[0] - bAt[0], aAt[2] - bAt[2]) * 180) / Math.PI });
+        await B.page.waitForTimeout(700);
+        await B.page.evaluate(({ zoom, lookDy }) => {
+          const v = (window as unknown as V).__bpDebug.view;
+          v?.camera.reset();
+          v?.camera.zoom(zoom);
+          v?.touch.look(0, lookDy);
+        }, { zoom, lookDy });
+        await B.page.waitForTimeout(1500);
+        await B.page.screenshot({ path: path.join("test-results", `race-${name}.png`) });
+      };
+      await variant("infield-low", 1.4, 20);
+      await variant("infield-high", 2.2, 70);
+      await B.page.screenshot({ path: path.join(DOCS_SCREENS, "play-race.png") });
+      await B.page.evaluate(() => (window as unknown as { __bpDebug: { view?: { camera: { reset(): void } } } }).__bpDebug.view?.camera.reset());
       shot = true;
     }
   }

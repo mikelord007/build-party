@@ -28,6 +28,12 @@ export interface JobModel {
   /** Repair turns; `outcome` (pending / succeeded / failed / skipped) follows `repairOutcome` events. */
   repairs: Repair[];
   failedSteps: { stepId: string; code: string; message: string }[];
+  /**
+   * Checks that passed for this job's own changes while the world as a whole still fails them
+   * (`check.metrics.unchangedByThisJob`: someone else's content blocks a castle approach). The
+   * step is done; the card says the problem is not this job's doing, in the server's note.
+   */
+  scopedChecks: { stepId: string; note: string | null }[];
   focus: Box | null;
   focusIds: string[];
   preview: { reasons: string[]; affected: { id: string; name: string }[]; bounds: Box | null; ghostIds: string[] } | null;
@@ -83,6 +89,7 @@ export function emptyModel(jobId: string, creatorId: string, mine: boolean, now 
     waiting: null,
     repairs: [],
     failedSteps: [],
+    scopedChecks: [],
     focus: null,
     focusIds: [],
     preview: null,
@@ -256,6 +263,7 @@ export function applyProgress(m: JobModel, p: { status: JobStatus; progress: num
   if (p.status === "queued") {
     // A retry starts over: old failures and outputs no longer describe the job.
     next.failedSteps = [];
+    next.scopedChecks = [];
     next.done = null;
     next.awaitingChoice = false;
     next.question = m.answered ? null : m.question;
@@ -287,7 +295,10 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
         next.waiting = null;
         next.stopping = false;
       }
-      if (next.status === "queued") next.failedSteps = [];
+      if (next.status === "queued") {
+        next.failedSteps = [];
+        next.scopedChecks = [];
+      }
       break;
     }
     case "plan":
@@ -309,6 +320,9 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
         const check = p["check"] as { test?: string; reason?: string; metrics?: Record<string, unknown> } | null | undefined;
         const setId = check?.metrics?.["setId"];
         if (check?.test === "alternatives" && check.reason === "started" && typeof setId === "string" && !m.alternatives) next.alternatives = { setId, count: Number(check.metrics?.["requested"]) || 0, status: "open" };
+        const others = m.scopedChecks.filter((c) => c.stepId !== stepId);
+        if (check?.metrics?.["unchangedByThisJob"] === true && check.metrics["worldPass"] === false) next.scopedChecks = [...others, { stepId, note: typeof p["note"] === "string" && p["note"] ? (p["note"] as string) : null }];
+        else if (others.length !== m.scopedChecks.length) next.scopedChecks = others;
       }
       if (next.work?.stepId === stepId) next.work = null;
       if (next.waiting?.stepId === stepId) next.waiting = null;

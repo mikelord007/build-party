@@ -231,7 +231,8 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   if (remoteA) expect(Math.hypot(remoteA[0]! - d.x, remoteA[2]! - d.z)).toBeLessThan(4);
   // Screenshot: the rider's view (A, Play mode, camera pulled back) beside an observer's (B, camera
   // turned towards the dragon and tilted up to it).
-  await A.page.evaluate(() => (window as unknown as { __bpDebug: { view?: { camera: { zoom(f: number): void } } } }).__bpDebug.view?.camera.zoom(1.5));
+  // Close enough that the dragon fills the middle of the rider's frame (the flyer camera sits far back).
+  await A.page.evaluate(() => (window as unknown as { __bpDebug: { view?: { camera: { zoom(f: number): void } } } }).__bpDebug.view?.camera.zoom(0.75));
   // Hover (H held: brake and hold position) so the dragon stays where B's camera is aimed.
   await holdInput(A.page, { move: [0, 0] });
   await A.page.keyboard.down("h");
@@ -243,9 +244,10 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
     ({ p, up }) => {
       const v = (window as unknown as { __bpDebug: { view?: { camera: { frame(p: number[]): void; zoom(f: number): void }; touch: { look(dx: number, dy: number): void } } } }).__bpDebug.view;
       v?.camera.frame(p);
-      v?.camera.zoom(1.8);
-      // Default pitch is 16 degrees down; look up so the dragon sits in the upper middle of the frame.
-      v?.touch.look(0, -Math.min(40, 16 + up * 0.6) / 0.22);
+      // Camera right behind B's head (minimum arm), so B's own body does not hide the dragon...
+      v?.camera.zoom(0.2);
+      // ...looking up at it: default pitch is 16 degrees down, the camera can look up to 25 degrees.
+      v?.touch.look(0, -(16 + Math.min(25, Math.max(5, up))) / 0.22);
     },
     { p: [aim.x, aim.y, aim.z], up },
   );
@@ -299,8 +301,14 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   // Walk to where the dragon is now (A landed it near, not on, its authored spot).
   const parked = await dynRow(B.page, DRAGON);
   await approach(B.page, DRAGON, parked ? { centre: [parked.x, parked.y, parked.z] } : {});
-  await interact(B.page);
-  await expect.poll(async () => (await dynRow(A.page, DRAGON))?.riderUserId ?? "", { timeout: 10_000 }).toBe(bId);
+  const bSent = await interact(B.page);
+  try {
+    await expect.poll(async () => (await dynRow(A.page, DRAGON))?.riderUserId ?? "", { timeout: 10_000 }).toBe(bId);
+  } catch (e) {
+    const d = await play(B.page);
+    console.log("[dragon diag]", JSON.stringify({ bSent, parked, prompt: d.prompt, refusals: d.refusals.slice(-4), stats: d.stats, rowB: await dynRow(B.page, DRAGON), rowA: await dynRow(A.page, DRAGON), at: await myPos(B.page) }));
+    throw e;
+  }
   await B.page.goto("/");
   await expect.poll(async () => (await dynRow(A.page, DRAGON))?.riderUserId ?? "x", { timeout: 30_000 }).toBe("");
   await B.page.goto(new URL(worldUrl).pathname);
@@ -308,8 +316,34 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
 });
 
 test("drawbridge: A raises it, B sees it swing up, A lowers it again", async () => {
-  // A castle (its gate has the built-in drawbridge behaviour), gate facing A.
-  await propose(A.page, [await prefabNear(A.page, "ent_e2e_castle", "castle", 0, 42, {}, 180)], "Add a castle");
+  // A castle (its gate has the built-in drawbridge behaviour), gate facing A, on level ground: where
+  // A stands now depends on where the dragon landed, so pick the flattest nearby spot (footprint and
+  // the walk up to the gate) instead of a fixed offset that can land on a hillside.
+  const spot = await A.page.evaluate(() => {
+    const n = (window as unknown as { __bpDebug: { net: { players: { raycast(o: number[], d: number[], m: number): { distance: number } | null; debugState(): { position: number[] } } } } }).__bpDebug.net.players;
+    const me = n.debugState().position;
+    const h = (x: number, z: number) => {
+      const hit = n.raycast([x, me[1]! + 100, z], [0, -1, 0], 300);
+      return hit ? me[1]! + 100 - hit.distance : -999;
+    };
+    let best = { dx: 0, dz: 42, score: Infinity };
+    for (const r of [34, 42, 50])
+      for (let a = 0; a < 360; a += 20) {
+        const s = Math.sin((a * Math.PI) / 180), c = Math.cos((a * Math.PI) / 180);
+        const cx = me[0]! + s * r, cz = me[2]! + c * r;
+        const h0 = h(cx, cz);
+        if (h0 < -100) continue;
+        let worst = Math.abs(h0 - me[1]!) * 0.5;
+        for (let gx = -16; gx <= 16; gx += 4) for (let gz = -16; gz <= 16; gz += 4) worst = Math.max(worst, Math.abs(h(cx + gx, cz + gz) - h0));
+        // The walk from A to the gate side.
+        for (let t = 0.1; t < 0.7; t += 0.1) worst = Math.max(worst, Math.abs(h(me[0]! + s * r * t, me[2]! + c * r * t) - h0) * 0.7);
+        if (worst < best.score) best = { dx: s * r, dz: c * r, score: worst };
+      }
+    return best;
+  });
+  console.log(`[play] drawbridge castle spot ${JSON.stringify(spot)}`);
+  const yaw = (Math.atan2(spot.dx, spot.dz) * 180) / Math.PI + 180;
+  await propose(A.page, [await prefabNear(A.page, "ent_e2e_castle", "castle", Math.round(spot.dx * 10) / 10, Math.round(spot.dz * 10) / 10, {}, yaw)], "Add a castle");
   const bridges = await withBehaviour(A.page, "drawbridge", "ent_e2e_castle");
   await playMode(A.page);
   expect(bridges.length).toBeGreaterThan(0);
@@ -321,19 +355,40 @@ test("drawbridge: A raises it, B sees it swing up, A lowers it again", async () 
   // The server drives it (rotateTo over 2.5 s): B gets the replicated pose.
   await expect.poll(async () => (await dynRow(B.page, id)) !== null, { timeout: 10_000 }).toBe(true);
   console.log(`[play] drawbridge: interact -> B sees it moving ${Date.now() - t0} ms`);
-  await expect.poll(async () => (await play(A.page)).prompt?.text ?? "", { timeout: 10_000 }).toBe("Lower the drawbridge");
+  // (A's prompt flips to "Lower the drawbridge", or goes away once the deck swings out of reach.)
+  await expect.poll(async () => { const pr = (await play(A.page)).prompt; return pr?.id === id ? pr.text : "gone"; }, { timeout: 10_000 }).toMatch(/^(Lower the drawbridge|gone)$/);
   await A.page.waitForTimeout(3000);
   const up = (await dynRow(B.page, id))!;
   const angle = (a: { qx: number; qy: number; qz: number; qw: number }, b: { qx: number; qy: number; qz: number; qw: number }) =>
     (2 * Math.acos(Math.min(1, Math.abs(a.qx * b.qx + a.qy * b.qy + a.qz * b.qz + a.qw * b.qw))) * 180) / Math.PI;
-  await interact(A.page);
+  // The raised deck stands up at its hinge, out of reach of where A pulled it from: the prompt
+  // follows the live (swung) bounds like the server's reach check, so A walks up to it again.
+  // Walk at the centre of the swung box (the authored centre is now empty air over the moat).
+  const raisedCentre = await A.page.evaluate((id) => {
+    const pl = (window as unknown as { __bpDebug: { play: { world(): unknown; interactablesFor(s: unknown): { id: string; bounds: unknown }[]; dynamics: { liveBounds(s: unknown, id: string, b: unknown): { min: number[]; max: number[] } } } } }).__bpDebug.play;
+    const s = pl.world();
+    const it = pl.interactablesFor(s).find((x) => x.id === id);
+    if (!it?.bounds) return null;
+    const b = pl.dynamics.liveBounds(s, id, it.bounds);
+    return [0, 1, 2].map((k) => (b.min[k]! + b.max[k]!) / 2) as [number, number, number];
+  }, id);
+  const p2 = await approach(A.page, id, { timeout: 60_000, ...(raisedCentre ? { centre: raisedCentre } : {}) });
+  expect(p2.text).toBe("Lower the drawbridge");
+  const pre = await play(A.page);
+  const sent = await interact(A.page);
   // Lowered again: about 80 degrees away from the raised pose (or released back to the authored pose).
-  await expect
-    .poll(async () => {
-      const r = await dynRow(B.page, id);
-      return r ? angle(r, up) : 90;
-    }, { timeout: 10_000 })
-    .toBeGreaterThan(60);
+  try {
+    await expect
+      .poll(async () => {
+        const r = await dynRow(B.page, id);
+        return r ? angle(r, up) : 90;
+      }, { timeout: 10_000 })
+      .toBeGreaterThan(60);
+  } catch (e) {
+    const d = await play(A.page);
+    console.log("[drawbridge diag]", JSON.stringify({ id, sent, prePrompt: pre.prompt, prompt: d.prompt, refusals: d.refusals.slice(-4), stats: d.stats, rowA: await dynRow(A.page, id), rowB: await dynRow(B.page, id), up, at: await myPos(A.page) }));
+    throw e;
+  }
   await expect.poll(async () => (await play(A.page)).prompt?.text ?? "", { timeout: 10_000 }).toBe("Raise the drawbridge");
   await holdInput(A.page, null);
 });
@@ -349,7 +404,9 @@ test("audio: graph only after a gesture, cues reach it, mute silences it", async
   // Footsteps fire while walking (surface-dependent recipe), positional cues from the room too.
   const steps0 = (await sound(A.page)).played["step"] ?? 0;
   const p = await myPos(A.page);
-  await walkTo(A.page, p[0] - 6, p[2] - 4, { radius: 1 });
+  // A few metres towards the island's middle (open ground; the spawn can be near the shore).
+  const l = Math.hypot(p[0], p[2]) || 1;
+  await walkTo(A.page, p[0] - (p[0] / l) * 7, p[2] - (p[2] / l) * 7, { radius: 1 });
   await expect.poll(async () => (await sound(A.page)).played["step"] ?? 0, { timeout: 15_000 }).toBeGreaterThan(steps0);
   // Something audible reached the master bus.
   await A.page.evaluate(() => (window as unknown as { __bpDebug: { sound: { engine: { play(n: string): boolean } } } }).__bpDebug.sound.engine.play("fanfare"));

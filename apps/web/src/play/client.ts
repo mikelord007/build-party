@@ -580,7 +580,7 @@ export class GameplayClient {
       } else if (this.session.role.get() !== "spectator") {
         const nowS = performance.now() / 1000;
         const yaw = this.session.players.lastInput?.yawDeg ?? pose.yawDeg;
-        const c = pickTarget(list, pose.position, yaw, (it) => (it.bounds ? this.dynamics.liveBounds(s, it.id, it.bounds) : null), (id) => this.dynamics.isHidden(id, nowS));
+        const c = pickTarget(list, pose.position, yaw, (it) => (it.bounds ? this.dynamics.liveBounds(s, it.id, it.bounds) : null), (id) => this.dynamics.isHidden(id, nowS), (it, probe) => this.dynamics.reachDistance(s, it.id, probe));
         if (c) {
           const dyn = this.dynamics.row(c.it.id);
           const riderUser = dyn && dyn.riderUserId && dyn.riderUserId !== this.myUserId ? dyn.riderUserId : null;

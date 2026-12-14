@@ -12,6 +12,7 @@ import { Icon } from "../ui/icons";
 import type { NetSession } from "../net/session";
 import type { ConflictCard } from "../net/netWorld";
 import { slotOfColour } from "../net/look";
+import { NAP_COPY } from "../net/outage";
 import { colourName, fieldWords } from "./colourName";
 
 const ROLE_LABEL: Record<Role, string> = { owner: "Owner", builder: "Builder", player: "Player", spectator: "Watching" };
@@ -256,7 +257,7 @@ export function ConnectionBanner({ session }: { session: NetSession }) {
   if (st.status === "live" && !st.notice) return null;
   if (st.status === "live") return null;
   if (st.status === "connecting") return null;
-  const text = st.status === "offline" ? "You're offline. Changes wait until you're back." : st.status === "ended" ? (st.detail ?? "You left this world.") : (st.detail ?? (st.status === "reconnecting" ? "Connection lost. Reconnecting…" : "Rejoining the world…"));
+  const text = st.status === "offline" ? "You're offline. Changes wait until you're back." : st.status === "asleep" ? NAP_COPY : st.status === "ended" ? (st.detail ?? "You left this world.") : (st.detail ?? (st.status === "reconnecting" ? "Connection lost. Reconnecting…" : "Rejoining the world…"));
   return (
     <div className={cx("net-banner glass-strong", `net-banner--${st.status}`)} role="status" aria-live="polite" data-testid="net-banner" data-status={st.status}>
       {st.status === "reconnecting" || st.status === "rejoining" ? <span className="net-banner__spin" aria-hidden="true" /> : null}

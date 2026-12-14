@@ -101,6 +101,28 @@ export function relativePose(root: TransformLike, child: TransformLike): Pose {
   return { position: [p[0], p[1], p[2]], rotation: quatNormalize(quatMultiply(inv, child.rotation)) as Quat };
 }
 
+/**
+ * World AABB of `base` (the document pose `from`) once its root has moved to `to`: rotation and
+ * translation both. A drawbridge swings about its hinge, so translating the box alone would leave the
+ * prompt offering it from where the lowered deck used to be (the server measures reach to its live
+ * bounds and refuses: `outOfReach`).
+ */
+export function movedBounds(base: { min: Vec3; max: Vec3 }, from: { position: readonly number[]; rotation: readonly [number, number, number, number] }, to: Pose): { min: Vec3; max: Vec3 } {
+  const dq = quatNormalize(quatMultiply(to.rotation, quatConjugate(from.rotation)));
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < 8; i++) {
+    const c = [i & 1 ? base.max[0] : base.min[0], i & 2 ? base.max[1] : base.min[1], i & 4 ? base.max[2] : base.min[2]];
+    const r = quatRotate(dq, [c[0]! - from.position[0]!, c[1]! - from.position[1]!, c[2]! - from.position[2]!]);
+    for (let k = 0; k < 3; k++) {
+      const v = to.position[k]! + r[k]!;
+      if (v < min[k]!) min[k] = v;
+      if (v > max[k]!) max[k] = v;
+    }
+  }
+  return { min, max };
+}
+
 export function applyRelative(live: Pose, rel: Pose): Pose {
   const o = quatRotate(live.rotation, rel.position);
   return { position: [live.position[0] + o[0], live.position[1] + o[1], live.position[2] + o[2]], rotation: quatNormalize(quatMultiply(live.rotation, rel.rotation)) as Quat };
@@ -402,9 +424,37 @@ export class DynamicsMirror {
     if (!root) return base;
     const pose = this.shownPose(root);
     if (!pose) return base;
-    const at = worldTransform(state, root).position;
-    const d = [pose.position[0] - at[0], pose.position[1] - at[1], pose.position[2] - at[2]];
-    return { min: [base.min[0] + d[0]!, base.min[1] + d[1]!, base.min[2] + d[2]!], max: [base.max[0] + d[0]!, base.max[1] + d[1]!, base.max[2] + d[2]!] };
+    return movedBounds(base, worldTransform(state, root), pose);
+  }
+
+  /**
+   * Distance from `from` to the closest point of the entity's OWN bounds (local box, world scale) at
+   * its live pose: the measure the server's reach check uses (`GameSession.reachPoint`), so the prompt
+   * never offers something the server then refuses as `outOfReach`. A dragon's wings or a lowered
+   * drawbridge's old footprint do not count. Null when the entity has no bounds.
+   */
+  reachDistance(state: WorldState, id: string, from: Vec3): number | null {
+    const e = state.entities[id];
+    if (!e?.bounds) return null;
+    const doc = worldTransform(state, id);
+    let pose: Pose = { position: [doc.position[0], doc.position[1], doc.position[2]], rotation: [...doc.rotation] as Quat };
+    let root: string | null = id;
+    for (let g = 0; root && g < 64; g++) {
+      if (this.tracked.has(root) || this.ownMount?.id === root) break;
+      root = state.entities[root]?.parent ?? null;
+    }
+    const live = root ? this.shownPose(root) : null;
+    if (root && live) pose = root === id ? live : applyRelative(live, relativePose(worldTransform(state, root), doc));
+    const local = quatRotate(quatConjugate(pose.rotation), [from[0] - pose.position[0], from[1] - pose.position[1], from[2] - pose.position[2]]);
+    let d2 = 0;
+    for (let k = 0; k < 3; k++) {
+      const a = e.bounds.min[k]! * doc.scale[k]!;
+      const b = e.bounds.max[k]! * doc.scale[k]!;
+      const v = local[k]!;
+      const c = Math.max(Math.min(a, b), Math.min(Math.max(a, b), v));
+      d2 += (v - c) ** 2;
+    }
+    return Math.sqrt(d2);
   }
 
   debug(): Record<string, unknown> {

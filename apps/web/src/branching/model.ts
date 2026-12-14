@@ -3,7 +3,7 @@
  * publish form rules, import selection, and the camera framing used by "Show me".
  */
 import { isPendingEntity, worldBounds } from "@buildparty/protocol";
-import type { AlternativeSetDto, AlternativeVariantDto, CompareDto, Entity, WorldState } from "@buildparty/protocol";
+import type { AlternativeSetDto, AlternativeVariantDto, CompareDto, Entity, GalleryCardDto, ReleaseDto, WorldState } from "@buildparty/protocol";
 
 // ------------------------------------------------------------------------------- alternatives
 
@@ -249,12 +249,34 @@ export function playLink(origin: string, releaseId: string): string {
 /** Top-level things a player would recognise as "a thing" to bring over. */
 export function importableRoots(state: WorldState): { id: string; name: string; type: string; parts: number }[] {
   const kids = new Map<string, number>();
-  for (const e of Object.values(state.entities)) if (e.parent) kids.set(e.parent, (kids.get(e.parent) ?? 0) + 1);
+  const ents = Object.values(state?.entities ?? {});
+  for (const e of ents) if (e.parent) kids.set(e.parent, (kids.get(e.parent) ?? 0) + 1);
   const skip = new Set(["terrainFeature", "spawn", "marker"]);
-  return Object.values(state.entities)
+  return ents
     .filter((e) => e.parent === null && !skip.has(e.type) && !e.tags.includes("hidden") && !isPendingEntity(e))
     .map((e) => ({ id: e.id, name: e.name || e.type, type: e.type, parts: kids.get(e.id) ?? 0 }))
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A published game listed as a "Bring to my world" source. */
+export interface ReleaseSource {
+  releaseId: string;
+  title: string;
+  creatorName: string;
+  /** One of the player's own releases (importable even with remixing off, if they are a member). */
+  mine: boolean;
+}
+
+/**
+ * Release sources: the player's own live releases first, then the gallery's games that allow
+ * remixing (others cannot be imported from). One row per release. Whether a pick can really be
+ * imported is the server's `canImport` from `GET /api/releases/:id/state`.
+ */
+export function releaseSources(mine: readonly Pick<ReleaseDto, "releaseId" | "title" | "creatorName" | "unpublishedAt">[], gallery: readonly Pick<GalleryCardDto, "releaseId" | "title" | "creatorName" | "remixAllowed">[]): ReleaseSource[] {
+  const out = new Map<string, ReleaseSource>();
+  for (const r of mine) if (!r.unpublishedAt) out.set(r.releaseId, { releaseId: r.releaseId, title: r.title, creatorName: r.creatorName, mine: true });
+  for (const c of gallery) if (c.remixAllowed && !out.has(c.releaseId)) out.set(c.releaseId, { releaseId: c.releaseId, title: c.title, creatorName: c.creatorName, mine: false });
+  return [...out.values()];
 }
 
 // ------------------------------------------------------------------------------------- camera

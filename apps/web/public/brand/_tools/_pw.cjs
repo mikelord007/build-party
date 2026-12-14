@@ -15,7 +15,13 @@ function loadPlaywright() {
           'PLAYWRIGHT_DIR to a folder that has node_modules/playwright.'
       );
     }
-    return createRequire(path.join(path.resolve(dir), 'noop.js'))('playwright');
+    const req = createRequire(path.join(path.resolve(dir), 'noop.js'));
+    try {
+      return req('playwright');
+    } catch {
+      // e.g. PLAYWRIGHT_DIR=apps/web, which has @playwright/test (it re-exports the browsers).
+      return req('@playwright/test');
+    }
   }
 }
 

@@ -25,6 +25,7 @@ import {
   remoteOf,
   seedTowers,
   waitLive,
+  compositeRow,
 } from "./net-helpers";
 import { record, stats } from "./perf-record";
 
@@ -295,7 +296,8 @@ test("conflict: both recolour the same tower from the same base; the second sees
   await expect(card).toContainText("Asha");
   await expect(card).toContainText(/you/i);
   expect((await net(B.page)).counters.conflicts).toBe(1);
-  await B.page.screenshot({ path: path.join(DOCS_SCREENS, "conflict-card.png") });
+  // Both players at the same moment: A (whose blue landed first) | B choosing on the conflict card.
+  await compositeRow(A.ctx, [await A.page.screenshot(), await B.page.screenshot()], path.join(DOCS_SCREENS, "conflict-card.png"));
   await card.getByTestId("conflict-keep-mine").click();
   await expect(card).toHaveCount(0);
   await expect.poll(async () => (await entity(A.page, T3))!.colour, { timeout: 10_000 }).not.toBe(theirs);

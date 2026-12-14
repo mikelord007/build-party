@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AlternativeSetDto, AlternativeVariantDto, CompareDto } from "@buildparty/protocol";
-import { type VariantTraits, altHeader, angleDelta, colourWord, compareItems, compareSummary, differenceNames, easeInOut, framingFor, openSets, playLink, publishBody, publishProblems, setProgress, styleOf, tileOf, CAMERA } from "./model";
+import { type VariantTraits, altHeader, angleDelta, colourWord, compareItems, compareSummary, differenceNames, easeInOut, framingFor, openSets, playLink, publishBody, publishProblems, releaseSources, setProgress, styleOf, tileOf, CAMERA } from "./model";
 
 function variant(index: number, status: AlternativeVariantDto["status"], extra: Partial<AlternativeVariantDto> = {}): AlternativeVariantDto {
   return { index, label: ["classic", "gothic", "japanese"][index] ?? "v", style: null, status, workerJobId: "j", outputDir: "o", seed: 1, rootId: null, recipe: { kind: "house", params: {}, hash: null }, modelHash: null, entitiesHash: null, thumbnail: null, stats: null, sandbox: null, ms: null, error: null, ...extra };
@@ -126,5 +126,23 @@ describe("candidate framing", () => {
     const f = framingFor(box, [12, 1, -1], 55, 1.6);
     // need = 1.6 r / tan(27.5 deg), minus the 1 m the pivot already is from the centre.
     expect(f.distance).toBeCloseTo((1.6 * r) / Math.tan((27.5 * Math.PI) / 180) - 1, 6);
+  });
+});
+
+describe("Bring to my world: release sources", () => {
+  it("lists my live releases first, then remixable gallery games, once each", () => {
+    const mine = [
+      { releaseId: "rel_a", title: "Mine", creatorName: "Asha", unpublishedAt: null },
+      { releaseId: "rel_gone", title: "Old", creatorName: "Asha", unpublishedAt: "2026-01-01" },
+    ];
+    const gallery = [
+      { releaseId: "rel_a", title: "Mine", creatorName: "Asha", remixAllowed: false },
+      { releaseId: "rel_b", title: "Dragon Keep", creatorName: "Owner", remixAllowed: true },
+      { releaseId: "rel_c", title: "Closed", creatorName: "Bo", remixAllowed: false },
+    ];
+    expect(releaseSources(mine, gallery)).toEqual([
+      { releaseId: "rel_a", title: "Mine", creatorName: "Asha", mine: true },
+      { releaseId: "rel_b", title: "Dragon Keep", creatorName: "Owner", mine: false },
+    ]);
   });
 });

@@ -300,7 +300,32 @@ export async function approach(page: Page, id: string, o: { timeout?: number; ce
       }),
     { id, c, timeout: o.timeout ?? 45_000 },
   );
-  if (!got && (await play(page)).prompt?.id !== id) console.log("[approach diag]", JSON.stringify({ id, centre: c, at: await myPos(page), prompt: (await play(page)).prompt }));
+  if (!got && (await play(page)).prompt?.id !== id) {
+    const why = await page.evaluate((id) => {
+      try {
+        const d = (window as unknown as { __bpDebug: { play: any; net: any } }).__bpDebug; // eslint-disable-line @typescript-eslint/no-explicit-any
+        const s = d.play.world();
+        const list = s ? d.play.interactablesFor(s) : [];
+        const it = list.find((x: { id: string }) => x.id === id);
+        const p = d.net.players.debugState().position;
+        const probe = [p[0], p[1] + 0.9, p[2]];
+        const e = s?.entities[id];
+        return {
+          listed: !!it,
+          kind: it?.kind,
+          itBounds: it?.bounds ?? null,
+          live: it?.bounds ? d.play.dynamics.liveBounds(s, id, it.bounds) : null,
+          reach: s ? d.play.dynamics.reachDistance(s, id, probe) : null,
+          own: e?.bounds ?? null,
+          tracked: d.play.dynamics.row(id) ?? null,
+          hidden: d.play.dynamics.isHidden(id, performance.now() / 1000),
+        };
+      } catch (err) {
+        return { err: String(err) };
+      }
+    }, id);
+    console.log("[approach diag]", JSON.stringify({ id, centre: c, at: await myPos(page), prompt: (await play(page)).prompt, why }));
+  }
   if (!got) await expect.poll(async () => (await play(page)).prompt?.id ?? "", { timeout: 10_000, message: `prompt for ${id}` }).toBe(id);
   return (await play(page)).prompt!;
 }

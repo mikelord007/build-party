@@ -126,16 +126,17 @@ async function shot(browser, svg, w, h, out, transparent) {
 
 (async () => {
   const { chromium } = loadPlaywright();
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ headless: true });
   const icon = read('app-icon.svg');
   const fav = read('favicon.svg');
   await shot(browser, icon, 512, 512, 'app-icon-512.png');
   await shot(browser, icon, 192, 192, 'app-icon-192.png');
   await shot(browser, icon, 180, 180, 'apple-touch-icon.png');
   await shot(browser, fav, 32, 32, 'favicon-32.png', true);
-  await shot(browser, fav, 16, 16, 'favicon-16.png', true);
   const og = ogSvg();
   fs.writeFileSync(path.join(__dirname, 'og-image.source.svg'), og);
   await shot(browser, og.replace(' width="1200" height="630"', ''), 1200, 630, 'og-image.png');
   await browser.close();
+  // 16 px is snapped to the pixel grid (a plain render is soft): see export-favicon-16.cjs.
+  await require('./export-favicon-16.cjs').exportFavicon16();
 })();

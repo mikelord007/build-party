@@ -140,7 +140,15 @@ export interface Candidate {
  * Best target: the nearest interactable within reach of the body (chest height probe), preferring
  * the one you face. `box(id)` gives live bounds (moving mounts); `skip(id)` hides claimed things.
  */
-export function pickTarget(list: readonly Interactable[], feet: Vec3, yawDeg: number, box: (it: Interactable) => { min: Vec3; max: Vec3 } | null, skip: (id: string) => boolean): Candidate | null {
+export function pickTarget(
+  list: readonly Interactable[],
+  feet: Vec3,
+  yawDeg: number,
+  box: (it: Interactable) => { min: Vec3; max: Vec3 } | null,
+  skip: (id: string) => boolean,
+  /** Distance the server's reach check would measure (closest point of the entity's own live box); defaults to the AABB. */
+  reach?: (it: Interactable, probe: Vec3) => number | null,
+): Candidate | null {
   const probe: Vec3 = [feet[0], feet[1] + 0.9, feet[2]];
   const fy = (yawDeg * Math.PI) / 180;
   const fwd = [Math.sin(fy), Math.cos(fy)];
@@ -150,7 +158,7 @@ export function pickTarget(list: readonly Interactable[], feet: Vec3, yawDeg: nu
     if (skip(it.id)) continue;
     const b = box(it);
     if (!b) continue;
-    const d = distToBox(probe, b);
+    const d = reach?.(it, probe) ?? distToBox(probe, b);
     if (d > OFFER_REACH) continue;
     const cx = (b.min[0] + b.max[0]) / 2 - feet[0];
     const cz = (b.min[2] + b.max[2]) / 2 - feet[2];

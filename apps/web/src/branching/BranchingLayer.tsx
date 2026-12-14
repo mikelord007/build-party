@@ -15,9 +15,9 @@ import { focusManager } from "../lib/focus";
 import { decodeCollisionMesh } from "../net/assets";
 import { Badge, Button, Dialog, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
-import { type AlternativePreview, type AlternativeSetDto, type ImportDto, type WorldSummary, branchingApi, branchingErrorCopy } from "./api";
+import { type AlternativePreview, type AlternativeSetDto, type GalleryCardDto, type ImportDto, type ReleaseDto, type WorldSummary, branchingApi, branchingErrorCopy } from "./api";
 import { highCostStore } from "./highCost";
-import { type VariantTraits, altHeader, differenceNames, importableRoots, openSets, setProgress, styleOf, tileOf, variantEntityIds, variantTraits } from "./model";
+import { type ReleaseSource, type VariantTraits, altHeader, differenceNames, importableRoots, openSets, releaseSources, setProgress, styleOf, tileOf, variantEntityIds, variantTraits } from "./model";
 import { IsolatedScene } from "./IsolatedScene";
 import { attributionFor, attributionStore, branchingStore, creditsFromServer, creditsStale, isReleaseSession, openPanel, rememberAttribution, setCredits, showScene } from "./store";
 import { bestCover, uploadCover } from "./cover";
@@ -320,11 +320,15 @@ function placeFor(ctx: WorldCtx): { position: [number, number, number]; yawDeg: 
   return { position: [p[0] + Math.sin(r) * 8, p[1], p[2] + Math.cos(r) * 8], yawDeg: yaw, how: "about 8 m in front of you" };
 }
 
+/** Where "Bring to my world" takes things from: a world you can open, or a published game. */
+type ImportFrom = { kind: "world"; worldId: string; title: string } | { kind: "release"; releaseId: string; title: string; creatorName: string };
+
 function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; onClose: () => void }) {
   const here = ctx.session.world.worldState;
   const [worlds, setWorlds] = useState<WorldSummary[] | null>(null);
-  const [source, setSource] = useState<WorldSummary | null>(null);
-  const [sourceState, setSourceState] = useState<{ state: WorldState; revision: number; branchId: string } | null>(null);
+  const [releases, setReleases] = useState<ReleaseSource[] | null>(null);
+  const [source, setSource] = useState<ImportFrom | null>(null);
+  const [sourceState, setSourceState] = useState<{ state: WorldState; revision: number; branchId: string | null; canImport: boolean } | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<ImportDto | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -341,6 +345,14 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
         setWorlds([]);
         setError(branchingErrorCopy(e, "Loading your worlds"));
       });
+    // Published games: either list failing just leaves it out (the worlds list still works).
+    let live = true;
+    void Promise.all([branchingApi.myReleases().catch(() => [] as ReleaseDto[]), branchingApi.gallery(null, 20).then((g) => g.cards as GalleryCardDto[]).catch(() => [] as GalleryCardDto[])]).then(([mine, gallery]) => {
+      if (live) setReleases(releaseSources(mine, gallery));
+    });
+    return () => {
+      live = false;
+    };
   }, [here.worldId]);
 
   // Ghosts in the live world while previewing; cleared on close (and the held preview released).
@@ -353,8 +365,8 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
     [ctx.view, here.worldId],
   );
 
-  const pick = async (w: WorldSummary) => {
-    setSource(w);
+  const pick = async (from: ImportFrom) => {
+    setSource(from);
     setSourceState(null);
     setPicked(new Set());
     setPreview(null);
@@ -362,22 +374,28 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
     setBusy("source");
     setError(null);
     try {
-      const d = await branchingApi.world(w.worldId);
-      const b = d.branches.find((x) => x.branchId === d.world.defaultBranchId) ?? d.branches[0];
-      if (!b) throw new Error("no branch");
-      const snap = await branchingApi.revisionState(w.worldId, b.branchId, b.headRevision);
-      setSourceState({ state: snap.state, revision: b.headRevision, branchId: b.branchId });
+      if (from.kind === "world") {
+        const d = await branchingApi.world(from.worldId);
+        const b = d.branches.find((x) => x.branchId === d.world.defaultBranchId) ?? d.branches[0];
+        if (!b) throw new Error("no branch");
+        const snap = await branchingApi.revisionState(from.worldId, b.branchId, b.headRevision);
+        setSourceState({ state: snap.state, revision: b.headRevision, branchId: b.branchId, canImport: true });
+      } else {
+        // The published (scrubbed) copy, read-only; `canImport` says whether its creator allows it.
+        const r = await branchingApi.releaseState(from.releaseId);
+        setSourceState({ state: r.state as WorldState, revision: r.revision, branchId: null, canImport: r.canImport });
+      }
     } catch (e) {
-      setError(branchingErrorCopy(e, "Opening that world"));
+      setError(branchingErrorCopy(e, from.kind === "world" ? "Opening that world" : "Opening that game"));
     } finally {
       setBusy(null);
     }
   };
 
-  const roots = useMemo(() => (sourceState ? importableRoots(sourceState.state) : []), [sourceState]);
+  const roots = useMemo(() => (sourceState?.canImport ? importableRoots(sourceState.state) : []), [sourceState]);
 
   const doPreview = async () => {
-    if (!source || !sourceState || picked.size === 0) return;
+    if (!source || !sourceState || !sourceState.canImport || picked.size === 0) return;
     setBusy("preview");
     setError(null);
     const at = placeFor(ctx);
@@ -385,7 +403,7 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
     try {
       if (preview?.status === "preview") await branchingApi.rejectImport(here.worldId, preview.importId).catch(() => undefined);
       const dto = await branchingApi.importInto(here.worldId, {
-        source: { worldId: source.worldId, branchId: sourceState.branchId, revision: sourceState.revision },
+        source: source.kind === "release" ? { releaseId: source.releaseId } : { worldId: source.worldId, ...(sourceState.branchId ? { branchId: sourceState.branchId } : {}), revision: sourceState.revision },
         entityIds: [...picked].slice(0, 64),
         target: { position: at.position, yawDeg: at.yawDeg },
         mode: "preview",
@@ -409,7 +427,7 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
       // rootIds may be source ids (mapped through idMap) or already the new ids here: keep both.
       const ids = [...new Set([...dto.rootIds, ...dto.entityIds].flatMap((id) => [id, dto.idMap[id]]).filter((x): x is string => !!x))];
       // Credit at once; the server's per-entity list (GET /imports) replaces this on the next load.
-      rememberAttribution(here.worldId, ids, { importId: dto.importId, title: dto.source.title, importedBy: null, sourceWorldId: dto.source.worldId ?? null, sourceReleaseId: null, at: Date.now() });
+      rememberAttribution(here.worldId, ids, { importId: dto.importId, title: dto.source.title, importedBy: null, sourceWorldId: dto.source.worldId ?? null, sourceReleaseId: dto.source.releaseId ?? null, at: Date.now() });
       ctx.view.setPreview([]);
       setPreview(null);
       onClose();
@@ -427,13 +445,14 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
     <Dialog title="Bring to my world" onClose={onClose} wide testId="import-dialog">
       {!source && (
         <>
-          <p className="dialog__text">Pick a world you can open (a fork, or one of yours), then the things to bring here. Their creator is credited.</p>
+          <p className="dialog__text">Pick a world you can open (a fork, or one of yours) or a published game that allows remixing, then the things to bring here. Their creator is credited.</p>
           {worlds === null && <p className="skeleton bp-skel-line" aria-busy="true" />}
-          {worlds && worlds.length === 0 && !error && <p className="empty">No other worlds to bring things from yet. Fork this one or make a new world first.</p>}
+          {worlds && worlds.length === 0 && !error && !releases?.length && <p className="empty">No other worlds to bring things from yet. Fork this one or make a new world first.</p>}
+          {worlds && worlds.length > 0 && <h3 className="field__label">Your worlds</h3>}
           <ul className="bp-pick-list" aria-label="Worlds">
             {worlds?.map((w) => (
               <li key={w.worldId}>
-                <button type="button" className="bp-pick-item" onClick={() => void pick(w)} data-testid="import-source" data-world-id={w.worldId}>
+                <button type="button" className="bp-pick-item" onClick={() => void pick({ kind: "world", worldId: w.worldId, title: w.title })} data-testid="import-source" data-world-id={w.worldId}>
                   <strong>{w.title}</strong>
                   <span className="bp-fine">
                     {w.ownerName} · {w.role} · version {w.headRevision}
@@ -442,12 +461,31 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
               </li>
             ))}
           </ul>
+          {releases && releases.length > 0 && (
+            <>
+              <h3 className="field__label">Published games</h3>
+              <ul className="bp-pick-list" aria-label="Published games">
+                {releases.map((r) => (
+                  <li key={r.releaseId}>
+                    <button type="button" className="bp-pick-item" onClick={() => void pick({ kind: "release", releaseId: r.releaseId, title: r.title, creatorName: r.creatorName })} data-testid="import-release" data-release-id={r.releaseId}>
+                      <strong>{r.title}</strong>
+                      <span className="bp-fine">
+                        by {r.creatorName}
+                        {r.mine ? " · yours" : ""} · published
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </>
       )}
       {source && (
         <>
           <p className="dialog__text">
-            From <strong>{source.title}</strong>{" "}
+            From <strong>{source.title}</strong>
+            {source.kind === "release" && <span className="bp-fine"> (published game by {source.creatorName})</span>}{" "}
             <button
               type="button"
               className="linkish"
@@ -461,7 +499,12 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
             </button>
           </p>
           {busy === "source" && <p className="skeleton bp-skel-line" aria-busy="true" />}
-          {sourceState && roots.length === 0 && <p className="empty">That world has nothing to bring over yet.</p>}
+          {sourceState && !sourceState.canImport && (
+            <p className="empty" data-testid="import-not-allowed">
+              Its creator hasn't allowed remixing, so nothing can be brought out of this game. You can still play it.
+            </p>
+          )}
+          {sourceState?.canImport && roots.length === 0 && <p className="empty">{source.kind === "release" ? "That game" : "That world"} has nothing to bring over yet.</p>}
           {roots.length > 0 && (
             <fieldset className="bp-checks">
               <legend className="field__label">Things to bring ({picked.size} picked)</legend>

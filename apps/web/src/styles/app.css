@@ -3046,6 +3046,12 @@ hr {
   box-shadow: var(--shadow-3);
   max-width: min(92vw, 560px);
 }
+.net-banner--asleep {
+  /* Long friendly copy: wrap onto a few lines instead of a pill. */
+  border-radius: var(--radius-lg, 16px);
+  line-height: 1.4;
+  border-color: var(--border-strong);
+}
 .net-banner--offline,
 .net-banner--ended {
   border-color: var(--border-strong);

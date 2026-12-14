@@ -22,7 +22,7 @@ The wordmark is custom monoline lettering with round ends, drawn to match the ch
 | `logo-light.svg` | Symbol + wordmark for light backgrounds (ink wordmark). 384 x 96 viewBox. |
 | `logo-dark.svg` | Symbol + wordmark for dark backgrounds and over the 3D world (cream wordmark). |
 | `favicon.svg` | Simplified mark for 16 and 32 px: no pennant, thicker pieces, wider seam. 32 x 32 viewBox. |
-| `favicon-16.png`, `favicon-32.png` | Raster favicons, transparent, exported from `favicon.svg`. |
+| `favicon-16.png`, `favicon-32.png` | Raster favicons, transparent, exported from `favicon.svg`. The 16 px one is snapped to the pixel grid (one palette colour per pixel, hard edges) by `_tools/export-favicon-16.cjs`. |
 | `app-icon.svg` | Square, full-bleed app icon with dusk-sky background. Art sits inside the central 80% so it survives circular and squircle masks. |
 | `app-icon-512.png`, `app-icon-192.png` | PWA manifest icons (safe as `purpose: "any maskable"`). |
 | `apple-touch-icon.png` | 180 x 180, opaque. |

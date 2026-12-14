@@ -91,7 +91,7 @@ function mobile() {
 (async () => {
   const { chromium } = loadPlaywright();
   fs.mkdirSync(REVIEW, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1500, height: 900 }, deviceScaleFactor: 1 });
   await page.setContent(sheet());
   await page.screenshot({ path: path.join(REVIEW, 'contact-sheet.png'), fullPage: true });

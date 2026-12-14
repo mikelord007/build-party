@@ -44,7 +44,7 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 1,
     trace: "off",
-    launchOptions: { args },
+    launchOptions: { args, headless: true },
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], baseURL, viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, launchOptions: { args } } }],
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], baseURL, viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, launchOptions: { args, headless: true } } }],
 });

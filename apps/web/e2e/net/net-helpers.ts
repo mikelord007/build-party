@@ -11,6 +11,14 @@ import { type Vec3, debug, waitReady } from "../helpers";
 export const DOCS_SCREENS = path.join(REPO, "docs", "screens");
 mkdirSync(DOCS_SCREENS, { recursive: true });
 
+/**
+ * Device scale factor for the friends' pages: 1 normally (software GL is slow enough), 2 when
+ * `BP_E2E_SHOTS=2` is set to retake the docs/screens screenshots sharply.
+ */
+export function shotScale(): number {
+  return process.env["BP_E2E_SHOTS"] === "2" ? 2 : 1;
+}
+
 export function baseUrl(): string {
   const p = process.env["BP_E2E_PORT"];
   if (!p) throw new Error("BP_E2E_PORT is not set (run through playwright.config.ts)");
@@ -31,7 +39,7 @@ export interface Friend {
 }
 
 export async function newFriend(browser: Browser, name: string, opts: { gate?: boolean; base?: string; viewport?: { width: number; height: number } } = {}): Promise<Friend> {
-  const ctx = await browser.newContext({ baseURL: opts.base ?? baseUrl(), viewport: opts.viewport ?? { width: 1024, height: 640 }, deviceScaleFactor: 1 });
+  const ctx = await browser.newContext({ baseURL: opts.base ?? baseUrl(), viewport: opts.viewport ?? { width: 1024, height: 640 }, deviceScaleFactor: shotScale() });
   await ctx.addInitScript(() => {
     localStorage.setItem("bp.settings.v1", JSON.stringify({ controlsSeen: true }));
   });
@@ -241,6 +249,20 @@ export async function clickEntity(page: Page, id: string): Promise<void> {
   }
   expect(pt, `${id} is on screen`).not.toBeNull();
   const o = await canvasOrigin(page);
+  // The open conversation panel sits over the middle of the world: when it covers the target,
+  // fold it (Ctrl+.) for the click and open it again afterwards.
+  const covered = await page.evaluate(({ x, y }) => {
+    const el = document.elementFromPoint(x, y);
+    return !!el && el.getAttribute("data-testid") !== "world-canvas" && !el.closest("[data-testid=world-canvas]");
+  }, { x: o.x + pt!.x, y: o.y + pt!.y });
+  let folded = false;
+  if (covered) {
+    await page.keyboard.press("Control+Period");
+    folded = await page.getByTestId("prompt-pill").waitFor({ timeout: 3000 }).then(() => true, () => false);
+  }
+  const unfold = async () => {
+    if (folded && (await page.getByTestId("prompt-pill").isVisible().catch(() => false))) await page.getByTestId("prompt-pill").click();
+  };
   await page.getByTestId("world-canvas").focus();
   // Under heavy software-GL load the camera can still drift a little between reading the target's
   // screen point and the click landing; re-read and retry a few times (each try is a real click).
@@ -252,12 +274,14 @@ export async function clickEntity(page: Page, id: string): Promise<void> {
     await page.mouse.click(o.x + pt!.x, o.y + pt!.y);
     try {
       await expect.poll(async () => (await debug(page)).selection, { timeout: 3000 }).toContain(id);
+      await unfold();
       return;
     } catch {
       /* try again */
     }
   }
   await page.screenshot({ path: path.join(REPO, "apps", "web", "test-results", `click-miss-${id}-${Date.now()}.png`) });
+  await unfold();
   throw new Error(`could not select ${id} by clicking at ${Math.round(pt!.x)},${Math.round(pt!.y)}`);
 }
 
@@ -325,24 +349,34 @@ export async function remoteOf(page: Page, userId: string): Promise<{ position: 
 
 /** 2x2 composite of four PNG screenshots, drawn in a page canvas (no image library in node). */
 export async function composite2x2(ctx: BrowserContext, pngs: Buffer[], out: string): Promise<void> {
+  return compositeGrid(ctx, pngs, out, 2);
+}
+
+/** Screenshots side by side in one row (e.g. two players' views of the same moment). */
+export async function compositeRow(ctx: BrowserContext, pngs: Buffer[], out: string): Promise<void> {
+  return compositeGrid(ctx, pngs, out, pngs.length);
+}
+
+async function compositeGrid(ctx: BrowserContext, pngs: Buffer[], out: string, cols: number): Promise<void> {
   // A blank page: the app's CSP (correctly) refuses data: fetches.
   const page = await ctx.newPage();
-  const b64 = await page.evaluate(async (imgs) => {
+  const b64 = await page.evaluate(async ({ imgs, cols }) => {
     const bmps = await Promise.all(imgs.map(async (s) => createImageBitmap(await (await fetch(`data:image/png;base64,${s}`)).blob())));
     const w = bmps[0]!.width;
     const h = bmps[0]!.height;
     const gap = 6;
-    const c = new OffscreenCanvas(w * 2 + gap, h * 2 + gap);
+    const rows = Math.ceil(bmps.length / cols);
+    const c = new OffscreenCanvas(w * cols + gap * (cols - 1), h * rows + gap * (rows - 1));
     const g = c.getContext("2d")!;
     g.fillStyle = "#16110d";
     g.fillRect(0, 0, c.width, c.height);
-    bmps.forEach((b, i) => g.drawImage(b, (i % 2) * (w + gap), Math.floor(i / 2) * (h + gap), w, h));
+    bmps.forEach((b, i) => g.drawImage(b, (i % cols) * (w + gap), Math.floor(i / cols) * (h + gap), w, h));
     const blob = await c.convertToBlob({ type: "image/png" });
     const buf = new Uint8Array(await blob.arrayBuffer());
     let s = "";
     for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
     return btoa(s);
-  }, pngs.map((p) => p.toString("base64")));
+  }, { imgs: pngs.map((p) => p.toString("base64")), cols });
   await page.close();
   const { writeFileSync } = await import("node:fs");
   writeFileSync(out, Buffer.from(b64, "base64"));

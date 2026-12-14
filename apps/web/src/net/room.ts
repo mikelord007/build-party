@@ -15,8 +15,10 @@
 import { Client, type Room } from "@colyseus/sdk";
 import type { ApiClient } from "../lib/api";
 import { ApiError } from "../lib/api";
+import { NAP_COPY, Outage } from "./outage";
 
-export type ConnStatus = "connecting" | "live" | "reconnecting" | "offline" | "rejoining" | "ended";
+/** `asleep`: the browser is online but the server has been unreachable for a while (host PC off). */
+export type ConnStatus = "connecting" | "live" | "reconnecting" | "offline" | "rejoining" | "asleep" | "ended";
 
 export interface RoomHandlers {
   /** A new Room object is live: register state callbacks. `sameSeat` = reconnected into the old seat. */
@@ -35,11 +37,16 @@ export class RoomConnection {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDropAt = 0;
   private recovering = false;
+  /** Server reachability while the room is down (asleep banner, retry backoff). */
+  readonly outage = new Outage();
+  private asleepTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly offs: (() => void)[] = [];
   /** Wire counters (bytes and messages, both directions) for diagnostics. */
   readonly wire = { up: 0, down: 0, upMsgs: 0, downMsgs: 0, joins: 0, reconnects: 0, rejoins: 0 };
   /** Server grace window in ms (after which the seat is gone and a fresh ticket is needed). */
   graceMs = 20_000;
+  /** Longest the server can take to notice a silent drop (ping every 5 s, 3 missed pings, plus slack). */
+  serverDetectMs = 20_000;
   role: string = "spectator";
 
   constructor(
@@ -53,7 +60,11 @@ export class RoomConnection {
     };
     const offline = () => {
       if (this.disposed) return;
+      this.outage.browserOffline();
       this.setStatus("offline", "You're offline. Changes wait until you're back.");
+      // The close event can arrive late (or only after `online`) while the browser is offline, so the
+      // drop time is recorded here: `recover()` must see that we are inside the grace window.
+      if (this.current && this.lastDropAt === 0) this.lastDropAt = Date.now();
       // Close our side now so the server starts the grace window (non-consented: seat is kept).
       try {
         this.current?.connection.close(CLOSE.dropped, "offline");
@@ -104,6 +115,10 @@ export class RoomConnection {
   }
 
   private attach(room: Room, sameSeat: boolean): void {
+    this.lastDropAt = 0;
+    this.outage.ok();
+    if (this.asleepTimer) clearTimeout(this.asleepTimer);
+    this.asleepTimer = null;
     this.current = room;
     room.reconnection.enabled = false;
     // Wire accounting (after the handshake; the join itself is a few hundred bytes).
@@ -152,7 +167,10 @@ export class RoomConnection {
       this.schedule(1500);
       return;
     }
-    this.lastDropAt = Date.now();
+    // Keep an earlier drop time (recorded by the offline handler): the server's grace started then.
+    if (this.lastDropAt === 0) this.lastDropAt = Date.now();
+    this.outage.dropped(Date.now());
+    this.armAsleep();
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       this.setStatus("offline", "You're offline. Changes wait until you're back.");
       return;
@@ -175,9 +193,14 @@ export class RoomConnection {
     this.recovering = true;
     try {
       const old = this.current;
-      const withinGrace = this.lastDropAt > 0 && Date.now() - this.lastDropAt < this.graceMs - 1000;
+      // The server's grace window starts when IT notices the drop, not when we do: a close frame sent
+      // while the browser is offline never arrives, so the server only notices on its ping timeout
+      // (up to `serverDetectMs` later). Measured from our drop time the seat can therefore still be
+      // reserved well after `graceMs`: ask for it (the server answers 404 when it is gone, and we
+      // fall through to a fresh ticket) instead of giving the seat up early.
+      const withinGrace = this.lastDropAt > 0 && Date.now() - this.lastDropAt < this.graceMs + this.serverDetectMs;
       if (old && withinGrace && old.reconnectionToken) {
-        this.setStatus("reconnecting", "Reconnecting…");
+        this.progress("reconnecting", "Reconnecting…");
         try {
           const r = await this.api.roomReconnect(old.reconnectionToken);
           if (this.disposed) return;
@@ -192,14 +215,14 @@ export class RoomConnection {
           return;
         } catch (err) {
           if (err instanceof ApiError && err.kind === "offline") {
-            this.setStatus("offline", "You're offline. Changes wait until you're back.");
-            this.schedule(2000);
+            // The request never reached the server: the browser is offline, or the server is down.
+            this.unreachable("reconnecting");
             return;
           }
           // Seat gone (grace over, room restarted): fall through to a fresh join.
         }
       }
-      this.setStatus("rejoining", "Rejoining the world…");
+      this.progress("rejoining", "Rejoining the world…");
       try {
         this.current = null;
         await this.join(true);
@@ -208,12 +231,44 @@ export class RoomConnection {
           this.setStatus("ended", err.kind === "unauthorised" ? "Your session ended. Open the invite link again to rejoin." : "You no longer have access to this world.");
           return;
         }
-        this.setStatus(navigator.onLine === false ? "offline" : "rejoining", navigator.onLine === false ? "You're offline. Changes wait until you're back." : "Still trying to reach the server…");
-        this.schedule(2500);
+        this.unreachable("rejoining");
       }
     } finally {
       this.recovering = false;
     }
+  }
+
+  private browserOnline(): boolean {
+    return typeof navigator === "undefined" || navigator.onLine !== false;
+  }
+
+  /** Status while trying, without replacing the persistent "asleep" banner between retries. */
+  private progress(s: ConnStatus, detail: string): void {
+    if (this.status === "asleep") return;
+    this.setStatus(s, detail);
+  }
+
+  /** A reach attempt failed: offline copy, "still trying", or the nap banner; retry with backoff. */
+  private unreachable(trying: "reconnecting" | "rejoining"): void {
+    const st = this.outage.fail(Date.now(), this.browserOnline());
+    if (st === "browserOffline") this.setStatus("offline", "You're offline. Changes wait until you're back.");
+    else if (st === "asleep") this.setStatus("asleep", NAP_COPY);
+    else this.progress(trying, "Still trying to reach the server…");
+    this.armAsleep();
+    this.schedule(this.outage.nextDelay());
+  }
+
+  /** Show the nap banner on time even while a request to the (powered-off) server hangs. */
+  private armAsleep(): void {
+    if (this.asleepTimer) clearTimeout(this.asleepTimer);
+    this.asleepTimer = null;
+    const wait = this.outage.untilAsleep(Date.now());
+    if (wait === null || this.status === "asleep") return;
+    this.asleepTimer = setTimeout(() => {
+      this.asleepTimer = null;
+      if (this.disposed || this.status === "live" || this.status === "ended" || this.status === "offline") return;
+      if (this.outage.state(Date.now(), this.browserOnline()) === "asleep") this.setStatus("asleep", NAP_COPY);
+    }, wait + 50);
   }
 
   send(type: string, payload: unknown): boolean {
@@ -225,6 +280,7 @@ export class RoomConnection {
 
   /** Test hook: drop the socket without consent (the server keeps the seat for the grace window). */
   simulateDrop(): void {
+    if (this.current && this.lastDropAt === 0) this.lastDropAt = Date.now();
     try {
       this.current?.connection.close(CLOSE.dropped, "simulated drop");
     } catch {
@@ -258,6 +314,7 @@ export class RoomConnection {
     if (this.disposed) return;
     this.disposed = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.asleepTimer) clearTimeout(this.asleepTimer);
     for (const o of this.offs.splice(0)) o();
     const r = this.current;
     this.current = null;

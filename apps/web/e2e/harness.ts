@@ -18,7 +18,7 @@ export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const TSX = path.join(REPO, "apps", "server", "node_modules", "tsx", "dist", "cli.mjs");
 
 export function freePortSync(): number {
-  const out = execFileSync(process.execPath, ["-e", "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})"], { encoding: "utf8" });
+  const out = execFileSync(process.execPath, ["-e", "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})"], { encoding: "utf8", windowsHide: true });
   const m = out.match(/(\d{2,5})\s*$/);
   if (!m) throw new Error(`could not find a free port (${out.trim().slice(0, 200)})`);
   return Number(m[1]);
@@ -71,7 +71,7 @@ export async function startTestServer(opts: { port: number; dataDir: string; log
     BP_STOP_ON_STDIN_END: "1",
     ...opts.env,
   };
-  const child = spawn(process.execPath, [TSX, "--conditions=@buildparty/source", path.join(REPO, "scripts", "serve.ts")], { cwd: REPO, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [TSX, "--conditions=@buildparty/source", path.join(REPO, "scripts", "serve.ts")], { cwd: REPO, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const log = opts.logFile ? createWriteStream(opts.logFile, { flags: "a" }) : null;
   let out = "";
   const up = new Promise<void>((resolve, reject) => {

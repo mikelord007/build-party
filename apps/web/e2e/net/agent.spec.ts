@@ -206,8 +206,16 @@ test("clarification answered by clicking a candidate", async () => {
   const j = await prompt(A.page, aId, "Paint this one");
   await expect(A.page.getByTestId("clarify-card")).toBeVisible({ timeout: 30_000 });
   await expect(A.page.getByTestId("candidate-tag").first()).toBeVisible();
-  await A.page.waitForTimeout(500);
+  // Screenshot: the question and the numbered tower it asks about, conversation folded away.
+  await A.page.evaluate((id) => {
+    const d = (window as any).__bpDebug;
+    d.view?.camera?.frame?.(d.net.world.worldState.entities[id].transform.position);
+    d.view?.camera?.zoom?.(1.3);
+  }, T_TEAL);
+  await A.page.keyboard.press("Control+Period");
+  await A.page.waitForTimeout(1200);
   await A.page.screenshot({ path: path.join(DOCS_SCREENS, "clarification.png") });
+  if (await A.page.getByTestId("prompt-pill").isVisible().catch(() => false)) await A.page.getByTestId("prompt-pill").click();
   await A.page.getByTestId("candidate-tag").first().click();
   await waitStatus(A.page, j, "applied", 90_000);
   const own = await jobApi(A.page, j);
@@ -327,7 +335,13 @@ test("preview: ghosts you can walk through, then Apply; another preview, then Ca
   // Screenshot: fold the conversation away and turn the camera to the ghosts.
   await page.keyboard.press("Control+Period");
   await expect(page.getByTestId("prompt-pill")).toBeVisible();
-  await page.evaluate((g) => (window as any).__bpDebug.view?.camera?.frame?.(g.position), ghost);
+  // From higher up and further back, so Asha's own avatar does not stand in front of the ghosts.
+  await page.evaluate((g) => {
+    const v = (window as any).__bpDebug.view;
+    v?.camera?.frame?.(g.position);
+    v?.camera?.zoom?.(1.6);
+    v?.touch?.look?.(0, 110);
+  }, ghost);
   await page.waitForTimeout(1200);
   await page.screenshot({ path: path.join(DOCS_SCREENS, "ghost-preview.png") });
   await page.getByTestId("prompt-pill").click();
@@ -402,7 +416,26 @@ test("four builders at once: private threads never leak, Progress shows who is d
     // The forest kept the castle entrance clear (its own check step passed).
     const forest = await jobApi(B.page, jobs[1]!);
     expect(forest.status).toBe("applied");
-    expect(forest.steps.find((s: any) => /entrance/i.test(s.label))?.status).toBe("done");
+    const entranceStep = forest.steps.find((s: any) => /entrance/i.test(s.label));
+    expect(entranceStep?.status).toBe("done");
+    // If someone else's build (a house, chests, a dragon) blocks the castle approach, the check passes
+    // for the forest's own trees only, says so, and the card shows that note as world information.
+    const forestEvents = (await (await B.page.request.get(`/api/worlds/${worldId}/jobs/${jobs[1]}/events?after=0`)).json()).events as { kind: string; payload: Record<string, any> }[];
+    const check = forestEvents.find((e) => e.kind === "step" && e.payload["stepId"] === entranceStep.key && e.payload["status"] === "done")?.payload["check"];
+    await openAgentTab(B.page);
+    const notes = card(B.page, jobs[1]!).locator("[data-testid=agent-job-note][data-kind=notThisJob]");
+    if (check?.metrics?.unchangedByThisJob) {
+      expect(check.metrics).toMatchObject({ scope: "thisJob", unchangedByThisJob: true, worldPass: false });
+      expect(forest.result.notes.join(" ")).toMatch(/The castle entrance is blocked by .+, but not by what I just added\./);
+      await expect(notes).toHaveCount(1, { timeout: 20_000 });
+      await expect(notes).toContainText(/but not by what I just added/);
+      expect(await notes.innerText()).not.toMatch(/\b[a-z]+_[0-9a-z]{8,}\b|\(-?\d/);
+      await expect(card(B.page, jobs[1]!).getByTestId("agent-step-scoped")).toBeVisible();
+      console.log(`[four] forest entrance check passed for this job only: ${await notes.innerText()}`);
+    } else {
+      await expect(notes).toHaveCount(0);
+      console.log("[four] forest entrance check passed for the whole world");
+    }
 
     // Privacy: nobody's prompt text reaches anyone else's page or network.
     // (A prompt that contains another person's earlier prompt would make this check meaningless.)
@@ -443,6 +476,12 @@ test("Behind the world matches the database head and lists the castle's artifact
   await expect(page.locator(`[data-testid=behind-job][data-job-id="${castleJob}"]`)).toBeVisible();
   await page.locator(`[data-testid=behind-artifact][data-job-id="${castleJob}"]`).first().getByTestId("behind-inspect").click();
   await expect(page.getByTestId("behind-artifact-detail")).toContainText("Asha");
+  // Screenshot: the panel on its own (conversation folded away), the inspected castle in view.
+  if (!(await page.getByTestId("prompt-pill").isVisible().catch(() => false))) await page.keyboard.press("Control+Period");
+  await page.getByTestId("prompt-pill").waitFor({ timeout: 5000 }).catch(() => console.log("[behind] conversation did not fold for the shot"));
+  await expect(page.getByTestId("behind-the-world")).toBeVisible();
+  await page.getByTestId("behind-artifact-detail").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(DOCS_SCREENS, "behind-the-world.png") });
 });
 

@@ -98,6 +98,16 @@ describe("job model", () => {
     expect(currentLabel(m)).toBe(PICK_LABEL);
     expect(progressGroup(m)).toBe("Waiting for review");
   });
+  it("records a check that passed for this job only (someone else's build fails it)", () => {
+    const note = "The castle entrance is blocked by Treasure chest, but not by what I just added.";
+    let m = applyProgress(emptyModel("job_1", "u1", true), { status: "applied", progress: 1, steps: [{ key: "s2", label: "Checking the castle entrance", status: "done" }] });
+    m = applyEvent(m, { id: 3, jobId: "job_1", at: "", kind: "step", payload: { stepId: "s2", status: "done", note, check: { test: "entranceUsable", pass: true, reason: "not caused by this job", metrics: { scope: "thisJob", unchangedByThisJob: true, worldPass: false } } } });
+    expect(m.scopedChecks).toEqual([{ stepId: "s2", note }]);
+    expect(uiState(m)).toBe("applied");
+    // A plain pass of the same step clears it (a repaired run).
+    m = applyEvent(m, { id: 4, jobId: "job_1", at: "", kind: "step", payload: { stepId: "s2", status: "done", check: { test: "entranceUsable", pass: true, metrics: {} } } });
+    expect(m.scopedChecks).toEqual([]);
+  });
   it("reads awaitingChoice / alternatives from the own job view", () => {
     const view = { jobId: "job_1", creatorId: "u1", worldId: "w", branchId: "b", status: "applied", progress: 1, label: "Making options", provider: { name: "fixture" }, costCategory: "cheap", operationIds: [], appliedRevision: 3, timings: { createdAt: 1, statusAt: 1 }, awaitingChoice: true, alternatives: { setId: "set_1", status: "ready" }, prompt: "p", selection: base, baseRevision: 1, steps: [], error: null, retryCount: 0, maxRetries: 2, fence: 0, groupId: null, kind: "prompt", waitingOn: null, plan: null, clarification: null, preview: null, result: { roots: [], notes: [], summary: "", revision: 3, firstVisibleMs: null, bounds: null, displaced: [] }, planner: null } as unknown as OwnJob;
     let m = applyView(emptyModel("job_1", "u1", true), view);

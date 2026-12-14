@@ -124,6 +124,7 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
           {m.steps.map((s) => {
             const live = s.status === "active" ? (m.waiting?.stepId === s.key ? m.waiting.label : m.work?.stepId === s.key && m.work.label ? m.work.label : null) : null;
             const failed = m.failedSteps.find((f) => f.stepId === s.key);
+            const scoped = s.status === "done" && m.scopedChecks.some((c) => c.stepId === s.key);
             // What the step went through, in the server's words (kept across a refresh); the live
             // label is already on the line above.
             const past = stepHistory(m, s.key).filter((l) => l !== s.label && l !== live);
@@ -135,6 +136,11 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
                   {live && live !== s.label && <span className="agent-step__live"> · {live}</span>}
                   {s.status === "failed" && failed && <span className="agent-step__fail">Didn't build</span>}
                   {s.status === "skipped" && <span className="agent-step__fail">Skipped</span>}
+                  {scoped && (
+                    <span className="agent-step__scoped" data-testid="agent-step-scoped" title="This check passed for what this request added. Something else in the world still fails it.">
+                      Clear of what I added
+                    </span>
+                  )}
                 </span>
                 <span className="sr-only"> ({s.status})</span>
                 {past.length > 0 && (
@@ -158,12 +164,40 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
           ))}
         </ul>
       )}
-      {m.status === "applied" && m.done?.notes.length ? <p className="muted agent-job__notes">{stripIdsAndCoords(m.done.notes.join(" "))}</p> : null}
+      {m.status === "applied" && m.done?.notes.length ? <JobNotes notes={m.done.notes} scoped={m.scopedChecks.map((c) => c.note).filter((n): n is string => !!n)} /> : null}
       {m.retriedAs && <p className="muted agent-small">Ran again as a new request.</p>}
       {fail && <FailureNote fail={fail} />}
       {actions.length > 0 && <footer className="job-card__actions">{actions}</footer>}
     </section>
   );
+}
+
+/**
+ * The applied job's notes, one per line. A note about a check that only passed for this job's own
+ * changes (someone else's build blocks a castle entrance) is flagged, so it reads as information
+ * about the world, not as a problem with what the agent just added.
+ */
+function JobNotes({ notes, scoped }: { notes: string[]; scoped: string[] }) {
+  const lines = [...new Set(notes.map(cleanNote).filter(Boolean))];
+  const flagged = new Set(scoped.map(cleanNote));
+  return (
+    <ul className="agent-job__notes" aria-label="Notes" data-testid="agent-job-notes">
+      {lines.map((l) => (
+        <li key={l} data-testid="agent-job-note" data-kind={flagged.has(l) ? "notThisJob" : "note"} className={cx(flagged.has(l) && "agent-job__note--world")}>
+          {flagged.has(l) && <Icon.Flag size={12} />} {l}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** No ids or coordinates; a name list emptied by that ("blocked by , ...") loses its dangling words. */
+function cleanNote(s: string): string {
+  return stripIdsAndCoords(s)
+    .replace(/\bblocked by(?:\s*,)+\s*/g, "blocked by ")
+    .replace(/\bblocked by\s*(?=,|\s+but\b)/g, "blocked by something")
+    .replace(/,\s*,/g, ",")
+    .trim();
 }
 
 const FAILURE_ICON: Record<string, keyof typeof Icon> = {

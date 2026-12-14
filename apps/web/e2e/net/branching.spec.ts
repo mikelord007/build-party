@@ -244,6 +244,29 @@ test("publish, a stranger plays from the link, then remixes", async ({ browser }
     await waitLive(S.page);
     expect((await net(S.page)).role).toBe("owner");
     expect(await entity(S.page, "ent_e2e_pub_tower")).not.toBeNull();
+
+    // Bring to my world from the published game itself (GET /releases/:id/state says canImport:
+    // remixing is allowed): one more lighthouse, credited to the game.
+    const countBefore = (await net(S.page)).entities;
+    await menu(S.page, "Bring to my world…");
+    const imp = S.page.getByTestId("import-dialog");
+    await expect(imp).toBeVisible();
+    await imp.locator(`[data-testid=import-release][data-release-id="${releaseId}"]`).click();
+    await expect(imp.getByTestId("import-not-allowed")).toHaveCount(0);
+    await imp.locator('[data-testid=import-item][data-entity-id="ent_e2e_pub_tower"]').click({ timeout: 60_000 });
+    await imp.getByTestId("import-preview").click();
+    await expect(imp.getByTestId("import-preview-result")).toBeVisible({ timeout: 60_000 });
+    await imp.getByTestId("import-apply").click();
+    await expect(imp).toHaveCount(0, { timeout: 60_000 });
+    const sPage = S.page;
+    await expect.poll(async () => (await net(sPage)).entities, { timeout: 60_000 }).toBeGreaterThan(countBefore);
+    const copy = await S.page.evaluate(() => {
+      const s = (window as unknown as { __bpDebug: { net: { world: { worldState: { entities: Record<string, { parent: string | null; name: string }> } } } } }).__bpDebug.net.world.worldState;
+      return Object.entries(s.entities).find(([id, e]) => e.parent === null && e.name === "Lighthouse" && id !== "ent_e2e_pub_tower")?.[0] ?? null;
+    });
+    expect(copy, "the imported lighthouse").not.toBeNull();
+    await S.page.evaluate((id) => (window as unknown as { __bpDebug: { view: { select(ids: string[]): void } } }).__bpDebug.view.select([id]), copy!);
+    await expect(S.page.getByTestId("import-attribution")).toContainText("Lighthouse Run");
   } finally {
     await closeAll([A, S]);
   }
