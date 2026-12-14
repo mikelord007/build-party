@@ -3,8 +3,9 @@
  * require it, and a world must never start making noise on its own); the context is suspended while
  * the tab is hidden and closed on dispose (route exit).
  *
- * Graph: voices -> bus gain (effects / ui / ambience / music) -> master gain -> compressor ->
- * lowpass 6 kHz -> limiter (-3 dBFS) -> destination, with an analyser tapped after master for the
+ * Graph: voices -> bus gain (effects / ui / ambience / music) -> master gain -> DC-blocking
+ * high-pass 25 Hz -> compressor -> lowpass 6 kHz -> limiter (-6 dBFS threshold, peaks stay under
+ * -3 dBFS) -> destination, with an analyser tapped after master for the
  * level meter and tests. Positional voices go through an equal-power PannerNode relative to the
  * listener (the local player, facing the camera yaw).
  */
@@ -112,16 +113,24 @@ export class AudioEngine {
     comp.ratio.value = 2.5;
     comp.attack.value = 0.01;
     comp.release.value = 0.25;
+    // Q of lowpass / highpass is in dB in Web Audio: -3.01 dB = flat Butterworth, no resonant bump.
+    const dc = ctx.createBiquadFilter();
+    dc.type = "highpass";
+    dc.frequency.value = 25;
+    dc.Q.value = -3.0103;
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
     lp.frequency.value = 6000;
+    lp.Q.value = -3.0103;
     const limit = ctx.createDynamicsCompressor();
-    limit.threshold.value = -3;
+    // The compressor "limiter" has a ~6 ms look-ahead and a 2 ms attack, so it overshoots its
+    // threshold on fast transients; -6 keeps true peaks under -3 dBFS.
+    limit.threshold.value = -6;
     limit.knee.value = 0;
     limit.ratio.value = 20;
     limit.attack.value = 0.002;
     limit.release.value = 0.1;
-    master.connect(comp).connect(lp).connect(limit).connect(ctx.destination);
+    master.connect(dc).connect(comp).connect(lp).connect(limit).connect(ctx.destination);
     const an = ctx.createAnalyser();
     an.fftSize = 512;
     master.connect(an);
@@ -133,7 +142,7 @@ export class AudioEngine {
       this.buses.set(b, g);
     }
     this.noise = noiseBuffer(ctx);
-    this.made.n += 9;
+    this.made.n += 10;
     this.applyLevels();
     for (const l of [...this.unlockListeners]) l();
   }

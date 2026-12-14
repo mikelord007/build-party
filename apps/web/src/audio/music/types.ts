@@ -115,6 +115,8 @@ export interface TrackDef {
   patches: { pad: Patch; bass: Patch; lead: Patch; arp?: Patch };
   /** Echo time in beats (default 0.75 = dotted eighth). */
   echoBeats?: number;
+  /** Linear output trim for the whole track (default 1), measured offline so tracks sit level. */
+  gain?: number;
 }
 
 export type Part = "pad" | "bass" | "lead" | "arp" | "drum" | "perc";

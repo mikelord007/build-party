@@ -10,6 +10,9 @@
  */
 import type { AudioEngine } from "./engine";
 
+/** Flat (no resonant bump) Q for lowpass filters; Web Audio gives lowpass Q in dB. */
+const FLAT_Q = -3.0103;
+
 export interface AmbienceScene {
   timeOfDay: number;
   weather: string;
@@ -51,7 +54,9 @@ export class Ambience {
     for (const f of [f1, f2]) {
       f.type = "lowpass";
       f.frequency.value = cutoff;
-      f.Q.value = 0.5;
+      // Q is in dB for a lowpass: 0.5 was a +1.6 dB bump per filter (+3.2 dB cascaded) that made
+      // the swept cutoff audible as a faint whistle. Flat Butterworth instead.
+      f.Q.value = FLAT_Q;
     }
     const g = c.createGain();
     g.gain.value = 0;
@@ -126,11 +131,12 @@ export class Ambience {
     this.ensureLoops();
     const t = c.currentTime;
     const snow = scene.weather === "snow";
-    // Noise RMS is 0.35; after the 24 dB/oct low-pass roughly a third remains. These gains put the
-    // wind around -50 dBFS at default volumes (a breath, not a hiss), well under the music (~-19).
-    const windLevel = 0.07 + (snow ? 0.03 : 0) + (scene.weather === "rain" ? 0.03 : 0) + scene.altitude * 0.15;
+    // Noise RMS is 0.35, pink, so most of it survives the 24 dB/oct low-pass. Measured offline
+    // (default volumes, after the master chain): wind alone about -48 dBFS, wind + water about
+    // -46 dBFS -- a breath, not a hiss, well under the music (about -21 dBFS).
+    const windLevel = 0.028 + (snow ? 0.012 : 0) + (scene.weather === "rain" ? 0.012 : 0) + scene.altitude * 0.1;
     this.wind?.gain.gain.setTargetAtTime(windLevel, t, 1.2);
-    this.water?.gain.gain.setTargetAtTime(snow ? 0 : 0.12 * scene.water, t, 1.2);
+    this.water?.gain.gain.setTargetAtTime(snow ? 0 : 0.035 * scene.water, t, 1.2);
     if (!this.critterTimer) this.scheduleCritters();
   }
 

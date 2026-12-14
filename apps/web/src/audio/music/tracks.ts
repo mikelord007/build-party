@@ -11,6 +11,7 @@ const AB = ["a", "a2", "b", "c", "a", "a2", "b", "c"] as const;
 export const TRACKS: readonly TrackDef[] = [
   {
     id: "toast-and-tea",
+    gain: 0.94,
     name: "Toast & Tea",
     moods: ["cosy", "calm"],
     bpm: 78,
@@ -42,6 +43,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "brick-by-brick",
+    gain: 1.16,
     name: "Brick by Brick",
     moods: ["adventure", "bright", "energetic"],
     bpm: 118,
@@ -74,6 +76,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "lagoon-hours",
+    gain: 0.94,
     name: "Lagoon Hours",
     moods: ["island", "calm", "underwater"],
     bpm: 92,
@@ -105,6 +108,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "bouncy-castle",
+    gain: 1.49,
     name: "Bouncy Castle",
     moods: ["playful", "bright", "energetic"],
     bpm: 112,
@@ -135,6 +139,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "lanterns-low",
+    gain: 0.86,
     name: "Lanterns Low",
     moods: ["night", "dreamy", "snowy"],
     bpm: 72,
@@ -162,6 +167,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "snowglobe-waltz",
+    gain: 1.66,
     name: "Snowglobe Waltz",
     moods: ["snowy", "calm", "cosy"],
     bpm: 96,
@@ -193,6 +199,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "barnacle-bay",
+    gain: 1.36,
     name: "Barnacle Bay",
     moods: ["pirate", "playful", "island"],
     bpm: 104,
@@ -223,6 +230,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "starlight-circuit",
+    gain: 0.79,
     name: "Starlight Circuit",
     moods: ["scifi", "dreamy", "night"],
     bpm: 100,
@@ -254,6 +262,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "kelp-forest-drift",
+    gain: 0.84,
     name: "Kelp Forest Drift",
     moods: ["underwater", "calm", "dreamy"],
     bpm: 70,
@@ -281,6 +290,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "first-light",
+    gain: 0.94,
     name: "First Light",
     moods: ["sunrise", "calm", "bright"],
     bpm: 84,
@@ -312,6 +322,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "meadow-march",
+    gain: 0.94,
     name: "Meadow March",
     moods: ["adventure", "medieval", "bright"],
     bpm: 108,
@@ -341,6 +352,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "paper-planes",
+    gain: 1.28,
     name: "Paper Planes",
     moods: ["cosy", "playful"],
     bpm: 86,
@@ -371,6 +383,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "cloud-hopper",
+    gain: 1.3,
     name: "Cloud Hopper",
     moods: ["bright", "energetic", "adventure"],
     bpm: 124,
@@ -401,6 +414,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "moss-and-stone",
+    gain: 1.06,
     name: "Moss & Stone",
     moods: ["medieval", "calm"],
     bpm: 90,
@@ -462,6 +476,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "firefly-lullaby",
+    gain: 0.9,
     name: "Firefly Lullaby",
     moods: ["night", "dreamy"],
     bpm: 74,
@@ -519,6 +534,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "orbit-garden",
+    gain: 1.32,
     name: "Orbit Garden",
     moods: ["scifi", "playful", "energetic"],
     bpm: 110,
@@ -549,6 +565,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "treasure-trail",
+    gain: 1.24,
     name: "Treasure Trail",
     moods: ["pirate", "adventure", "energetic"],
     bpm: 120,
@@ -579,6 +596,7 @@ export const TRACKS: readonly TrackDef[] = [
   },
   {
     id: "coral-lights",
+    gain: 0.82,
     name: "Coral Lights",
     moods: ["underwater", "dreamy", "island"],
     bpm: 88,

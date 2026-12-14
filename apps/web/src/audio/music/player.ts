@@ -10,7 +10,7 @@ import { createStore } from "../../lib/store";
 import { barEvents, barSeconds, swingBeat } from "./compose";
 import { LookaheadScheduler, type Timed } from "./scheduler";
 import { pickTrack, loadRecent, rememberTrack } from "./selection";
-import { createReverb, DRUM_LEN, playDrum, playTone, toneEnd, VoicePool } from "./synth";
+import { BUTTERWORTH, createReverb, DRUM_LEN, playDrum, playTone, toneEnd, VoicePool, VoiceRegistry } from "./synth";
 import { rng } from "./theory";
 import { TRACKS } from "./tracks";
 import type { Mood, NoteEvent, Part, Patch, TrackDef } from "./types";
@@ -30,6 +30,7 @@ interface Shared {
   mix: AudioNode;
   reverbIn: AudioNode;
   pool: VoicePool;
+  voices: VoiceRegistry;
 }
 
 const PRIO: Record<Part, 0 | 1 | 2> = { lead: 2, bass: 2, pad: 1, arp: 0, drum: 0, perc: 0 };
@@ -65,24 +66,33 @@ export class TrackPlayer {
     this.send = c.createGain();
     this.out.gain.value = 0;
     this.send.gain.value = 0;
-    this.out.connect(sh.mix);
+    // Per-track trim (measured offline so all tracks sit within ~2 dB of each other).
+    const trim = c.createGain();
+    trim.gain.value = track.gain ?? 1;
+    this.out.connect(trim).connect(sh.mix);
     this.send.connect(sh.reverbIn);
     const spb = 60 / track.bpm;
-    // Echo (dotted eighth by default), damped, low feedback.
+    // Echo (dotted eighth by default), damped, low feedback. Loop: delay -> flat low-pass (Q in dB:
+    // BUTTERWORTH = no resonant peak) -> DC-blocking high-pass -> 0.3: loop gain <= 0.3 everywhere.
     const echo = c.createDelay(2);
     echo.delayTime.value = (track.echoBeats ?? 0.75) * spb;
     const echoLp = c.createBiquadFilter();
     echoLp.type = "lowpass";
     echoLp.frequency.value = 2200;
+    echoLp.Q.value = BUTTERWORTH;
+    const echoHp = c.createBiquadFilter();
+    echoHp.type = "highpass";
+    echoHp.frequency.value = 60;
+    echoHp.Q.value = BUTTERWORTH;
     const echoFb = c.createGain();
     echoFb.gain.value = 0.3;
     const echoWet = c.createGain();
     echoWet.gain.value = 0.5;
-    echo.connect(echoLp).connect(echoFb).connect(echo);
-    echoLp.connect(echoWet);
+    echo.connect(echoLp).connect(echoHp).connect(echoFb).connect(echo);
+    echoHp.connect(echoWet);
     echoWet.connect(this.out);
     echoWet.connect(this.send);
-    this.owned.push(this.out, this.send, echo, echoLp, echoFb, echoWet);
+    this.owned.push(this.out, trim, this.send, echo, echoLp, echoHp, echoFb, echoWet);
     const P = track.patches;
     const parts: [Part, Patch | null][] = [["pad", P.pad], ["bass", P.bass], ["lead", P.lead], ["arp", P.arp ?? null], ["drum", null], ["perc", null]];
     for (const [part, patch] of parts) {
@@ -135,13 +145,13 @@ export class TrackPlayer {
       if (!bus) continue;
       if (ev.drum) {
         if (!this.sh.pool.admit(time, time + DRUM_LEN[ev.drum], 0)) continue;
-        playDrum(c, bus, this.sh.noise, ev.drum, time, ev.vel);
+        playDrum(c, bus, this.sh.noise, ev.drum, time, ev.vel, this.sh.voices);
         continue;
       }
       const patch = ev.part === "pad" ? P.pad : ev.part === "bass" ? P.bass : ev.part === "lead" ? P.lead : P.arp;
       if (!patch) continue;
       if (!this.sh.pool.admit(time, toneEnd(patch, time, ev.dur), PRIO[ev.part])) continue;
-      playTone(c, bus, patch, ev.midi, time, ev.dur, ev.vel);
+      playTone(c, bus, patch, ev.midi, time, ev.dur, ev.vel, this.sh.voices);
     }
   }
 
@@ -189,18 +199,69 @@ export interface MusicHost {
 }
 
 const CROSSFADE = 3.5;
+/** How often the watchdog reads the meters (audio-clock seconds). */
+const WATCH_EVERY = 0.25;
+
+const rmsOf = (buf: Float32Array): number => {
+  let s = 0;
+  for (let i = 0; i < buf.length; i++) s += (buf[i] as number) * (buf[i] as number);
+  return Math.sqrt(s / buf.length);
+};
+
+/**
+ * Safety net for the music bus. Levels are measured before the engine's music bus gain, where the
+ * mix normally averages about -12 dBFS. Trips (and the director fades + rebuilds its graph) when:
+ * - a sample is not finite (NaN / Infinity poisons everything downstream),
+ * - the mix stays above -3 dBFS RMS for 1 s (runaway growth),
+ * - the reverb return alone stays above -9 dBFS RMS for 1 s (feedback ringing),
+ * - something stays above -40 dBFS RMS for 2 s while no voice is scheduled (a stuck tone / drone).
+ * Pure logic (no Web Audio) so it can be unit tested.
+ */
+export class MusicWatchdog {
+  private loudSince = -1;
+  private ringSince = -1;
+  private orphanSince = -1;
+  trips = 0;
+  lastReason = "";
+
+  feed(t: number, mixRms: number, reverbRms: number, voices: number): boolean {
+    const since = (cond: boolean, from: number) => (cond ? (from < 0 ? t : from) : -1);
+    let reason = "";
+    if (!Number.isFinite(mixRms) || !Number.isFinite(reverbRms)) reason = "non-finite";
+    this.loudSince = since(mixRms > 0.7, this.loudSince);
+    this.ringSince = since(reverbRms > 0.35, this.ringSince);
+    this.orphanSince = since(voices === 0 && mixRms > 0.01, this.orphanSince);
+    if (!reason && this.loudSince >= 0 && t - this.loudSince >= 1) reason = "runaway level";
+    if (!reason && this.ringSince >= 0 && t - this.ringSince >= 1) reason = "reverb ringing";
+    if (!reason && this.orphanSince >= 0 && t - this.orphanSince >= 2) reason = "sound without notes";
+    if (!reason) return false;
+    this.trips++;
+    this.lastReason = reason;
+    this.loudSince = this.ringSince = this.orphanSince = -1;
+    return true;
+  }
+}
 
 export class MusicDirector {
   private shared: Shared | null = null;
   private graph: AudioNode[] = [];
   private duckGain: GainNode | null = null;
+  private safety: GainNode | null = null;
+  private meters: { mix: AnalyserNode; reverb: AnalyserNode; buf: Float32Array<ArrayBuffer> } | null = null;
   private cur: TrackPlayer | null = null;
   private leaving: { p: TrackPlayer; until: number }[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
   private intensity = false;
   private moods: Mood[] = [];
   private disposed = false;
+  private rebuilding = false;
+  private watchedAt = -1e9;
+  private lastTripAt = -1e9;
+  /** Set after two watchdog trips within 30 s: the rebuilt graph runs dry (no reverb). */
+  private dry = false;
   readonly pool = new VoicePool(24);
+  readonly voices = new VoiceRegistry();
+  readonly watchdog = new MusicWatchdog();
 
   constructor(
     private readonly host: MusicHost,
@@ -208,7 +269,7 @@ export class MusicDirector {
   ) {}
 
   get started(): boolean {
-    return this.shared !== null;
+    return this.shared !== null || this.rebuilding;
   }
 
   get track(): TrackDef | null {
@@ -227,23 +288,37 @@ export class MusicDirector {
     const noise = this.host.noiseBuffer();
     if (!c || !bus || !noise) return false;
     this.moods = moods;
+    // mix -> DC blocker -> duck -> gentle low-pass -> safety (watchdog fade) -> engine music bus.
     const mix = c.createGain();
+    const dc = c.createBiquadFilter();
+    dc.type = "highpass";
+    dc.frequency.value = 25;
+    dc.Q.value = BUTTERWORTH;
     const duck = c.createGain();
     const lp = c.createBiquadFilter();
     lp.type = "lowpass";
     lp.frequency.value = 5500;
-    lp.Q.value = 0.5;
-    mix.connect(duck).connect(lp).connect(bus);
+    lp.Q.value = BUTTERWORTH;
+    const safety = c.createGain();
+    mix.connect(dc).connect(duck).connect(lp).connect(safety).connect(bus);
     const rv = createReverb(c);
     const rvOut = c.createGain();
     rvOut.gain.value = 0.6;
+    if (this.dry) rv.input.gain.value = 0;
     rv.output.connect(rvOut).connect(mix);
-    this.graph = [mix, duck, lp, rvOut, ...rv.nodes];
+    const mixMeter = c.createAnalyser();
+    const rvMeter = c.createAnalyser();
+    mixMeter.fftSize = rvMeter.fftSize = 2048;
+    lp.connect(mixMeter);
+    rvOut.connect(rvMeter);
+    this.meters = { mix: mixMeter, reverb: rvMeter, buf: new Float32Array(2048) };
+    this.graph = [mix, dc, duck, lp, safety, rvOut, mixMeter, rvMeter, ...rv.nodes];
     this.duckGain = duck;
-    this.shared = { ctx: c, noise, mix, reverbIn: rv.input, pool: this.pool };
+    this.safety = safety;
+    this.shared = { ctx: c, noise, mix, reverbIn: rv.input, pool: this.pool, voices: this.voices };
     musicControl.current = this;
     this.play(2, 0.1);
-    this.timer = setInterval(() => this.tick(), 40);
+    if (!this.timer) this.timer = setInterval(() => this.tick(), 40);
     return true;
   }
 
@@ -310,18 +385,64 @@ export class MusicDirector {
     }
     this.leaving = keep;
     if (this.cur && now - this.cur.startedAt > this.cur.maxDur) this.next();
+    this.watch(now);
+  }
+
+  private watch(now: number): void {
+    const m = this.meters;
+    if (!m || now - this.watchedAt < WATCH_EVERY) return;
+    this.watchedAt = now;
+    m.mix.getFloatTimeDomainData(m.buf);
+    const mixRms = rmsOf(m.buf);
+    m.reverb.getFloatTimeDomainData(m.buf);
+    const rvRms = rmsOf(m.buf);
+    if (this.watchdog.feed(now, mixRms, rvRms, this.voices.activeAt(now))) this.rebuild();
+  }
+
+  /** Watchdog reset: fade the music out fast, silence every voice, rebuild the graph, fade back in. */
+  private rebuild(): void {
+    const c = this.shared?.ctx;
+    if (!c || this.rebuilding) return;
+    const t = c.currentTime;
+    if (t - this.lastTripAt < 30) this.dry = true;
+    this.lastTripAt = t;
+    console.warn(`[music] watchdog: ${this.watchdog.lastReason}; rebuilding the music graph${this.dry ? " without reverb" : ""}`);
+    const g = this.safety?.gain;
+    if (g) {
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(0, t + 0.08);
+    }
+    this.voices.stopAll(c, 0.08);
+    this.rebuilding = true;
+    setTimeout(() => {
+      this.rebuilding = false;
+      if (this.disposed) return;
+      this.teardown();
+      this.start(this.moods);
+    }, 150);
   }
 
   debug(): Record<string, unknown> {
     const c = this.shared?.ctx;
-    return { track: this.cur?.track.name ?? null, intensity: this.intensity, voices: c ? this.pool.active(c.currentTime) : 0, peakVoices: this.pool.peak, droppedVoices: this.pool.dropped, leaving: this.leaving.length };
+    return {
+      track: this.cur?.track.name ?? null,
+      intensity: this.intensity,
+      voices: c ? this.pool.active(c.currentTime) : 0,
+      liveVoices: this.voices.size,
+      peakVoices: this.pool.peak,
+      droppedVoices: this.pool.dropped,
+      leaving: this.leaving.length,
+      watchdogTrips: this.watchdog.trips,
+      watchdogReason: this.watchdog.lastReason || null,
+      dry: this.dry,
+    };
   }
 
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+  /** Stop every voice and drop the shared graph (players, reverb, meters). */
+  private teardown(): void {
+    const c = this.shared?.ctx;
+    if (c) this.voices.stopAll(c);
     this.cur?.dispose();
     for (const l of this.leaving) l.p.dispose();
     this.leaving = [];
@@ -335,6 +456,17 @@ export class MusicDirector {
     }
     this.graph = [];
     this.shared = null;
+    this.meters = null;
+    this.duckGain = null;
+    this.safety = null;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.teardown();
     if (musicControl.current === this) musicControl.current = null;
     nowPlayingStore.set(null);
   }

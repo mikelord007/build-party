@@ -1,7 +1,13 @@
 /**
  * Voices for the music engine: a subtractive / gentle-FM tone voice, five soft synthesized drums and a
- * convolver-free reverb (4-line feedback delay network, Householder mixing, damped). Every voice stops
- * its sources and disconnects all of its nodes when it ends.
+ * convolver-free reverb (4-line feedback delay network, Householder mixing, damped). Every voice has a
+ * hard `stop()` at note end + release + margin, disconnects all of its nodes on `ended`, and is
+ * tracked in a `VoiceRegistry` so "stop all" (track change, leave, watchdog) really silences.
+ *
+ * Note on BiquadFilterNode units: for "lowpass" / "highpass" the Web Audio `Q` is in dB (the peak
+ * height at the cutoff), not the linear Q. `Q = 0.5` is a +1.6 dB resonant bump, `Q = BUTTERWORTH`
+ * (-3.01 dB, linear 0.707) is maximally flat with no peak. Anything inside a feedback loop must use
+ * the flat value: a resonant bump multiplies the loop gain at the cutoff.
  */
 import { midiToFreq } from "./theory";
 import type { DrumVoice, Patch } from "./types";
@@ -31,6 +37,65 @@ export class VoicePool {
   }
 }
 
+/** Flat (no resonant peak) lowpass / highpass Q, in the dB units Web Audio uses for those types. */
+export const BUTTERWORTH = -3.0103;
+
+interface LiveVoice {
+  srcs: AudioScheduledSourceNode[];
+  gain: GainNode;
+  end: number;
+}
+
+/**
+ * Every running music voice (sources + their envelope gain). `stopAll` fades them out in ~50 ms and
+ * hard-stops the sources, so nothing keeps sounding after a track change, leave or watchdog reset.
+ */
+export class VoiceRegistry {
+  private readonly live = new Set<LiveVoice>();
+
+  add(srcs: AudioScheduledSourceNode[], gain: GainNode, end: number): LiveVoice {
+    const v = { srcs, gain, end };
+    this.live.add(v);
+    return v;
+  }
+
+  remove(v: LiveVoice): void {
+    this.live.delete(v);
+  }
+
+  get size(): number {
+    return this.live.size;
+  }
+
+  /** Voices still sounding (or scheduled to) at `time`. */
+  activeAt(time: number): number {
+    let n = 0;
+    for (const v of this.live) if (v.end > time) n++;
+    return n;
+  }
+
+  stopAll(ctx: BaseAudioContext, fade = 0.05): void {
+    const t = ctx.currentTime;
+    for (const v of this.live) {
+      try {
+        v.gain.gain.cancelScheduledValues(t);
+        v.gain.gain.setValueAtTime(v.gain.gain.value, t);
+        v.gain.gain.linearRampToValueAtTime(0, t + fade);
+      } catch {
+        /* context closed */
+      }
+      for (const s of v.srcs) {
+        try {
+          s.stop(t + fade + 0.01);
+        } catch {
+          /* not started / already stopped */
+        }
+      }
+    }
+    this.live.clear();
+  }
+}
+
 /** Expected end time of a tone (for the voice pool) without creating it. */
 export function toneEnd(p: Patch, t: number, dur: number): number {
   const rel = t + Math.max(dur, p.a);
@@ -38,8 +103,10 @@ export function toneEnd(p: Patch, t: number, dur: number): number {
   return p.s > 0 ? relEnd : Math.min(relEnd, t + p.a + p.d * 1.7);
 }
 
-function cleanup(src: AudioScheduledSourceNode, nodes: AudioNode[]): void {
+/** Disconnect every node of a voice once its (last-stopping) source has ended. */
+function cleanup(src: AudioScheduledSourceNode, nodes: AudioNode[], reg?: VoiceRegistry, v?: LiveVoice): void {
   src.onended = () => {
+    if (reg && v) reg.remove(v);
     for (const n of nodes) {
       try {
         n.disconnect();
@@ -50,7 +117,7 @@ function cleanup(src: AudioScheduledSourceNode, nodes: AudioNode[]): void {
   };
 }
 
-export function playTone(ctx: BaseAudioContext, dest: AudioNode, p: Patch, midi: number, t: number, dur: number, vel: number): void {
+export function playTone(ctx: BaseAudioContext, dest: AudioNode, p: Patch, midi: number, t: number, dur: number, vel: number, reg?: VoiceRegistry): void {
   const f = midiToFreq(midi);
   const end = toneEnd(p, t, dur);
   const nodes: AudioNode[] = [];
@@ -107,17 +174,22 @@ export function playTone(ctx: BaseAudioContext, dest: AudioNode, p: Patch, midi:
   g.gain.setTargetAtTime(p.s > 0 ? peak * p.s : 0, t + p.a, Math.max(0.01, p.d / 3));
   g.gain.setTargetAtTime(0, t + Math.max(dur, p.a), Math.max(0.01, p.r / 3));
   flt.connect(g).connect(dest);
+  // Hard stop: at `end` the release is ~-45 dB down (5.1 time constants); pull it to 0 quickly first
+  // so the stop is click-free and nothing can be left sounding even if the envelope misbehaves.
+  g.gain.setTargetAtTime(0, end, 0.004);
   const srcs = [...oscs, ...extra];
+  const stopAt = end + 0.05;
   for (const s of srcs) {
     s.start(t);
-    s.stop(end + 0.02);
+    s.stop(stopAt);
   }
-  cleanup(srcs[0] as OscillatorNode, nodes);
+  const v = reg?.add(srcs, g, stopAt);
+  cleanup(srcs[0] as OscillatorNode, nodes, reg, v);
 }
 
 export const DRUM_LEN: Record<DrumVoice, number> = { kick: 0.45, snare: 0.35, hat: 0.15, shaker: 0.2, block: 0.2 };
 
-export function playDrum(ctx: BaseAudioContext, dest: AudioNode, noise: AudioBuffer, v: DrumVoice, t: number, vel: number): void {
+export function playDrum(ctx: BaseAudioContext, dest: AudioNode, noise: AudioBuffer, v: DrumVoice, t: number, vel: number, reg?: VoiceRegistry): void {
   const nodes: AudioNode[] = [];
   const g = ctx.createGain();
   nodes.push(g);
@@ -139,6 +211,7 @@ export function playDrum(ctx: BaseAudioContext, dest: AudioNode, noise: AudioBuf
     nodes.push(s, f);
     s.start(t, Math.random() * Math.max(0, noise.duration - 1));
     s.stop(end);
+    srcs.push(s);
     return s;
   };
   const tone = (type: OscillatorType, freq: number, to?: number) => {
@@ -150,8 +223,10 @@ export function playDrum(ctx: BaseAudioContext, dest: AudioNode, noise: AudioBuf
     nodes.push(o);
     o.start(t);
     o.stop(end);
+    srcs.push(o);
     return o;
   };
+  const srcs: AudioScheduledSourceNode[] = [];
   let src: AudioScheduledSourceNode;
   switch (v) {
     case "kick":
@@ -177,31 +252,52 @@ export function playDrum(ctx: BaseAudioContext, dest: AudioNode, noise: AudioBuf
       src = tone("sine", 1250);
       break;
   }
-  cleanup(src, nodes);
+  const lv = reg?.add(srcs, g, end);
+  cleanup(src, nodes, reg, lv);
 }
 
+/**
+ * Total loop gain of the reverb FDN. The mixing matrix is orthogonal (Householder), so the loop gain
+ * at any frequency is `REVERB_FEEDBACK` times the in-loop filters' magnitude, which are flat
+ * Butterworth (never above 1). Kept well under 0.7 so the network can never self-oscillate.
+ *
+ * History: this was 0.8 with the damping low-passes at `Q = 0.5`. For a low-pass that is in dB, a
+ * +1.6 dB (x1.2) resonant bump near 2-2.5 kHz, so the loop gain there was about 0.96 in theory and
+ * above 1 as rendered by Chrome: an impulse grew ~+11 dB per second at 2063 Hz. Within 7-10 s of
+ * music the reverb turned into a growing whistle and then a constant full-scale 2 kHz tone (the
+ * "ringing, then a flatline" bug), eventually overflowing to Infinity / NaN.
+ */
+export const REVERB_FEEDBACK = 0.6;
+
 /** Feedback-delay-network reverb (no convolver, no impulse response files). Stereo out. */
-export function createReverb(ctx: BaseAudioContext): { input: GainNode; output: AudioNode; nodes: AudioNode[] } {
+export function createReverb(ctx: BaseAudioContext, feedback = REVERB_FEEDBACK): { input: GainNode; output: AudioNode; nodes: AudioNode[] } {
+  const fb = Math.min(0.65, Math.max(0, feedback));
   const nodes: AudioNode[] = [];
   const input = ctx.createGain();
   const pre = ctx.createDelay(0.1);
   pre.delayTime.value = 0.02;
   input.connect(pre);
   const times = [0.0593, 0.0699, 0.0849, 0.0981];
-  const fb = 0.8;
   const N = times.length;
   const delays = times.map((d) => {
     const n = ctx.createDelay(0.2);
     n.delayTime.value = d;
     return n;
   });
+  // In-loop damping: flat low-pass (high frequencies die first, no resonant peak) and a DC-blocking
+  // high-pass, so neither a whistle nor a DC / sub-bass offset can build up in the loop.
   const damps = delays.map((d) => {
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
     lp.frequency.value = 3200;
-    lp.Q.value = 0.5;
-    d.connect(lp);
-    return lp;
+    lp.Q.value = BUTTERWORTH;
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = 40;
+    hp.Q.value = BUTTERWORTH;
+    d.connect(lp).connect(hp);
+    nodes.push(lp);
+    return hp;
   });
   delays.forEach((d, i) => {
     const ing = ctx.createGain();
@@ -210,6 +306,7 @@ export function createReverb(ctx: BaseAudioContext): { input: GainNode; output: 
     nodes.push(ing);
   });
   // Householder matrix I - 2/N * 1: diagonal 0.5, off-diagonal -0.5 (orthogonal, so fb < 1 is stable).
+  // Each individual path gain is fb / 2 = 0.3.
   for (let i = 0; i < N; i++)
     for (let j = 0; j < N; j++) {
       const m = ctx.createGain();

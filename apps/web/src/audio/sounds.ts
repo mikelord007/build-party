@@ -35,7 +35,10 @@ export function noiseBuffer(ctx: BaseAudioContext, seconds = 10, fade = 0.5): Au
   let seed = 1234567;
   let b0 = 0, b1 = 0, b2 = 0;
   for (let i = 0; i < raw.length; i++) {
-    seed = (seed * 1103515245 + 12345) >>> 0;
+    // Math.imul: a plain `seed * 1103515245` exceeds 2^53, drops low bits, and the generator then
+    // falls into a 419-sample cycle after ~16k samples -- the "noise" became a 114.6 Hz buzz
+    // (harmonics 229 / 343 Hz) that the wind / water low-passes turned into a steady hum.
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
     const w = (seed / 0xffffffff) * 2 - 1;
     b0 = 0.99765 * b0 + w * 0.099046;
     b1 = 0.963 * b1 + w * 0.2965164;
