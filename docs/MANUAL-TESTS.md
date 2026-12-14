@@ -66,7 +66,7 @@ should happen. Use the live demo (https://build-party.vercel.app) or `npx pnpm@1
 41. Short window (about 800 px tall), select something → selection actions sit left of the tools; Settings is not covered.
 42. Home footer → How it works, Safety, Privacy each scroll to a real section.
 43. Keyboard: Tab from the top of a world → "Skip to game" / "Skip to prompt", then identity → mode → party → feed → world → tools → prompt bar. Every focused control has a visible ring.
-44. Home: the four ideas change on each visit; "Show other ideas" picks another four; tapping one puts it in the prompt box.
+44. Home: four different ideas on each visit, all four cards the same height (one line on desktop, two on a phone); Shuffle picks another four; tapping one puts it in the prompt box.
 
 ## Not testable without more keys
 
@@ -75,7 +75,7 @@ should happen. Use the live demo (https://build-party.vercel.app) or `npx pnpm@1
 
 ## H. Home headline, ideas, music (added last; nothing here was run in a browser)
 
-45. Watch the Home headline → "play" holds, deletes, then build, explore, imagine and race type in with a blinking caret; the prompt card below never shifts (check phone and desktop widths). Switch tabs and back → typing resumes.
+45. Watch the Home headline → the second line types "play?" on a soft highlight (question mark inside it), holds, deletes, pauses briefly with nothing there, then types build?, explore?, imagine?, race?; the tail of the "y" above never touches the highlight; the prompt card below never moves (check phone and desktop widths). Switch tabs and back → typing resumes.
 46. Enter a world and stand still → no hiss or clicking, only faint wind; soft lapping near water; sparse crickets at night, occasional birds by day.
 47. After your first click, music fades in over about 2 seconds and sits behind footsteps and effects.
 48. Settings → "Now playing" shows a track name; "Next track" crossfades; the Music slider, "Mute music", "Mute ambience" and the global Mute each work and survive a reload.
