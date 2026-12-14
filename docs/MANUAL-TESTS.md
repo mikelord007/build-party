@@ -1,0 +1,74 @@
+# Manual test list
+
+Things that were fixed or built without a confirming browser run. Each line is: what to do → what
+should happen. Use the live demo (https://build-party.vercel.app) or `npx pnpm@10.34.10 dev`.
+
+## A. The shared demo (do these first)
+
+1. Open https://build-party.vercel.app → you land in the game (ngrok may show a one-time notice page first).
+2. On Home, type a prompt such as the pirate cove idea and press Create World → progress steps appear; the world matches the prompt (ships, palms) rather than the default castle. With Claude configured the pieces are planned by the model; a "Template" label appears only if planning fell back.
+3. Copy the invite link into a second browser (or a private window) → both avatars see each other, move, and see each other's names.
+4. Ask your agent to build something ("build a watchtower here") → steps, then the build lands in front of you, never on top of you; "Show me" flies the camera to frame it.
+5. Open "Dragon Keep" from the gallery → walk in through the castle gate, lower and raise the drawbridge, ride the dragon (mount, climb, land, dismount), start the treasure hunt and open a chest.
+6. Stop the demo (close the `start-demo.cmd` window, or stop the process) → within about 10 seconds people in a world see the "taking a nap" banner, and https://build-party.vercel.app shows the nap card with the countdown ticking each second. Start it again → both recover on their own.
+
+## B. Agents and co-creation
+
+7. Select a tower, open the conversation, ask "Paint this one" when two towers could match → numbered tags appear on the candidates; clicking one answers the question, the job applies, the card closes.
+8. Four people each give their agent a different job at once → all four finish; nobody sees anyone else's prompt text; each card shows its own steps.
+9. Put someone else's object on the castle approach, then let a forest job finish → its card says "The castle entrance is blocked by …, but not by what I just added", with no ids or coordinates.
+10. Make a job fail (ask for something off the island edge) → one short plain sentence, shown once; no coordinates, no "Fixed it" line.
+11. Preview a job → walk through the ghost shapes, Apply. Preview another, Cancel → nothing changes.
+12. Open Behind the world after a castle job → it lists the job, its sandbox, artifacts, saves and branch ancestry, and names the real storage mode.
+13. Use "Shape the ground" → the popover stays on screen; raising ground is seen by the other player.
+14. Two people recolour the same object at the same moment → a conflict card with colour names; picking one resolves it for both.
+15. Make an edit, refresh the page, press Undo → your edit is undone (the button shows "Undo: …").
+16. Ask for "a house here, show me 3 alternatives" → cost dialog with an estimate; confirm → tray with distinct thumbnails; preview B (banner says so; others unaffected); Choose → it is applied, the rest go away.
+17. On a forked world with an empty prompt → chips "Make this world sci-fi" / "Underwater version"; using one restyles buildings, trees, sky and water in place; one Undo restores the look.
+
+## C. Play
+
+18. Start a round while standing near another player → the countdown digit does not cover their name.
+19. Race-track world in two browsers → no orange slab over the track; avatars are visible on the deck; the next-gate marker sits below the objective bar.
+20. Dragon in two browsers → no pink boxes around it; the observer sees it bank and land.
+21. On a slow connection (throttle to Slow 3G in dev tools) fly a dragon and land → it lands.
+22. Build a race track, delete it, build an obstacle course and run it → crossing the finish counts.
+23. Join a round late → you see the active round's rules and objective, not the queued ones.
+24. As a spectator, try to open a chest → nothing is scored.
+25. Sound: collect a chest and toggle mute in the Build Party menu → sound plays, then doesn't.
+
+## D. Phone and touch (390 px wide, or a real phone)
+
+26. LOCAL / FIXTURE AI badges (in local mode) are visible and do not squeeze the world name.
+27. Fly (avatar flight or dragon) → Fly up / Fly down buttons replace Jump; holding them climbs or descends; landing brings Jump back.
+28. Fork, publish, alternatives, gallery and lineage views fit the screen; all buttons are easy to tap.
+
+## E. Saves, forks, publishing
+
+29. History → Save as… → edit → Visit the save (read-only banner) → Back to now → Restore as owner → a new version appears. As a builder, Restore is disabled with an explanation.
+30. Fork World → edit in the fork → the parent is unchanged; History shows "Forked from …".
+31. Bring to my world from another world, and from a published game that allows remix → ghost at the pointed spot, Apply, attribution chip stays after refresh.
+32. Publish (link visibility) → the release has a rendered cover picture; open the play link signed out in a private window → play-only; Remix opens a new world.
+33. Paste a play link into a chat app → the preview shows the game's title and cover.
+34. A world with no picture on Home or in the gallery → generated cover (gradient, initial, island glyph).
+
+## F. World management and account
+
+35. Home → ⋯ on a world you own → Rename → tile updates. Delete → button stays disabled until you type the exact name → tile disappears.
+36. In a world as owner → Settings → This world → Rename (header changes), Transfer ownership to a member (you become a builder), Delete (back to Home). As a builder there is no "This world" block.
+37. Home → account → Create recovery link (copied) → Sign out → open the recovery link → same guest, same worlds.
+38. Reconnect: turn Wi-Fi off for 5 seconds and on again in a world → same seat, same position, missed edits appear.
+
+## G. Inspector, layout, accessibility
+
+39. Select one object → change Scale → it resizes, Ctrl+Z undoes; Behaviours are listed by name; History lists edits since you opened the world.
+40. Select several objects → shared colour, Move together and Delete all work.
+41. Short window (about 800 px tall), select something → selection actions sit left of the tools; Settings is not covered.
+42. Home footer → How it works, Safety, Privacy each scroll to a real section.
+43. Keyboard: Tab from the top of a world → "Skip to game" / "Skip to prompt", then identity → mode → party → feed → world → tools → prompt bar. Every focused control has a visible ring.
+44. Home: the four ideas change on each visit; "Show other ideas" picks another four; tapping one puts it in the prompt box.
+
+## Not testable without more keys
+
+- Meshy text-to-3D and image-to-3D, and the reference-picture control (needs `MESHY_API_KEY`).
+- OpenAI agents (needs `OPENAI_API_KEY`).
