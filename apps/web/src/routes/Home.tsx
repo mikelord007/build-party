@@ -11,6 +11,7 @@ import { Discover } from "../gallery/Discover";
 import { MyWorlds } from "../gallery/MyWorlds";
 import { emptyWorldTitle } from "../gallery/model";
 import { CreateProgress } from "../gallery/CreateProgress";
+import { HomeSky } from "./HomeSky";
 import { HomeAbout } from "./HomeAbout";
 import { type Idea, type IdeaIcon, pickIdeas } from "./ideas";
 import type { WorldCreateStep } from "@buildparty/protocol";
@@ -108,7 +109,15 @@ export function Home() {
   };
 
   useEffect(() => {
-    if (window.matchMedia?.("(min-width: 1024px) and (pointer: fine)").matches) field.current?.focus();
+    // Old bookmarks and links shared before the footer pages moved.
+    const followBookmark = () => {
+      const page = /^#(privacy|safety)(?:-title)?$/.exec(location.hash)?.[1];
+      if (page) navigate(`/${page}${location.search}${location.hash}`, { replace: true });
+      return !!page;
+    };
+    window.addEventListener("hashchange", followBookmark);
+    if (!followBookmark() && window.matchMedia?.("(min-width: 1024px) and (pointer: fine)").matches) field.current?.focus();
+    return () => window.removeEventListener("hashchange", followBookmark);
   }, []);
 
   const activeExample = ideas.findIndex((e) => e.text === text);
@@ -197,7 +206,7 @@ export function Home() {
           Skip to Discover
         </a>
       </div>
-      <div className="home__backdrop" aria-hidden="true" />
+      <HomeSky />
       <header className="home__header">
         <Link href="/" aria-label="Build Party home" className="home__logo">
           <img src="/brand/logo-dark.svg" alt="" />
@@ -220,7 +229,7 @@ export function Home() {
             </button>
           ) : (
             <Button variant="quiet" size="sm" onClick={() => void signIn()} data-testid="sign-in">
-              Sign in
+              <Icon.Users size={17} /> Sign in
             </Button>
           )}
         </nav>
@@ -273,11 +282,16 @@ export function Home() {
               </div>
             )}
             <div className="prompt-card__actions">
-              <span className="prompt-card__helper">Your friends can join while it builds.</span>
+              <span className="prompt-card__helper"><Icon.Users size={18} /> Your friends can join while it builds.</span>
               <Button className="btn--outlined" disabled={!online || creating} onClick={() => void create(true)} data-testid="start-empty">
                 Start Empty
               </Button>
               <Button variant="primary" size="lg" className="glow" disabled={!canCreate} busy={creating} onClick={() => void create()} data-testid="create-world">
+                {!creating && (
+                  <svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20" fill="currentColor">
+                    <path d="m8 3 2.4 5.6L16 11l-5.6 2.4L8 19l-2.4-5.6L0 11l5.6-2.4ZM16 0l1.2 2.8L20 4l-2.8 1.2L16 8l-1.2-2.8L12 4l2.8-1.2Z" />
+                  </svg>
+                )}
                 {creating ? "Creating…" : "Create World"}
               </Button>
             </div>
@@ -290,8 +304,8 @@ export function Home() {
           </div>
           <div className="examples">
             <div className="examples__head">
-              <span className="caps-pill">Or start from an idea. Tap one to edit it.</span>
-              <button type="button" className="caps-pill examples__shuffle" aria-label="Show other ideas" title="Show other ideas" onClick={shuffle} data-testid="ideas-shuffle">
+              <span><strong>Or start from an idea.</strong> Tap one to edit it.</span>
+              <button type="button" className="examples__shuffle" aria-label="Show other ideas" title="Show other ideas" onClick={shuffle} data-testid="ideas-shuffle">
                 <Icon.Rotate size={14} />
                 Shuffle
               </button>
@@ -303,9 +317,10 @@ export function Home() {
                 return (
                   <li key={ex.text}>
                     <button type="button" className="example" aria-pressed={on} onClick={() => useExample(ex.text)} data-testid="home-idea" data-mode={ex.mode}>
-                      <I size={20} />
+                      <span className="example__icon"><I size={21} /></span>
                       <span className="example__text" title={ex.text}>{ex.text}</span>
-                      <span className="example__hint">{on ? "In the box" : "Use this"}</span>
+                      <span className="sr-only">{on ? "In the box" : "Use this"}</span>
+                      {on ? <Icon.Check size={17} /> : <Icon.Up className="example__arrow" size={16} />}
                     </button>
                   </li>
                 );
@@ -332,7 +347,10 @@ export function Home() {
       )}
       <footer className="home__footer">
         <img src="/brand/symbol.svg" alt="" aria-hidden="true" width={24} height={24} />
-        <span>Build Party</span> · <a href="#how">How it works</a> · <a href="#safety">Safety</a> · <a href="#privacy">Privacy</a>
+        <span>Build Party</span>
+        <a href="#how">How it works</a>
+        <Link href="/safety">Safety</Link>
+        <Link href="/privacy">Privacy</Link>
       </footer>
     </div>
   );

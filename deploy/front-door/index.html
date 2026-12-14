@@ -13,14 +13,18 @@
       /* Self-contained: no web fonts, no images beyond the favicon. Colours mirror apps/web/src/styles/tokens.css. */
       :root {
         color-scheme: dark;
-        --page: radial-gradient(120% 80% at 50% 0%, #30224A 0%, #1E1430 55%, #140C22 100%);
+        --page: radial-gradient(ellipse at 50% 38%, #67439a 0, transparent 48%),
+          linear-gradient(#21163f, #49327f 42%, #b9578a 62%, #ff9970 75%, #ffd47f);
+        --far: #915080;
+        --middle: #593571;
+        --near: #362455;
         --page-flat: #1E1430;
-        --card: #251937;
-        --card-border: #40305E;
+        --card: linear-gradient(155deg, #30224A, #251937 70%);
+        --card-border: #B9A6F0;
         --card-shadow: 0 18px 40px rgb(10 5 20 / 0.45);
         --text: #FFF6E9;
         --text-2: #CFC3DC;
-        --text-3: #A99BBD;
+        --text-3: #CFC3DC;
         --focus: #FFC24B;
         --zz: #CFC3DC;
         --moon: #FFC24B;
@@ -35,8 +39,11 @@
       @media (prefers-color-scheme: light) {
         :root {
           color-scheme: light;
-          --page: radial-gradient(120% 80% at 50% 0%, #FFFDF8 0%, #FFF6E9 55%, #F5E8D4 100%);
-          --page-flat: #FFF6E9;
+          --page: linear-gradient(#FFF6E9, #ffdda9 52%, #ff9875 80%);
+          --far: #e98078;
+          --middle: #ba6b89;
+          --near: #764d87;
+          --page-flat: #482f64;
           --card: #FFFFFF;
           --card-border: rgb(43 26 63 / 0.14);
           --card-shadow: 0 18px 40px rgb(43 26 63 / 0.12);
@@ -57,48 +64,57 @@
       html, body { margin: 0; min-height: 100%; }
       html { background: var(--page-flat); }
       body {
-        min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 24px 16px;
+        position: relative; isolation: isolate; min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 24px 16px;
         background: var(--page); color: var(--text);
         font: 16px/1.5 var(--font-text); -webkit-text-size-adjust: 100%;
       }
-      main { width: 100%; max-width: 440px; text-align: center; }
+      .landscape { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+      .landscape svg { display: block; width: 100%; height: 100%; }
+      @media (max-aspect-ratio: 1/1) {
+        .landscape svg { width: 200%; margin-left: -50%; }
+      }
+      main { width: 100%; max-width: 480px; text-align: center; }
       .logo { display: block; width: 208px; max-width: 70%; height: auto; margin: 0 auto; color: var(--text); }
 
       /* The mascot keeps one fixed box in every state, and the two messages share one grid cell,
          so nothing moves when the state changes. */
-      #mascot { position: relative; z-index: 1; width: 180px; height: 175px; margin: 10px auto -46px; pointer-events: none; }
+      #mascot { position: relative; z-index: 1; width: 180px; height: 175px; margin: 30px auto -38px; pointer-events: none; }
       #mascot svg { display: block; width: 100%; height: 100%; overflow: visible; }
       .stage { display: grid; }
       .stage > * { grid-area: 1 / 1; min-width: 0; }
 
-      .opening { align-self: start; margin: 58px 0 0; color: var(--text-2); font-family: var(--font-display); font-size: 1.125rem; font-weight: 500; }
+      .opening, .noscript {
+        justify-self: center; align-self: start; margin: 60px 0 0; padding: 12px 24px;
+        color: var(--text); font: 600 1.125rem/1.5 var(--font-display);
+        border: 1px solid var(--card-border); border-radius: 24px;
+        background: var(--card); box-shadow: var(--card-shadow);
+      }
       .card {
         visibility: hidden; opacity: 0; transform: translateY(8px);
-        padding: 60px 24px 24px; border-radius: 24px; background: var(--card); border: 1px solid var(--card-border);
+        padding: 56px clamp(18px, 5vw, 36px) 28px; border-radius: 24px; background: var(--card); border: 1px solid var(--card-border);
         box-shadow: var(--card-shadow);
         transition: opacity 0.35s ease, transform 0.35s ease, visibility 0s 0.35s;
       }
-      h1 { margin: 0 0 10px; font: 600 1.5rem/1.25 var(--font-display); letter-spacing: 0.005em; text-wrap: balance; }
+      h1 { margin: 0 0 16px; font: 750 clamp(1.5rem, 6vw, 1.875rem)/1.15 var(--font-display); letter-spacing: -0.03em; text-wrap: balance; }
       .card p { margin: 0 auto 10px; max-width: 38ch; color: var(--text-2); text-wrap: balance; }
       button {
         margin-top: 10px; font: 600 1rem/1.2 var(--font-display); letter-spacing: 0.01em; cursor: pointer;
-        border: 0; border-radius: 999px; padding: 12px 28px; min-height: 46px;
-        background: #FF6B4A; color: #2B1A3F; box-shadow: 0 3px 0 #B8361C;
+        border: 0; border-radius: 14px; padding: 12px 36px; min-height: 46px;
+        background: #FF6B4A; color: #2B1A3F; box-shadow: 0 3px 0 #B8361C, 0 8px 25px rgb(255 107 74 / 22%);
         transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.15s ease;
       }
       button:hover { background: #FF8468; }
       button:active { transform: translateY(2px); box-shadow: 0 1px 0 #B8361C; }
       button:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
-      .card p.next { margin: 16px auto 0; min-height: 1.5em; font-size: 0.875rem; color: var(--text-3); }
+      .card p.next { font-variant-numeric: tabular-nums; margin: 16px auto 0; min-height: 1.5em; font-size: 0.875rem; color: var(--text-3); }
       .next::before {
         content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
         background: #16B8A6; vertical-align: 0.02em;
       }
-      .noscript { margin: 58px 0 0; color: var(--text-2); }
 
       @media (min-width: 720px) and (min-height: 760px) {
         .logo { width: 240px; }
-        #mascot { width: 216px; height: 210px; margin-bottom: -55px; }
+        #mascot { width: 216px; height: 210px; margin-bottom: -46px; }
         .card { padding-top: 70px; }
         .opening, .noscript { margin-top: 68px; }
       }
@@ -181,6 +197,35 @@
     <noscript><style>.opening { display: none; }</style></noscript>
   </head>
   <body class="is-checking">
+    <div class="landscape" aria-hidden="true">
+      <svg viewBox="0 0 1440 900" preserveAspectRatio="none">
+        <defs>
+          <path id="glint" d="M0-8 2-2 7 0 2 2 0 8-2 2-7 0-2-2Z"/>
+          <pattern id="stars" width="380" height="208" patternUnits="userSpaceOnUse" fill="#fff6e9">
+            <circle cx="31" cy="83" r="1.5"/>
+            <circle cx="124" cy="121" r="1"/>
+            <circle cx="266" cy="99" r="1.5"/>
+            <circle cx="181" cy="181" r="2"/>
+            <circle cx="349" cy="57" r="1"/>
+            <circle cx="86" cy="24" r="1"/>
+          </pattern>
+        </defs>
+        <path fill="url(#stars)" opacity=".65" d="M0 0h1440v610H0Z"/>
+        <g fill="#ffe29b">
+          <use href="#glint" x="146" y="218"/>
+          <use href="#glint" x="518" y="321"/>
+          <use href="#glint" x="341" y="415"/>
+          <use href="#glint" x="945" y="111"/>
+          <use href="#glint" x="1189" y="298"/>
+          <use href="#glint" x="1005" y="525"/>
+        </g>
+        <path fill="#ffe8bd" opacity=".35" d="M0 522h310l-47-15-53-3-34-23-65 4-26 18-42 2Zm1440-72h-319l38-12 42-1 48-33 72 6 32 23h44Z"/>
+        <path fill="var(--far)" d="M0 620 105 555 202 630 349 560 612 702 1090 570 1194 638 1363 534 1440 582V900H0Z"/>
+        <path fill="var(--middle)" d="M0 604 173 702 248 654 363 684 428 650 1145 702 1286 603 1375 655 1440 631V900H0Z"/>
+        <path fill="var(--near)" d="M0 693 143 745 305 704 449 766 1141 773 1292 686 1361 691 1440 632V900H0Z"/>
+        <path fill="var(--page-flat)" d="M0 743 142 765 385 835 1060 808 1350 747 1440 715V900H0Z"/>
+      </svg>
+    </div>
     <main>
       <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 96" width="384" height="96" role="img" aria-label="Build Party">
         <polygon points="48,81 39,94 63,88.15" fill="#4D3497" stroke="#4D3497" stroke-width="1" stroke-linejoin="round"/>
