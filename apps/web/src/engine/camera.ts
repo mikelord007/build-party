@@ -6,7 +6,10 @@
 import { type Heightfield, heightAt, isInsideTerrain, raycastTerrain } from "@buildparty/simulation";
 import type { Vec3 } from "./sources";
 
-export const CAMERA_LIMITS = { minDistance: 2.2, maxDistance: 38, minPitch: -25, maxPitch: 80, defaultDistance: 8.5, defaultPitch: 16 } as const;
+/** Pitch: positive looks down at the player, negative looks up (third-person action game range). */
+export const CAMERA_LIMITS = { minDistance: 2.2, maxDistance: 38, minPitch: -60, maxPitch: 75, defaultDistance: 8.5, defaultPitch: 16 } as const;
+/** Light look damping (1/s): the view eases to the mouse in a few frames, never lags behind. */
+const LOOK_DAMPING = 28;
 
 /** Per-mount framing: pivot height above the rider's feet and extra arm length. */
 export const MOUNT_FRAMING: Readonly<Record<"none" | "flyer" | "ground" | "vehicle", { pivot: number; extra: number; pitch: number }>> = {
@@ -48,6 +51,9 @@ export class FollowCamera {
   private resetT = 0;
   private resetFrom = 0;
   private resetTo = 0;
+  /** Rendered (lightly damped) yaw / pitch; `yaw` / `pitch` are the targets input writes. */
+  private viewYaw: number | null = null;
+  private viewPitch: number | null = null;
 
   look(dYawDeg: number, dPitchDeg: number): void {
     this.yaw = (this.yaw + dYawDeg) % 360;
@@ -116,7 +122,19 @@ export class FollowCamera {
       this.yaw = this.resetFrom + (this.resetTo - this.resetFrom) * e;
       if (this.resetT >= 1) this.resetT = 0;
     }
-    const f = cameraForward(this.yaw, Math.max(CAMERA_LIMITS.minPitch, Math.min(CAMERA_LIMITS.maxPitch, this.pitch + this.framePitch)));
+    // Light damping of the look direction (instant under reduced motion), shortest way round.
+    if (this.viewYaw === null || this.viewPitch === null || motionScale === 0) {
+      this.viewYaw = this.yaw;
+      this.viewPitch = this.pitch;
+    } else {
+      const kl = 1 - Math.exp(-dt * LOOK_DAMPING);
+      let dy = (this.yaw - this.viewYaw) % 360;
+      if (dy > 180) dy -= 360;
+      if (dy < -180) dy += 360;
+      this.viewYaw = Math.abs(dy) < 0.01 ? this.yaw : this.viewYaw + dy * kl;
+      this.viewPitch += (this.pitch - this.viewPitch) * kl;
+    }
+    const f = cameraForward(this.viewYaw, Math.max(CAMERA_LIMITS.minPitch, Math.min(CAMERA_LIMITS.maxPitch, this.viewPitch + this.framePitch)));
     const back: Vec3 = [-f[0], -f[1], -f[2]];
     const want = this.distance + this.extraArm;
     let len = want;
@@ -139,6 +157,6 @@ export class FollowCamera {
     // Aim a little above the pivot so the player sits in the lower third and the horizon (castle
     // hill, sky) gets more of the frame.
     const lift = this.armLength * AIM_LIFT;
-    return { position: pos, target: [this.pivot[0], this.pivot[1] + lift, this.pivot[2]], yawDeg: this.yaw, pitchDeg: this.pitch, distance: this.armLength };
+    return { position: pos, target: [this.pivot[0], this.pivot[1] + lift, this.pivot[2]], yawDeg: this.viewYaw, pitchDeg: this.viewPitch, distance: this.armLength };
   }
 }

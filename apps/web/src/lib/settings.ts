@@ -14,6 +14,8 @@ export interface Settings {
   effects: number;
   ambience: number;
   controlsSeen: boolean;
+  /** The one-time "Esc to release the mouse" hint was shown (Play pointer lock). */
+  lockHintSeen: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -28,6 +30,7 @@ export const DEFAULT_SETTINGS: Settings = {
   effects: 0.8,
   ambience: 0.5,
   controlsSeen: false,
+  lockHintSeen: false,
 };
 
 const KEY = "bp.settings.v1";

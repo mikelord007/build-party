@@ -14,6 +14,7 @@ import { CreateProgress } from "../gallery/CreateProgress";
 import { HomeAbout } from "./HomeAbout";
 import { type Idea, type IdeaIcon, pickIdeas } from "./ideas";
 import type { WorldCreateStep } from "@buildparty/protocol";
+import { markSeeding } from "../agent/seeding";
 
 const HomeLook = lazy(() => import("./HomeLook"));
 
@@ -149,7 +150,15 @@ export function Home() {
       const [{ api }, { ensurePerson }, { upsertStep }] = await Promise.all([loadApi(), loadIdentity(), loadErrors()]);
       const { person } = await ensurePerson(api);
       const title = empty ? emptyWorldTitle(person.name) : prompt.split(/[.:,]/)[0]!.slice(0, 80).trim() || "New world";
-      const result = await api.createWorld(empty ? { title, startEmpty: true } : { title, description: prompt.slice(0, 500), prompt: prompt.slice(0, 2000) }, { onStep: (st) => setSteps((list) => upsertStep(list, st)) });
+      let seen: WorldCreateStep[] = [];
+      const result = await api.createWorld(empty ? { title, startEmpty: true } : { title, description: prompt.slice(0, 500), prompt: prompt.slice(0, 2000) }, {
+        onStep: (st) => {
+          seen = upsertStep(seen, st);
+          setSteps((list) => upsertStep(list, st));
+        },
+      });
+      // The agents plan the world after it opens: let the world say so while they do.
+      if (!empty) markSeeding(result.worldId, result.steps?.length ? result.steps : seen);
       // Not streamed: show the steps the server reported with its answer (no replayed animation).
       if (!result.streamed && result.steps?.length) setSteps(result.steps);
       setCreated(true);

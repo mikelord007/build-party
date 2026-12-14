@@ -18,7 +18,7 @@ import { rememberWorld } from "../lib/time";
 import type { LocalPerson } from "../lib/identity";
 import { ApiError, type ApiClient, type PublicConfig, errorCopy } from "../lib/api";
 import { toast } from "../ui/primitives";
-import { LoadingScreen, loadingStatus } from "../routes/LoadingScreen";
+import { LoadingScreen, loadingLines, useRotatingLine } from "../routes/LoadingScreen";
 import { createHudStore, feedPrune, feedPush, initialHud } from "./hudStore";
 import { Hud, type WorldCtx } from "./hud";
 import type { WorldSession } from "./session";
@@ -51,6 +51,16 @@ export default function WorldScreen({ person, worldName, empty = false, weather,
   const [fadeDone, setFadeDone] = useState(false);
   const [things, setThings] = useState(0);
   const [joining, setJoining] = useState(!!net);
+  const [othersHere, setOthersHere] = useState(false);
+  // This world's agents start planning it right after it opens (Home marked it): say so while loading.
+  const [agentsWaking] = useState(() => {
+    try {
+      const raw = net ? sessionStorage.getItem("bp.seeding.v1") : null;
+      return !!raw && (JSON.parse(raw) as { worldId?: string }).worldId === net?.worldId;
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -76,7 +86,15 @@ export default function WorldScreen({ person, worldName, empty = false, weather,
         }
         if (cancelled) return;
         setJoining(false);
-        cleanup = start(canvas, session, session);
+        // Loading copy may mention friends only when someone else really is here.
+        const others = () => setOthersHere(session.people.get().some((p) => !p.you && p.connected));
+        others();
+        const offPeople = session.people.subscribe(others);
+        const stop = start(canvas, session, session);
+        cleanup = () => {
+          offPeople();
+          stop();
+        };
       });
     } else {
       // The sandbox (and the procgen generators it builds the showcase with) is its own chunk.
@@ -250,7 +268,7 @@ export default function WorldScreen({ person, worldName, empty = false, weather,
     return () => clearTimeout(t);
   }, [hud.ready]);
 
-  const status = joining ? "Finding your friends…" : loadingStatus(hud.progress.stage, timeOfDay ?? 18.5, things, !!net);
+  const status = useRotatingLine(loadingLines(joining ? "joining" : hud.progress.stage, timeOfDay ?? 18.5, things, { room: !!net, othersHere, agentsWaking }));
   return (
     <div className="world" data-mode={hud.mode} data-testid="world" data-kind={net ? "net" : "local"}>
       <canvas ref={canvasRef} className="world__canvas" tabIndex={0} role="application" aria-label="World view" aria-describedby="world-help" data-testid="world-canvas" />

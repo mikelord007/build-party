@@ -103,7 +103,7 @@ async function expectRealLabels(page: Page, jobId: string): Promise<void> {
   // events API): accept those only if this client actually received them as such an event.
   const live = (await page.evaluate((j) => (window as any).__bpDebug.agent.debugJob(j)?.events ?? [], jobId)) as { id: number; kind: string; payload: Record<string, any> }[];
   for (const e of live) if (e.id <= 0 && e.kind === "work" && typeof e.payload["label"] === "string") allowed.add(e.payload["label"]);
-  const vocabulary = /^(Stopping…|Waiting for your answer|Waiting to start|Thinking|Building|Checking it fits|Ready to review|Adding to the world|Added.*|Didn't finish|Cancelled|Someone changed that place first|\d+ of \d+ steps done)$/;
+  const vocabulary = /^(Stopping…|Waiting for your answer|Waiting to start|Thinking|Your agent is thinking…|Building|Checking it fits|Ready to review|Adding to the world|Added.*|Didn't finish|Cancelled|Someone changed that place first|\d+ of \d+ steps done)$/;
   expect(shown.length, "the card showed at least one label").toBeGreaterThan(0);
   for (const l of shown) expect(allowed.has(l) || vocabulary.test(l), `label "${l}" came from a real event`).toBe(true);
 }

@@ -13,11 +13,12 @@ import { Icon } from "../ui/icons";
 import type { WorldCtx } from "../world/hud";
 import { type AgentController, type WorkArea, agentFor } from "./controller";
 import { boxCentre } from "./freeze";
-import { type JobModel, RUNNING, currentLabel, failureView, progressGroup, providerBadge, shortState, stepHistory, templateInfo, uiState } from "./model";
+import { type JobModel, RUNNING, conflictInfo, currentLabel, isThinking, failureView, progressGroup, providerBadge, shortState, stepHistory, templateInfo, uiState } from "./model";
 import { provenanceOf } from "../lib/provenance";
 import { type FailureView, failureNames, pastTense, repairLine, stripIdsAndCoords, uniqueRepairs } from "./failureCopy";
 import type { Box, ThreadMessage } from "./types";
 import "./agent.css";
+import { useSeeding } from "./seeding";
 
 export function useAgent(ctx: WorldCtx): AgentController | null {
   const net = ctx.session.net;
@@ -46,11 +47,14 @@ function slotStyle(slot: number): CSSProperties {
 function viewOf(agent: AgentController, m: JobModel): JobView {
   const who = agent.net.personOf(m.creatorId);
   const pb = providerBadge(m.provider);
+  const conflict = conflictInfo(m);
   return {
     jobId: m.jobId,
     title: m.label,
     doing: currentLabel(m),
-    state: uiState(m),
+    // A job that was applied after (on top of) someone else's change reads as added, not as a conflict.
+    state: conflict?.applied === "onTop" ? "applied" : uiState(m),
+    ...(conflict?.applied === "partial" ? { stateText: "Partly applied" } : {}),
     progress: m.progress,
     steps: m.steps.map((s) => ({ key: s.key, label: s.label, status: s.status })),
     ownerName: who.name,
@@ -104,11 +108,11 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
     else if (running && !m.stopping) actions.push(btn("Cancel", () => void agent.cancel(m.jobId), "quiet", "job-cancel"));
     else if (m.retriedAs) {
       /* ran again as a new request: that card carries on */
-    } else if (m.status === "conflict") actions.push(btn("Retry", () => void agent.retry(m.jobId), "primary", "job-retry"));
+    } else if (m.status === "conflict" && conflictInfo(m)?.applied !== "onTop") actions.push(btn(conflictInfo(m)?.applied === "partial" ? "Retry the rest" : "Retry", () => void agent.retry(m.jobId), "primary", "job-retry"));
     else if (m.status === "failed" && fail?.action === "confirmCost") actions.push(btn("Review cost", () => void agent.retry(m.jobId), "primary", "job-retry"));
     else if (m.status === "failed" && fail?.action !== "none") actions.push(btn("Retry", () => void agent.retry(m.jobId), "primary", "job-retry"));
     else if (m.status === "cancelled") actions.push(btn("Run again", () => void agent.retry(m.jobId), "quiet", "job-run-again"));
-    if ((m.status === "applied" && st !== "pick") || st === "partial") actions.push(btn("Show me", () => agent.focus(m.jobId), "quiet", "job-show-me"));
+    if ((m.status === "applied" && st !== "pick") || st === "partial" || (m.status === "conflict" && conflictInfo(m)?.applied !== "none")) actions.push(btn("Show me", () => agent.focus(m.jobId), "quiet", "job-show-me"));
   }
   return (
     <section className={cx("job-card agent-job", inline ? "agent-job--inline" : "glass-strong")} role="group" aria-label={`${m.mine ? "Your agent" : `${v.ownerName}'s agent`}: ${m.label}, ${label}`} data-testid="agent-job-card" data-job-id={m.jobId} data-status={m.status} data-ui-state={st} style={slotStyle(v.ownerSlot)}>
@@ -186,9 +190,34 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
       )}
       {m.status === "applied" && m.done?.notes.length ? <JobNotes notes={m.done.notes} scoped={m.scopedChecks.map((c) => c.note).filter((n): n is string => !!n)} /> : null}
       {m.retriedAs && <p className="muted agent-small">Ran again as a new request.</p>}
+      <ConflictNote agent={agent} m={m} />
       {fail && <FailureNote fail={fail} />}
       {actions.length > 0 && <footer className="job-card__actions">{actions}</footer>}
     </section>
+  );
+}
+
+/**
+ * A commit conflict in plain words (no "two versions" jargon): who changed the same thing first and
+ * what happened to this request, matching the actions on the card (Retry only when it wasn't applied).
+ */
+function ConflictNote({ agent, m }: { agent: AgentController; m: JobModel }) {
+  const c = conflictInfo(m);
+  if (!c || m.retriedAs) return null;
+  const st = agent.net.world.worldState;
+  const named = c.ids.map((id) => st.entities[id]?.name).find((n): n is string => !!n);
+  const thing = named ? `this ${named.toLowerCase()}` : "the same thing";
+  const other = c.by && c.by === agent.me ? (c.byAgent ? "Another of your requests" : "You") : c.by ? (c.byAgent ? `${agent.net.personOf(c.by).name}'s agent` : agent.net.personOf(c.by).name) : "Someone";
+  const line =
+    c.applied === "onTop"
+      ? `${other} changed ${thing} just before yours. Yours was applied on top.`
+      : c.applied === "partial"
+        ? `${other} changed ${thing} just before yours, so only part of yours was applied.${m.mine ? " Retry the rest to apply it now." : ""}`
+        : `${other} changed ${thing} just before yours, so yours wasn't applied.${m.mine ? " Retry to apply it now." : ""}`;
+  return (
+    <p className="agent-small agent-job__conflict" data-testid="agent-conflict-note" data-applied={c.applied}>
+      {line}
+    </p>
   );
 }
 
@@ -430,9 +459,19 @@ const GROUPS = ["Running", "Waiting for review", "Done", "Didn't finish"] as con
 export function AgentProgress({ agent, onBehind }: { agent: AgentController; onBehind: () => void }) {
   const s = useAgentState(agent);
   const jobs = Object.values(s.jobs).sort((a, b) => b.createdAt - a.createdAt);
+  const seeding = useSeeding(agent.net.worldId, jobs.length > 0);
   return (
     <div className="conv-progress glass-strong agent-progress" role="tabpanel" aria-label="Progress" data-testid="progress-panel">
-      {jobs.length === 0 && <p>No agent jobs in this world yet.</p>}
+      {jobs.length === 0 && seeding && (
+        <div className="agent-seeding" role="status" data-testid="agent-seeding" data-phase={seeding.phase}>
+          <strong>{seeding.title}</strong>
+          <span className="muted">{seeding.line}</span>
+          <span className="agent-bar agent-bar--thin agent-bar--indeterminate" role="progressbar" aria-label={seeding.title}>
+            <span data-motion="essential" />
+          </span>
+        </div>
+      )}
+      {jobs.length === 0 && !seeding && <p>No agent jobs in this world yet.</p>}
       {GROUPS.map((g) => {
         const list = jobs.filter((j) => progressGroup(j) === g);
         if (!list.length) return null;
@@ -476,20 +515,31 @@ export interface AgentFeedRow {
   progress: number | null;
   action: { label: string; run: () => void } | null;
   pinned: boolean;
+  /** Working with no measurable progress yet (thinking, planning): an indeterminate bar. */
+  indeterminate?: boolean;
 }
 
 /** Feed rows for agent jobs (spec 3.5): mine with actions, others from shared summaries. */
 export function useAgentFeed(agent: AgentController | null, openTab: (tab: "agent" | "progress") => void): AgentFeedRow[] {
   const s = useStore(agent?.store ?? DUMMY);
+  const seeding = useSeeding(agent?.net.worldId ?? null, Object.keys((s as { jobs: Record<string, unknown> }).jobs ?? {}).length > 0);
   if (!agent) return [];
   const now = Date.now();
   const rows: AgentFeedRow[] = [];
-  for (const j of Object.values(s.jobs).sort((a, b) => b.updatedAt - a.updatedAt)) {
+  const jobs = Object.values(s.jobs);
+  if (seeding && jobs.length === 0) {
+    const me = agent.net.personOf(agent.me);
+    rows.push({ id: "seeding", slot: me.slot, actor: seeding.title, what: seeding.line, state: "", progress: null, action: null, pinned: true, indeterminate: true });
+  }
+  for (const j of jobs.sort((a, b) => b.updatedAt - a.updatedAt)) {
     const who = agent.net.personOf(j.creatorId);
     // Review P1-07: one row per job, "Maya's agent · Placed a dragon · Show me".
     const actor = `${who.name}'s agent`;
     const st = uiState(j);
-    if (RUNNING.includes(j.status) && st !== "needs-input") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? currentLabel(j) : j.label, state: shortState(j), progress: j.progress, action: null, pinned: true });
+    if (RUNNING.includes(j.status) && st !== "needs-input") {
+      const thinking = isThinking(j);
+      rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? currentLabel(j) : j.label, state: thinking ? "" : shortState(j), progress: thinking ? null : j.progress, action: null, pinned: true, indeterminate: thinking });
+    }
     else if (st === "needs-input") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? "Waiting for your answer" : `Has a question for ${who.name}`, state: "", progress: null, action: j.mine ? { label: "Answer", run: () => agent.setOpenCard(j.jobId) } : null, pinned: j.mine });
     else if (st === "pick") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? `Waiting for your pick: ${j.alternatives?.count || 3} options` : `${who.name} is picking an option`, state: "", progress: null, action: null, pinned: j.mine });
     else if (st === "preview") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? `Preview ready: ${j.label.toLowerCase()}` : `Preview of ${j.label.toLowerCase()}, waiting for ${who.name}`, state: "", progress: null, action: j.mine ? { label: "Review", run: () => agent.setOpenCard(j.jobId) } : null, pinned: j.mine });
@@ -515,6 +565,11 @@ export function AgentFeedRows({ rows }: { rows: readonly AgentFeedRow[] }) {
             {r.progress !== null && (
               <span className="agent-bar agent-bar--thin" aria-hidden="true">
                 <span style={{ width: `${Math.round(r.progress * 100)}%` }} />
+              </span>
+            )}
+            {r.progress === null && r.indeterminate && (
+              <span className="agent-bar agent-bar--thin agent-bar--indeterminate" role="progressbar" aria-label={r.actor}>
+                <span data-motion="essential" />
               </span>
             )}
           </div>

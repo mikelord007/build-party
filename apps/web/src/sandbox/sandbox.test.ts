@@ -99,12 +99,13 @@ describe("sandbox", () => {
     expect(sb.world.worldState.entities["ent_village-well"]!.transform.position[0]).toBeCloseTo(x0 + 2);
   });
 
-  it("rejects a stale move as a conflict", async () => {
+  it("accepts your own later move even when its before-value is stale", async () => {
     const sb = createSandbox({ identity: { ...identity, look: { ...identity.look } } });
     const stale = moveProposal(sb, "ent_village-well", 1);
     await sb.world.propose(moveProposal(sb, "ent_village-well", 3));
     const r = await sb.world.propose({ ...stale, operationId: createId("operation") });
-    expect(r.ok).toBe(false);
+    // Same person: the later edit wins rather than conflicting with themselves.
+    expect(r.ok).toBe(true);
   });
 
   it("changes weather with an undoable env.set", async () => {

@@ -388,9 +388,13 @@ export class AgentController {
     }
   }
 
-  /** The area a job works in: reported bounds first, else derived from its frozen selection. */
+  /**
+   * The area a job works in: reported bounds first (preview, the server's resolved placement, focus),
+   * else derived from its frozen selection (in front of the avatar, never on it).
+   */
   jobArea(m: JobModel): Box | null {
     if (m.preview?.bounds) return m.preview.bounds;
+    if (m.placement) return m.placement;
     if (m.focus) return m.focus;
     const sel = this.selectionOf(m.jobId);
     return sel ? targetArea(sel, (id) => this.entityBox(id)) : null;

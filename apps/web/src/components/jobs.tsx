@@ -32,6 +32,8 @@ export interface JobView {
   pieces?: readonly JobPiece[];
   errorLine?: string;
   stopping?: boolean;
+  /** Overrides the state word (e.g. "Partly applied" for a conflict that stopped half way). */
+  stateText?: string;
 }
 
 export interface JobActions {
@@ -64,8 +66,9 @@ const STATE_META: Record<JobUiState, { tone: "muted" | "working" | "warning" | "
   conflict: { tone: "warning", icon: "Help" },
 };
 
-export function jobStateLabel(j: Pick<JobView, "state" | "progress" | "pieces" | "stopping" | "steps">): string {
+export function jobStateLabel(j: Pick<JobView, "state" | "progress" | "pieces" | "stopping" | "steps"> & { stateText?: string | undefined }): string {
   if (j.stopping) return "Stopping…";
+  if (j.stateText) return j.stateText;
   const done = j.pieces?.filter((p) => p.ok).length ?? 0;
   const total = j.pieces?.length ?? 0;
   switch (j.state) {
@@ -95,7 +98,8 @@ export function jobStateLabel(j: Pick<JobView, "state" | "progress" | "pieces" |
     case "cancelled":
       return "Cancelled";
     case "conflict":
-      return "Two versions";
+      // Someone else changed the same thing first and this request was not applied.
+      return "Not applied";
   }
 }
 

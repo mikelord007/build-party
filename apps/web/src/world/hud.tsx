@@ -243,11 +243,69 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
   };
 
   // Skip links and the canvas's place in the Tab order (experience.md 11.3).
-  const focusWorld = () => document.querySelector<HTMLElement>("[data-testid=world-canvas]")?.focus();
+  // A skip link must never stay focused (and so visible over the top bar) after it has done its job.
+  const blurSkipLink = () => {
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && a.classList.contains("skip-link")) a.blur();
+  };
+  const focusWorld = () => {
+    const canvas = document.querySelector<HTMLElement>("[data-testid=world-canvas]");
+    if (canvas) canvas.focus({ preventScroll: true });
+    blurSkipLink();
+  };
   const focusPrompt = () => {
+    blurSkipLink();
     set((s) => ({ ...s, promptCollapsed: false, tab: s.tab === "progress" ? (s.mode === "play" ? "team" : "agent") : s.tab }));
     requestAnimationFrame(() => requestAnimationFrame(() => promptRef.current?.focus()));
   };
+  // Play pointer lock (mouse-look without a button): anything that needs the mouse releases it.
+  // Focus moving off the canvas (Tab, a panel, the prompt, a dialog's autofocus) and a modal or the
+  // round results appearing all exit pointer lock; Esc is the browser's own release.
+  useEffect(() => {
+    const release = () => {
+      if (document.pointerLockElement) document.exitPointerLock();
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (!document.pointerLockElement) return;
+      const canvas = document.querySelector("[data-testid=world-canvas]");
+      if (e.target !== canvas) release();
+    };
+    document.addEventListener("focusin", onFocusIn);
+    const MODAL = '[aria-modal="true"], [role="alertdialog"], [data-testid="results"], .sheet';
+    let had = !!document.querySelector(MODAL);
+    const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+      const has = !!document.querySelector(MODAL);
+      if (has && !had) release();
+      had = has;
+    });
+    mo?.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      mo?.disconnect();
+    };
+  }, []);
+  useEffect(() => {
+    if ((hud.panel || !hud.promptCollapsed) && document.pointerLockElement) document.exitPointerLock();
+  }, [hud.panel, hud.promptCollapsed]);
+  // One-time hint the first time the mouse is captured.
+  const [escHint, setEscHint] = useState(false);
+  useEffect(() => {
+    if (!hud.pointerLocked || settingsStore.get().lockHintSeen) return;
+    setEscHint(true);
+    updateSettings({ lockHintSeen: true });
+    const t = setTimeout(() => setEscHint(false), 5000);
+    return () => clearTimeout(t);
+  }, [hud.pointerLocked]);
+  useEffect(() => {
+    if (!hud.pointerLocked) setEscHint(false);
+  }, [hud.pointerLocked]);
+
+  // Any pointer press drops focus from a skip link, so a mouse user never sees one or has one in the way.
+  useEffect(() => {
+    const onDown = () => blurSkipLink();
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, []);
   useEffect(() => {
     const canvas = document.querySelector<HTMLElement>("[data-testid=world-canvas]");
     if (!canvas) return;
@@ -330,7 +388,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
   if (hud.hudHidden)
     return (
       <div className="hud hud--hidden">
-        <span className="sr-only" tabIndex={0} data-world-stop onFocus={focusWorld} />
+        <span className="sr-only world-tab-stop" tabIndex={0} data-world-stop onFocus={focusWorld} />
         <Button size="sm" className="hud-show" onClick={() => set((s) => ({ ...s, hudHidden: false }))}>
           Show HUD (H)
         </Button>
@@ -356,11 +414,16 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
             Click the world to look around again
           </div>
         )}
+        {escHint && hud.mode === "play" && hud.pointerLocked && (
+          <div className="lock-pill" role="status" data-testid="esc-hint">
+            Move the mouse to look around · Esc to release the mouse
+          </div>
+        )}
       </div>
       <PartyGroup ctx={ctx} set={set} mode={hud.mode} sheetOpen={!!hud.panel} />
       {hud.mode === "build" && <Feed hud={hud} set={set} agentRows={<AgentFeedRows rows={agentRows.slice(0, 3)} />} />}
       {/* The canvas sits first in the page (WorldScreen); this stop puts it here in the Tab order. */}
-      <span className="sr-only" tabIndex={0} data-world-stop onFocus={focusWorld} data-testid="world-tab-stop" />
+      <span className="sr-only world-tab-stop" tabIndex={0} data-world-stop onFocus={focusWorld} data-testid="world-tab-stop" />
       {agent && <AgentWorldLayer ctx={ctx} agent={agent} />}
       {hud.mode === "build" && <ToolRail ctx={ctx} hud={hud} gizmoMode={gizmo.mode} set={set} />}
       <Conversation ctx={ctx} hud={hud} set={set} promptRef={promptRef} onSent={setLastContext} />
@@ -1371,7 +1434,7 @@ function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void })
       <SoundSettings /> {/* gameplay audio (src/audio) */}
       <h3 className="subhead">Controls</h3>
       <Slider label="Look sensitivity" value={s.lookSensitivity} min={0.3} max={2.5} step={0.1} onChange={(v) => updateSettings({ lookSensitivity: v })} format={(v) => `${v.toFixed(1)}x`} />
-      <Switch label="Invert look up and down" checked={s.invertY} onChange={(v) => updateSettings({ invertY: v })} />
+      <Switch label="Invert vertical look" checked={s.invertY} onChange={(v) => updateSettings({ invertY: v })} />
       <Switch label="Left-handed touch layout" checked={s.leftHanded} onChange={(v) => updateSettings({ leftHanded: v })} />
       <h3 className="subhead">Graphics</h3>
       <Segmented

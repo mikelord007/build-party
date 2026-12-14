@@ -31,6 +31,14 @@ export interface PublicJob {
   timings: { createdAt: number; startedAt?: number; endedAt?: number; statusAt: number };
   /** Applied, but its alternatives are still open (waiting for the creator's pick). Absent from older servers. */
   awaitingChoice?: boolean;
+  /** Where the server resolved the build to go (first progress event onwards). Absent from older servers. */
+  placement?: JobPlacement | null;
+}
+
+/** The server's resolved placement for a new build: ground position and the footprint it reserves. */
+export interface JobPlacement {
+  position: number[];
+  bounds: Box | null;
 }
 
 export interface PlanStepView {

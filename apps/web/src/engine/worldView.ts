@@ -439,7 +439,9 @@ class WorldViewImpl {
 
     this.input = new InputController(this.canvas, {
       command: (cmd, e) => this.onCommand(cmd, e),
-      look: (dx, dy) => this.cam.look(dx * 0.22, dy * 0.18),
+      // Third-person action convention: mouse right turns the view right (yaw decreases: protocol
+      // yaw 90 faces +X, the left of +Z), mouse up looks up (pitch decreases).
+      look: (dx, dy) => this.cam.look(-dx * 0.22, dy * 0.18),
       zoom: (f) => this.cam.zoom(f),
       click: (p) => this.onClick(p),
       dragStart: (p) => this.onDragStart(p),
@@ -669,6 +671,45 @@ class WorldViewImpl {
 
   // ------------------------------------------------------------------------------------- frame
 
+  /** Avatar facing in Play (null = follow the camera). */
+  private facingYaw: number | null = null;
+
+  /**
+   * Play on foot (not riding, not flying): movement is camera-relative (W = away from the camera)
+   * and the avatar turns to face where it walks, like a third-person action game. The simulation
+   * faces the avatar along the input yaw, so the sent yaw is the (smoothly turning) facing and the
+   * move vector is re-expressed in that frame, keeping the walk direction exact while it turns.
+   * Build, flight and mounts keep the camera-facing input (mount steering uses move[0]).
+   */
+  private facingInput(move: [number, number], dt: number): { move: [number, number]; yawDeg: number } {
+    const camYaw = this.cam.yaw;
+    const riding = this.opts.players.riding?.() ?? null;
+    if (this.mode !== "play" || this.flying || riding) {
+      this.facingYaw = null;
+      return { move, yawDeg: wrapDeg(camYaw) };
+    }
+    if (this.facingYaw === null) this.facingYaw = this.opts.players.local(1).yawDeg;
+    const [mx, mz] = move;
+    const mag = Math.min(1, Math.hypot(mx, mz));
+    if (mag < 1e-3) return { move: [0, 0], yawDeg: wrapDeg(this.facingYaw) };
+    const c = (camYaw * Math.PI) / 180;
+    // World XZ direction: forward (sin, cos) and right (-cos, sin) of the camera yaw.
+    const wx = mz * Math.sin(c) - mx * Math.cos(c);
+    const wz = mz * Math.cos(c) + mx * Math.sin(c);
+    const want = (Math.atan2(wx, wz) * 180) / Math.PI;
+    let d = (want - this.facingYaw) % 360;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    const maxTurn = this.motionScale === 0 ? 360 : 720 * dt;
+    this.facingYaw = wrapDeg(this.facingYaw + Math.max(-maxTurn, Math.min(maxTurn, d)));
+    const f = (this.facingYaw * Math.PI) / 180;
+    // Same world vector in the facing frame: forward = w . fwd(f), strafe = w . right(f).
+    const fwd = wx * Math.sin(f) + wz * Math.cos(f);
+    const strafe = -wx * Math.cos(f) + wz * Math.sin(f);
+    const l = Math.hypot(fwd, strafe) || 1;
+    return { move: [(strafe / l) * mag, (fwd / l) * mag], yawDeg: this.facingYaw };
+  }
+
   private frame(dt: number): void {
     if (this.disposed || !this.app || !this.cameraEntity) return;
     const t0 = performance.now();
@@ -685,7 +726,8 @@ class WorldViewImpl {
       this.acc -= step;
       steps++;
       const m = this.input?.movement() ?? { move: [0, 0] as [number, number], jump: false, sprint: false, flyUp: false, flyDown: false, interact: false };
-      this.opts.input.send({ seq: this.seq++, dt: step, move: m.move, yawDeg: wrapDeg(this.cam.yaw), jump: m.jump, sprint: m.sprint, flyUp: m.flyUp, flyDown: m.flyDown, interact: m.interact });
+      const { move, yawDeg } = this.facingInput(m.move, step);
+      this.opts.input.send({ seq: this.seq++, dt: step, move, yawDeg, jump: m.jump, sprint: m.sprint, flyUp: m.flyUp, flyDown: m.flyDown, interact: m.interact });
     }
     if (this.acc > step) this.acc = step;
     const pose = this.opts.players.local(this.acc / step);
@@ -1107,7 +1149,11 @@ class WorldViewImpl {
     }
     else if (p.pointerType === "touch" && (this.tool === "select" || this.mode === "play")) {
       // Spec 6.10: a one-finger drag that is not a tool gesture looks around.
-      if (this.touchLookLast) this.cam.look((p.x - this.touchLookLast.x) * 0.3, (p.y - this.touchLookLast.y) * 0.22);
+      // Drag right looks right, like the mouse (see the `look` handler).
+      if (this.touchLookLast) {
+        const sens = this.input?.sensitivity ?? 1, inv = this.input?.invertY ? -1 : 1;
+        this.cam.look(-(p.x - this.touchLookLast.x) * 0.3 * sens, (p.y - this.touchLookLast.y) * 0.22 * sens * inv);
+      }
       this.touchLookLast = { x: p.x, y: p.y };
     }
   }

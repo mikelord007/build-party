@@ -35,6 +35,8 @@ export interface JobModel {
    */
   scopedChecks: { stepId: string; note: string | null }[];
   focus: Box | null;
+  /** The server's resolved placement footprint (`placement.bounds`, or a box around `placement.position`). */
+  placement: Box | null;
   focusIds: string[];
   preview: { reasons: string[]; affected: { id: string; name: string }[]; bounds: Box | null; ghostIds: string[] } | null;
   question: string | null;
@@ -91,6 +93,7 @@ export function emptyModel(jobId: string, creatorId: string, mine: boolean, now 
     failedSteps: [],
     scopedChecks: [],
     focus: null,
+    placement: null,
     focusIds: [],
     preview: null,
     question: null,
@@ -213,6 +216,21 @@ const boxOf = (v: unknown): Box | null => {
   return b && Array.isArray(b.min) && Array.isArray(b.max) && b.min.length === 3 && b.max.length === 3 ? { min: b.min as number[], max: b.max as number[] } : null;
 };
 
+/** A `placement { position, bounds }` from a job view or event: its bounds, else a 6 m box at its position. */
+export function placementBoxOf(v: unknown): Box | null {
+  if (!v || typeof v !== "object") return null;
+  const pl = v as { position?: unknown; bounds?: unknown };
+  const b = boxOf(pl.bounds);
+  if (b && [...b.min, ...b.max].every((n) => typeof n === "number" && Number.isFinite(n))) return b;
+  const pos = pl.position;
+  if (Array.isArray(pos) && pos.length >= 2 && pos.every((n) => typeof n === "number" && Number.isFinite(n))) {
+    // [x, z] or [x, y, z]
+    const [x, y, z] = pos.length === 2 ? [pos[0] as number, 0, pos[1] as number] : [pos[0] as number, pos[1] as number, pos[2] as number];
+    return { min: [x - 3, y - 1, z - 3], max: [x + 3, y + 6, z + 3] };
+  }
+  return null;
+}
+
 /** Merge a job view from the REST API (own or public). */
 export function applyView(m: JobModel, v: PublicJob | OwnJob): JobModel {
   const own = "prompt" in v ? (v as OwnJob) : null;
@@ -227,6 +245,8 @@ export function applyView(m: JobModel, v: PublicJob | OwnJob): JobModel {
     updatedAt: Date.now(),
   };
   if (typeof v.awaitingChoice === "boolean") next.awaitingChoice = v.awaitingChoice;
+  const placed = placementBoxOf(v.placement);
+  if (placed) next.placement = placed;
   if (!own) return next;
   next.own = own;
   next.steps = own.steps ?? next.steps;
@@ -283,6 +303,9 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
   const p = e.payload;
   const next: JobModel = { ...m, events: [...m.events, e].slice(-300), lastEventId: e.id > 0 ? e.id : m.lastEventId, updatedAt: Date.now() };
   const stepId = typeof p["stepId"] === "string" ? (p["stepId"] as string) : "";
+  // The server's resolved placement can ride on any progress event (first one onwards).
+  const placed = placementBoxOf(p["placement"]);
+  if (placed) next.placement = placed;
   switch (e.kind) {
     case "status": {
       if (typeof p["status"] === "string") next.status = p["status"] as JobStatus;
@@ -378,6 +401,13 @@ export function uiState(m: JobModel): JobUiState {
   return m.status;
 }
 
+/** Submitted but nothing measurable yet: queued or planning with no active step or work label. */
+export function isThinking(m: JobModel): boolean {
+  if (m.stopping || m.waiting || uiState(m) === "needs-input") return false;
+  if (m.status !== "queued" && m.status !== "planning") return false;
+  return !m.steps.some((s) => s.status === "active" || s.status === "done");
+}
+
 /**
  * What the job is doing right now, in the server's words: a waiting label, the live `work` label of
  * the active step, the active step's own label, or the status word.
@@ -393,9 +423,8 @@ export function currentLabel(m: JobModel): string {
   if (active) return active.label;
   switch (m.status) {
     case "queued":
-      return "Waiting to start";
     case "planning":
-      return "Thinking";
+      return "Your agent is thinking…";
     case "generating":
       return m.steps.length ? `${m.steps.filter((s) => s.status === "done").length} of ${m.steps.length} steps done` : "Building";
     case "validating":
@@ -411,8 +440,34 @@ export function currentLabel(m: JobModel): string {
     case "cancelled":
       return "Cancelled";
     case "conflict":
-      return "Someone changed that place first";
+      return conflictInfo(m)?.applied === "onTop" ? "Added" : "Someone changed that place first";
   }
+}
+
+/**
+ * What a commit conflict did to this job (the `conflict` event: `report` + `committedOperationIds`).
+ * - `none`: someone changed the same thing first, nothing of this job was applied (status `conflict`).
+ * - `partial`: some steps were applied before the conflict stopped the rest.
+ * - `onTop`: the job went on (automatic rebuild / rebase) and was applied after the other change.
+ * `by` / `byAgent`: who made the other change (first conflicting value's author), `ids`: what it touched.
+ */
+export interface ConflictInfo {
+  applied: "none" | "partial" | "onTop";
+  by: string | null;
+  byAgent: boolean;
+  ids: string[];
+}
+
+export function conflictInfo(m: Pick<JobModel, "status" | "conflict" | "done" | "own">): ConflictInfo | null {
+  const c = m.conflict;
+  if (m.status !== "conflict" && !(m.status === "applied" && c)) return null;
+  const report = (c?.["report"] ?? null) as { changes?: unknown[]; reads?: unknown[] } | null;
+  const all = [...(Array.isArray(report?.changes) ? report.changes : []), ...(Array.isArray(report?.reads) ? report.reads : [])] as { class?: string; id?: string; currentAuthor?: { userId?: string; via?: string } | null; occupants?: string[] }[];
+  const hit = all.find((x) => x.class === "conflict:value" && x.currentAuthor?.userId);
+  const ids = [...new Set(all.flatMap((x) => (x.class?.startsWith("conflict:") ? [...(x.id ? [x.id] : []), ...(x.occupants ?? [])] : [])))];
+  const committed = Array.isArray(c?.["committedOperationIds"]) ? (c["committedOperationIds"] as unknown[]).length : 0;
+  const applied: ConflictInfo["applied"] = m.status === "applied" || m.done || (m.own?.appliedRevision ?? null) !== null ? "onTop" : committed > 0 ? "partial" : "none";
+  return { applied, by: hit?.currentAuthor?.userId ?? null, byAgent: hit?.currentAuthor?.via === "agent", ids };
 }
 
 /** Where `currentLabel` came from: server text (step / work / waiting) or the fixed status vocabulary. */

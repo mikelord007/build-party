@@ -172,7 +172,8 @@ export function errorCopy(e: unknown): string {
   const kind = e instanceof ApiError ? e.kind : "server";
   switch (kind) {
     case "offline":
-      return "You're offline. Try again when you're back.";
+      // A status means something answered for the server (a tunnel's offline page): it is down, not you.
+      return (e as ApiError).status !== null || (typeof navigator !== "undefined" && navigator.onLine !== false) ? "We can't reach Build Party right now. It may be taking a nap; try again in a little while." : "You're offline. Try again when you're back.";
     case "unauthorised":
       return "Your session ended. Join again to keep going.";
     case "forbidden":
@@ -456,7 +457,22 @@ export class HttpApiClient implements ApiClient {
   }
 }
 
+/**
+ * True when an error response did not come from the Build Party API itself: a tunnel or proxy
+ * answering for a server that is down (ngrok's offline page is a 404 `text/html` with an
+ * `ngrok-error-code` header), a gateway error (502/504; a 503 counts unless our API sent it as JSON,
+ * e.g. "AI provider not configured"), or any reply that isn't JSON. Those mean "the server can't be
+ * reached" (an outage), never "you lost access".
+ */
+export function isUnreachableResponse(res: Response): boolean {
+  if (res.headers.get("ngrok-error-code")) return true;
+  if (res.status === 502 || res.status === 504) return true;
+  const type = (res.headers.get("Content-Type") ?? "").toLowerCase();
+  return !type.includes("json");
+}
+
 async function errorOf(res: Response): Promise<ApiError> {
+  if (isUnreachableResponse(res)) return new ApiError("offline", "the Build Party server can't be reached", res.status);
   let code: string | undefined;
   let message = res.statusText;
   try {
@@ -464,7 +480,8 @@ async function errorOf(res: Response): Promise<ApiError> {
     code = j.error?.code ?? j.code;
     message = j.error?.message ?? j.message ?? message;
   } catch {
-    /* not json */
+    // Claimed JSON but isn't: not our API answering.
+    return new ApiError("offline", "the Build Party server can't be reached", res.status);
   }
   const retry = Number(res.headers.get("Retry-After"));
   return new ApiError(statusToKind(res.status, code), message, res.status, Number.isFinite(retry) && retry > 0 ? retry : null, code ?? null);

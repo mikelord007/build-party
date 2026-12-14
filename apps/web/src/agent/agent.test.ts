@@ -38,10 +38,11 @@ describe("targetArea / sanitiseBox", () => {
     expect(b.min[0]).toBeLessThan(10);
     expect(b.max[0]).toBeGreaterThan(10);
   });
-  it("falls back to ahead of the player", () => {
+  it("falls back to ahead of the player, never on the player", () => {
     const b = targetArea({ ...base, hit: null }, () => null)!;
-    expect(b.min[2]).toBeLessThan(5);
-    expect(b.max[2]).toBeGreaterThan(5);
+    // Player at z 2 facing +Z: half footprint (3) + 6 m ahead -> centre z 11.
+    expect(b.min[2]).toBeGreaterThan(2);
+    expect(b.max[2]).toBeGreaterThan(11);
   });
   it("produces a valid AABB or null", () => {
     expect(sanitiseBox({ min: [2, 2, 2], max: [1, 1, 1] })).toEqual({ min: [1, 1, 1], max: [2, 2, 2] });

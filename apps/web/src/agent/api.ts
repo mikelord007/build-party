@@ -2,6 +2,7 @@
  * HTTP client for the agent job API (same origin, session cookie). Errors keep the server's code and
  * `details.reason` so the UI can say exactly why a prompt was refused (spec 0.2, 4.8).
  */
+import { isUnreachableResponse } from "../lib/api";
 import type { AgentEvent, AgentUsage, OwnJob, PublicJob, ReferenceImage, SubmitRequest, ThreadMessage } from "./types";
 
 export type AgentErrorKind = "offline" | "rateLimited" | "forbidden" | "notConfigured" | "notFound" | "conflict" | "invalid" | "server";
@@ -97,6 +98,7 @@ export class AgentApi {
     } catch {
       throw new AgentApiError("offline", "network unavailable", null, null, null, null, null);
     }
+    if (!res.ok && isUnreachableResponse(res)) throw new AgentApiError("offline", "the Build Party server can't be reached", res.status, null, null, null, null);
     let json: unknown = null;
     try {
       json = await res.json();

@@ -14,7 +14,12 @@ should happen. Use the live demo (https://build-party.vercel.app) or `npx pnpm@1
 
 ## B. Agents and co-creation
 
-7. Select a tower, open the conversation, ask "Paint this one" when two towers could match → numbered tags appear on the candidates; clicking one answers the question, the job applies, the card closes.
+7. Clarifying question with numbered tags:
+   1. In Build mode, ask your agent "build a small stone tower", wait until it is added, then ask "build another small stone tower over there" (or mark a spot a few metres away first) so there are two towers side by side.
+   2. Click empty ground so that nothing is selected (no object chip above the prompt).
+   3. Ask "paint the tower blue". The agent can't tell which tower you mean, so its card asks which one.
+   4. Expected: a tag "1" appears over one tower and a tag "2" over the other.
+   5. Click one of the tags → that answers the question; only that tower turns blue, the job card shows it as added and the question card closes.
 8. Four people each give their agent a different job at once → all four finish; nobody sees anyone else's prompt text; each card shows its own steps.
 9. Put someone else's object on the castle approach, then let a forest job finish → its card says "The castle entrance is blocked by …, but not by what I just added", with no ids or coordinates.
 10. Make a job fail (ask for something off the island edge) → one short plain sentence, shown once; no coordinates, no "Fixed it" line.
@@ -93,3 +98,17 @@ should happen. Use the live demo (https://build-party.vercel.app) or `npx pnpm@1
 57. Open the history compare, alternatives, publish dialog and a clarification card at 320 px width → nothing cut off, no sideways scroll.
 58. On Home, create "Pirate cove at night with a rope bridge, palm trees and a go-kart race." → planned by Claude (no Template label): night sky, ships, bridge, palms, a kart track with a race.
 59. With the AI unavailable (or AI_PROVIDER=fixture), create "Fairground with a carousel", "Robot town with a rocket base", "Coral reef under the sea", "A farm harvest race" → each world matches its prompt (carousel/ferris wheel; spaceship + robots; submarine + coral; farm + race), not a castle; if the model failed, the job card says "The AI planner had a problem, so this world was built from a template." with no error text.
+
+## J. Playtest fixes (Dec 2026, web client; typechecked and unit-tested only, not run in a browser)
+
+60. Build/Play switch: in a world, click "Play" then "Build" with the mouse several times, also right after clicking the world → the switch always responds; no "Skip to game" / "Skip to prompt" text ever appears for mouse use. Then reload, press Tab once → "Skip to game" appears below the top bar; Tab again → "Skip to prompt"; press Enter → the prompt opens and the skip link disappears. On Home, Tab once shows "Skip to prompt"; clicking anywhere hides it.
+61. Server down: in a shared world, stop the server (or the ngrok tunnel) → within ~10 s the banner says "Build Party is taking a nap…", never "You no longer have access to this world"; it keeps retrying; start the server again → the world reconnects by itself and the banner goes away.
+62. Real access loss still shows: as the owner remove a guest from the world → the guest sees "You were removed from this world."
+63. Mouse direction: in Build, hold the right mouse button and drag right → the view turns right (the world slides left); drag up → you look up. Settings → "Invert vertical look" on → dragging up now looks down; "Look sensitivity" changes the speed; both survive a reload.
+64. Play mouse-look: switch to Play, click the world → the pointer disappears and a hint "Move the mouse to look around · Esc to release the mouse" shows once (not again after a reload). Moving the mouse turns the camera without holding a button; looking up/down stops at sensible limits; scroll zooms. Press W → you walk away from the camera; A/D/S → you walk left/right/towards the camera and the avatar turns to face where it walks; release keys → the avatar keeps facing that way. Esc → pointer comes back and the HUD buttons work. While captured, press Enter (prompt) or Tab, or finish a round (results) → the pointer is released automatically.
+65. Touch (phone): one-finger drag right on the world → the view turns right (same as the mouse).
+66. Agent placeholder: stand still, face open ground, ask "build a small hut" → the dashed work area / placeholder appears several metres in front of you, not around your avatar, and the finished hut lands where the placeholder was (if the server sends a placement, the placeholder jumps to exactly that spot).
+67. Loading agents: on Home create a world from a prompt → in the world the feed shows "Waking up your agents…" with a sliding bar, then "Planning your world…", until the first job appears and its piece list replaces it. Asking your agent anything shows "Your agent is thinking…" with a sliding bar until the first step starts.
+68. Loading screen: open a world alone → lines rotate between "Opening your world…", "Unpacking the island…", "Shaping the hills…", "Placing N things…" (and "Waking up your agents…" right after creating from a prompt); nothing mentions friends. Open it while someone else is in it → "Opening the door for your friends…" may appear.
+69. Terrain brush: in a shared world at 1280×720 and at 900 px wide, open the tool rail's terrain brush ("Shape the ground") → the whole popover is visible to the left of the rail, no horizontal scrollbar; Raise/Lower/Flatten/Smooth/Paint tabs wrap if needed; the Size slider, Ground select and "Shape the ground" button fill the popover width. The colour popover on the selection actions column also fits.
+70. Conflict wording: two people each select the same tree and ask their agents "make it 1.5× bigger" one right after the other → the second card never says "Two versions". If the second one was not applied it reads "<name>'s agent changed this <tree> just before yours, so yours wasn't applied. Retry to apply it now." with a Retry button (state "Not applied"); if it was applied after all it reads "…Yours was applied on top." with "Show me" and no Retry.

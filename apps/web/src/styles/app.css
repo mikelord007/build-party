@@ -1893,6 +1893,20 @@ html[data-reduced-motion="true"] .typewriter__caret {
   position: relative;
   display: inline-flex;
 }
+/*
+ * Tool-rail popovers open to the left of the rail. Each rail group is its own stacking context
+ * (glass backdrop), so the group holding an open popover is raised above its siblings (the
+ * selection-actions column sits beside the tools on short screens and used to cover the popover),
+ * and no popover may be wider than the room left of the rail.
+ */
+.hud-tools > :has(.popover) {
+  z-index: 2;
+}
+.hud-tools .popover {
+  box-sizing: border-box;
+  max-width: min(360px, calc(100vw - var(--hud-rail-w, 72px) - 32px));
+  overflow-x: hidden;
+}
 .swatch-pop {
   right: calc(100% + 8px);
   top: 0;
@@ -3547,19 +3561,33 @@ button.account {
   gap: var(--space-2);
 }
 
-/* Skip links (experience.md 11.3): first in the Tab order, hidden until focused. */
-.skip-links {
+/* Skip links (experience.md 11.3): first in the Tab order, invisible and inert until keyboard-focused.
+   Hidden links are clipped to 1px off-screen with no pointer events, so they can never sit over the top
+   bar (the Build/Play switch) for mouse users. When shown (keyboard focus only) they drop below the top
+   bar, and they hide again as soon as they lose focus. */
+.skip-links,
+.hud > .skip-links {
   position: absolute;
-  top: calc(var(--space-2) + env(safe-area-inset-top));
+  top: calc(var(--space-2) + 64px + env(safe-area-inset-top));
   left: 50%;
-  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  overflow: visible;
   display: flex;
-  gap: var(--space-2);
+  justify-content: center;
   z-index: var(--z-system);
   pointer-events: none;
 }
-.skip-link {
+.skip-link,
+.hud .skip-link {
   position: absolute;
+  left: -10000px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   opacity: 0;
   pointer-events: none;
   white-space: nowrap;
@@ -3577,13 +3605,25 @@ button.account {
   align-items: center;
   cursor: pointer;
 }
-.skip-link:focus,
-.skip-link:focus-visible {
-  position: static;
+.skip-link:focus-visible,
+.hud .skip-link:focus-visible {
+  left: auto;
+  transform: translateX(-50%);
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
   opacity: 1;
   pointer-events: auto;
   outline: none;
   box-shadow: var(--shadow-2), var(--focus-ring);
+}
+
+/* The invisible Tab stop that hands focus to the canvas: never a pointer target. */
+.world-tab-stop,
+.hud > .world-tab-stop {
+  pointer-events: none;
 }
 
 /* Home: How it works / Safety / Privacy (footer targets). */

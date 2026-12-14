@@ -40,6 +40,9 @@ export function unionBoxes(boxes: readonly Box[]): Box | null {
  * selected objects, or a few metres in front of the avatar. Used for the in-world work area until
  * the job reports real bounds (`focus` / `preview` events).
  */
+/** Half footprint assumed for a build before the server reports where it goes. */
+const PLACEHOLDER_HALF = 3;
+
 export function targetArea(sel: Readonly<SelectionContext>, boundsOf: (id: string) => Box | null): Box | null {
   if (sel.paintedRegion) {
     const b = sel.paintedRegion.bounds;
@@ -52,9 +55,12 @@ export function targetArea(sel: Readonly<SelectionContext>, boundsOf: (id: strin
   const u = unionBoxes(boxes);
   if (u) return { min: u.min.map((v, i) => (i === 1 ? v : v - 1)), max: u.max.map((v, i) => (i === 1 ? v : v + 1)) };
   if (sel.player) {
+    // The server's rule for an implicit "here": the build's centre goes half its footprint + 6 m
+    // along the avatar's facing. The footprint is unknown until the plan, so assume a 6 m one: the
+    // placeholder then sits in front of the avatar (9 m out, 6 m wide), never on top of it.
     const yaw = (sel.player.facingYawDeg * Math.PI) / 180;
-    const ahead = [sel.player.position[0] + Math.sin(yaw) * 3, sel.player.position[1], sel.player.position[2] + Math.cos(yaw) * 3];
-    return boxAround(ahead, 4);
+    const ahead = [sel.player.position[0] + Math.sin(yaw) * (PLACEHOLDER_HALF + 6), sel.player.position[1], sel.player.position[2] + Math.cos(yaw) * (PLACEHOLDER_HALF + 6)];
+    return boxAround(ahead, PLACEHOLDER_HALF);
   }
   return null;
 }
