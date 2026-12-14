@@ -419,6 +419,29 @@ test("refresh keeps identity and world", async () => {
   await expectConverged([A.page, B.page]);
 });
 
+test("undo survives a refresh: B recolours, reloads, and undoes from the server's history", async () => {
+  await B.page.keyboard.press("Escape");
+  await clickEntity(B.page, T2);
+  const before = (await entity(B.page, T2))!.colour;
+  await recolourSelection(B.page, "Roof blue");
+  await expect.poll(async () => (await entity(B.page, T2))!.colour, { timeout: 10_000 }).not.toBe(before);
+  const painted = (await entity(B.page, T2))!.colour;
+  await expectConverged([A.page, B.page]);
+
+  await B.page.reload();
+  await waitLive(B.page);
+  expect((await entity(B.page, T2))!.colour, "the edit is still there after the refresh").toBe(painted);
+  // The undo stack comes from the server (world.snapshot.undo), not from this tab's memory.
+  const undo = B.page.getByTestId("undo");
+  await expect(undo).not.toHaveAttribute("aria-disabled", "true", { timeout: 15_000 });
+  await expect(undo).toHaveAttribute("aria-label", /^Undo: /);
+  await undo.click();
+  await expect.poll(async () => (await entity(B.page, T2))!.colour, { timeout: 10_000 }).toBe(before);
+  await expect.poll(async () => (await entity(A.page, T2))!.colour, { timeout: 10_000 }).toBe(before);
+  await expect(B.page.getByTestId("redo")).not.toHaveAttribute("aria-disabled", "true");
+  await expectConverged([A.page, B.page]);
+});
+
 test("roles: owner downgrades B live; B's editing UI goes away and raw edits are refused", async () => {
   await expect(B.page.getByTestId("undo")).toBeVisible();
   await A.page.getByTestId("share").click();

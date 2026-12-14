@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SaveDto } from "@buildparty/protocol";
 import type { RevisionRow } from "../branching/api";
-import { authorLine, buildTimeline, collapseSmall, dayLabel, filterTimeline, groupByDay, playerLabel, suggestSaveName } from "./timeline";
+import { authorLine, buildTimeline, viaAgentOf, collapseSmall, dayLabel, filterTimeline, groupByDay, playerLabel, suggestSaveName } from "./timeline";
 
 const T0 = Date.parse("2026-12-14T12:00:00Z");
 
@@ -115,5 +115,15 @@ describe("player-facing labels", () => {
     expect(playerLabel("Restored revision 3")).toBe("Restored version 3");
     expect(playerLabel("Starter island (generated)")).toBe("Starter island");
     expect(playerLabel("Build a castle")).toBe("Build a castle");
+  });
+});
+
+describe("revision via", () => {
+  it("uses the server's via, falling back to the label on older servers", () => {
+    expect(viaAgentOf({ via: "agent", author: null, label: "Built a tower" })).toBe(true);
+    expect(viaAgentOf({ via: "human", author: null, label: "Agent: built a tower" })).toBe(false);
+    expect(viaAgentOf({ author: { userId: "u", displayName: "M", colour: "#FFFFFF", via: "agent" }, label: "x" })).toBe(true);
+    expect(viaAgentOf({ author: null, label: "Agent: built a tower" })).toBe(true);
+    expect(viaAgentOf({ author: null, label: "Moved a tree" })).toBe(false);
   });
 });

@@ -50,12 +50,17 @@ function PlayLayerInner({ ctx, client }: { ctx: WorldCtx; client: GameplayClient
   const world = ctx.session.world.worldState;
   const stage = ps.round.stage;
   const inRound = stage === "countdown" || stage === "active";
-  const liveObjective = useMemo(() => objectiveOf(world, ps.round.mode || undefined), [world, ps.round.mode]);
+  // The rules the room's round actually uses (`round.rules`); the document may hold changes queued
+  // for the next round, which a late joiner must not see as the current objective.
+  const activeRules = ps.roundRules?.rules ?? null;
+  const liveObjective = useMemo(() => objectiveOf(activeRules ? { ...world, rules: activeRules } : world, ps.round.mode || ps.env?.mode || undefined), [world, activeRules, ps.round.mode, ps.env?.mode]);
   // A running round keeps the rules it started with (mid-round rule edits are queued server-side):
-  // freeze the objective per round id until the world returns to the lobby.
-  const frozen = useRef<{ roundId: string; o: typeof liveObjective } | null>(null);
+  // freeze the objective per round id until the world returns to the lobby. Re-freeze once the
+  // server's `round.rules` arrives (a late joiner's first frame may only have the document's).
+  const frozen = useRef<{ key: string; o: typeof liveObjective } | null>(null);
+  const freezeKey = `${ps.round.roundId}|${activeRules ? "round" : "doc"}`;
   if (stage === "lobby") frozen.current = null;
-  else if (!frozen.current || frozen.current.roundId !== ps.round.roundId) frozen.current = { roundId: ps.round.roundId, o: liveObjective };
+  else if (!frozen.current || frozen.current.key !== freezeKey) frozen.current = { key: freezeKey, o: liveObjective };
   const objective = frozen.current?.o ?? liveObjective;
 
   useEffect(() => {
@@ -286,10 +291,10 @@ function FullScore({ client, ps, onClose }: { client: GameplayClient; ps: PlaySt
 
 function RoundPanel({ client, ps, ctx, canStart, isOwner, objective, mode }: { client: GameplayClient; ps: PlayState; ctx: WorldCtx; canStart: boolean; isOwner: boolean; objective: Objective; mode: "build" | "play" }) {
   const stage = ps.round.stage;
-  const rules = ctx.session.world.worldState.rules;
+  const rules = ps.roundRules?.rules ?? ctx.session.world.worldState.rules;
   const hasGame = rules.mode !== "sandbox" || rules.winCondition.kind !== "none";
   const locked = ps.round.hostLocked;
-  const queued = ps.round.queuedChanges > 0 && (stage === "countdown" || stage === "active");
+  const queued = (ps.round.queuedChanges > 0 || !!ps.roundRules?.queued) && (stage === "countdown" || stage === "active");
   if (stage === "results") return null;
   if (stage === "lobby") {
     // Free play (no game rules): nothing to start, so no panel.
@@ -336,8 +341,9 @@ function RoundPanel({ client, ps, ctx, canStart, isOwner, objective, mode }: { c
   );
 }
 
+/** Who locked the round: the server's lock holder, else the owner in the roster. */
 function ownerOf(client: GameplayClient): string | null {
-  return client.roster().find((r) => r.role === "owner")?.userId ?? null;
+  return client.hostLockHolder ?? client.roster().find((r) => r.role === "owner")?.userId ?? null;
 }
 
 // ============================================================================================ results

@@ -76,7 +76,7 @@ export function jobStateLabel(j: Pick<JobView, "state" | "progress" | "pieces" |
     case "needs-input":
       return "Has a question";
     case "pick":
-      return "Pick one";
+      return "Waiting for your pick";
     case "generating":
     case "validating": {
       const k = j.steps.filter((s) => s.status === "done").length;

@@ -15,6 +15,7 @@
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LineageNodeDto, ReleaseDto } from "@buildparty/protocol";
 import { navigate } from "../lib/router";
+import { relativeTime } from "../lib/time";
 import { Button, cx } from "../ui/primitives";
 import { type LineageRow, flattenLineage, kindCopy, pathToCurrent, treeMove } from "./model";
 import { RemixDialog } from "./RemixDialog";
@@ -292,9 +293,13 @@ function NodePopover({ row, anchor, container, onClose, onOpenWorld, onOpenRelea
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Newer servers say per release whether it can be remixed (`releases[].remixAllowed`); older ones
+  // need each release's details.
+  const ext = n.releases as ReadonlyArray<LineageRelease>;
+  const known = ext.length > 0 && ext.every((r) => typeof r.remixAllowed === "boolean");
   useEffect(() => {
     let live = true;
-    const ids = n.releases.slice(0, 4).map((r) => r.releaseId);
+    const ids = known ? [] : n.releases.slice(0, 4).map((r) => r.releaseId);
     if (!ids.length) return;
     void loadBranching().then(({ branchingApi }) =>
       Promise.all(ids.map((id) => branchingApi.release(id).then((r) => [id, r] as const, () => [id, null] as const))).then((pairs) => live && setDetails(new Map(pairs))),
@@ -302,9 +307,11 @@ function NodePopover({ row, anchor, container, onClose, onOpenWorld, onOpenRelea
     return () => {
       live = false;
     };
-  }, [n]);
+  }, [n, known]);
 
   const many = n.releases.length > 1;
+  const createdAt = (n as { createdAt?: string | null }).createdAt;
+  const made = createdAt ? Date.parse(createdAt) : NaN;
   return (
     <div
       ref={ref}
@@ -322,6 +329,7 @@ function NodePopover({ row, anchor, container, onClose, onOpenWorld, onOpenRelea
       <p className="gal-lt-pop__title">{n.title}</p>
       {n.creatorName && !n.redacted && <p className="gal-lt-pop__line">by {n.creatorName}</p>}
       {n.from && <p className="gal-lt-pop__line">From version {n.from.revision}</p>}
+      {Number.isFinite(made) && <p className="gal-lt-pop__line">Made {relativeTime(made)}</p>}
       {n.redacted && <p className="gal-lt-pop__line">This world is private, so you can't open it.</p>}
       <div className="gal-lt-pop__actions">
         {n.worldId && (
@@ -334,16 +342,17 @@ function NodePopover({ row, anchor, container, onClose, onOpenWorld, onOpenRelea
             Compare
           </Button>
         )}
-        {n.releases.map((r) => {
+        {ext.map((r) => {
           const d = details.get(r.releaseId);
           const name = many ? `${r.title} (version ${r.revision})` : r.title;
+          const remixable = typeof r.remixAllowed === "boolean" ? r.remixAllowed : !!d?.remixAllowed && !d.unpublishedAt;
           return (
             <span key={r.releaseId} className="gal-lt-pop__release">
               <Button size="sm" variant="secondary" aria-label={`Play ${name}`} onClick={() => onOpenRelease(r.releaseId)} data-testid="lineage-play">
                 {many ? `Play version ${r.revision}` : "Play"}
               </Button>
-              {d?.remixAllowed && !d.unpublishedAt && (
-                <Button size="sm" aria-label={`Remix ${name}`} onClick={() => onRemix({ releaseId: r.releaseId, title: d.title, creatorName: d.creatorName })} data-testid="lineage-remix">
+              {remixable && (
+                <Button size="sm" aria-label={`Remix ${name}`} onClick={() => onRemix({ releaseId: r.releaseId, title: d?.title ?? r.title, creatorName: d?.creatorName ?? n.creatorName ?? "The creator" })} data-testid="lineage-remix">
                   Remix
                 </Button>
               )}
@@ -354,6 +363,9 @@ function NodePopover({ row, anchor, container, onClose, onOpenWorld, onOpenRelea
     </div>
   );
 }
+
+/** A lineage release; `remixAllowed` is additive (absent from older servers). */
+type LineageRelease = LineageNodeDto["releases"][number] & { remixAllowed?: boolean };
 
 // ------------------------------------------------------------------------------------ loader
 

@@ -2,7 +2,7 @@
  * Client-side shapes of the agent job API (apps/server/src/orchestrator/routes.ts). The server owns
  * them; these mirror `publicJobView` / `ownJobView` loosely (extra fields are tolerated).
  */
-import type { JobError, JobStatus, JobStep, SelectionContext } from "@buildparty/protocol";
+import type { DisplacedAvatar, JobError, JobResultBounds, JobStatus, JobStep, SelectionContext } from "@buildparty/protocol";
 
 export type Vec3 = [number, number, number];
 export interface Box {
@@ -29,6 +29,8 @@ export interface PublicJob {
   operationIds: string[];
   appliedRevision: number | null;
   timings: { createdAt: number; startedAt?: number; endedAt?: number; statusAt: number };
+  /** Applied, but its alternatives are still open (waiting for the creator's pick). Absent from older servers. */
+  awaitingChoice?: boolean;
 }
 
 export interface PlanStepView {
@@ -53,9 +55,13 @@ export interface OwnJob extends PublicJob {
   kind: string;
   waitingOn: string | null;
   plan: { reply: string; intent: string; costCategory: string; produces: string[]; successConditions: string[]; steps: PlanStepView[] } | null;
-  clarification: { question: string; answer: string | null } | null;
+  /** `candidates`: what the server thinks the question could mean (numbered tags in the world). */
+  clarification: { question: string; answer: string | null; candidates?: ClarifyCandidate[] } | null;
+  /** The alternatives set the job started (`status`: the set's status, null when unknown). Absent from older servers. */
+  alternatives?: { setId: string; status: string | null } | null;
   preview: { operationIds: string[]; ghostIds: string[]; rootIds: string[]; affected: { id: string; name: string }[]; bounds: Box | null } | null;
-  result: { roots: string[]; notes: string[]; summary: string; revision: number | null; firstVisibleMs: number | null } | null;
+  /** `bounds`: solid parts only (null when none / older servers); `displaced`: avatars moved out of the build. */
+  result: { roots: string[]; notes: string[]; summary: string; revision: number | null; firstVisibleMs: number | null; bounds?: JobResultBounds | null; displaced?: DisplacedAvatar[] } | null;
   planner: {
     source: string;
     provider: string;
@@ -67,8 +73,22 @@ export interface OwnJob extends PublicJob {
     usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; requests: number };
     fastPath: boolean;
     contextTokens: number;
-    repairs: { stepId: string; code: string; action: string; reason: string; ms: number }[];
+    repairs: { stepId: string; code: string; action: string; reason: string; ms: number; target?: string; outcome?: "pending" | "succeeded" | "failed" | "skipped" }[];
   } | null;
+  /** Job detail only (GET /jobs/:jobId): persisted work-step labels, so step history survives a refresh. */
+  workLabels?: WorkLabel[];
+}
+
+export interface WorkLabel {
+  stepId: string;
+  label: string;
+  at: string;
+}
+
+export interface ClarifyCandidate {
+  id: string;
+  label: string;
+  position: [number, number, number];
 }
 
 export function isOwnJob(j: PublicJob | OwnJob): j is OwnJob {

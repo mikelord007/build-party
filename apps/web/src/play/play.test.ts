@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_RULES, type Entity, type GameRules, createWorldState } from "@buildparty/protocol";
 import { headlineOf, isRanked, objectiveLine, objectiveOf, ordinal, progressOf, refusalCopy, sortScores, formatClock, formatRaceTime } from "./rules";
 import { type Interactable, distToBox, pickTarget, promptFor } from "./interactables";
-import { DYN, EMPTY_ROUND, readDynamic, readEnv, readRound } from "./roomView";
-import { quatYaw, yawOfQuat } from "./dynamics";
-import { lookKind } from "./mount";
+import { DYN, EMPTY_ROUND, mayControlRound, readDynamic, readEnv, readHostLock, readRound, rowAirborne, rowSpeed, withHostLock } from "./roomView";
+import { bankedRotation, bodyRotation, quatYaw, yawOfQuat } from "./dynamics";
+import { fromRow, lookKind } from "./mount";
+import { DRAGON_DEF } from "@buildparty/simulation";
 import type { ScoreView } from "./roomView";
 
 const chest = (id: string, coins?: number) => ({ id, behaviours: [{ key: "chest", enabled: true, params: coins ? { coins } : {} }] }) as unknown as Entity;
@@ -119,5 +120,57 @@ describe("dynamics helpers", () => {
     expect(lookKind("dragon")).toBe("flyer");
     expect(lookKind("kart")).toBe("vehicle");
     expect(lookKind(null)).toBeNull();
+  });
+});
+
+describe("room protocol additions", () => {
+  const map = (o: Record<string, unknown>) => ({ forEach: (fn: (v: unknown, k: string) => void) => Object.entries(o).forEach(([k, v]) => fn(v, k)) });
+
+  it("reads pitch / roll / speed and the grounded flag", () => {
+    const st = { dynamic: map({ m: { id: "m", kind: "mount", qw: 1, vx: 3, vz: 4, flags: DYN.grounded, pitch: 12, roll: -20, speed: -2.5 }, old: { id: "old", kind: "mount", qw: 1, vx: 3, vz: 4, flags: 0 } }) };
+    const rows = readDynamic(st);
+    const m = rows.get("m")!;
+    expect(m).toMatchObject({ pitch: 12, roll: -20, speed: -2.5 });
+    expect(rowSpeed(m)).toBe(2.5);
+    expect(rowAirborne(m)).toBe(false);
+    const old = rows.get("old")!;
+    expect(old.speed).toBeNull();
+    expect(rowSpeed(old)).toBe(5);
+    expect(rowAirborne({ flags: DYN.airborne })).toBe(true);
+  });
+
+  it("banks mounts around their replicated heading", () => {
+    const q = quatYaw(90);
+    expect(bankedRotation(q, 0, 0)).toBe(q);
+    const b = bankedRotation(q, 10, 25);
+    expect(yawOfQuat(b)).toBeCloseTo(90, 3);
+    bodyRotation(90, 10, 25).forEach((v, i) => expect(b[i]).toBeCloseTo(v, 9));
+  });
+
+  it("takes the mount's attitude and signed speed from the row when sent", () => {
+    const row = readDynamic({ dynamic: map({ d: { id: "d", kind: "mount", qw: 1, vz: 6, flags: DYN.airborne, pitch: 8, roll: 15, speed: 6 } }) }).get("d")!;
+    const s = fromRow(DRAGON_DEF, row, null);
+    expect(s).toMatchObject({ pitch: 8, roll: 15, speed: 6, grounded: false });
+  });
+
+  it("host lock: the server message wins and only the holder may run rounds", () => {
+    const lock = readHostLock({ locked: true, holderId: "owner1", source: "rules", changedAt: 5 })!;
+    expect(lock).toEqual({ locked: true, holderId: "owner1", source: "rules", changedAt: 5 });
+    expect(readHostLock({ nope: 1 })).toBeNull();
+    expect(withHostLock(EMPTY_ROUND, lock).hostLocked).toBe(true);
+    expect(withHostLock(EMPTY_ROUND, null)).toBe(EMPTY_ROUND);
+    expect(mayControlRound("owner", "owner1", true, "owner1")).toBe(true);
+    expect(mayControlRound("owner", "coOwner", true, "owner1")).toBe(false);
+    expect(mayControlRound("builder", "b1", true, null)).toBe(false);
+    expect(mayControlRound("owner", "o", true, null)).toBe(true);
+    expect(mayControlRound("builder", "b1", false, null)).toBe(true);
+    expect(mayControlRound("player", "p1", false, null)).toBe(false);
+  });
+
+  it("the objective follows the active round's rules, not queued document rules", () => {
+    const doc = world({ mode: "race", laps: 3 });
+    const active = { ...DEFAULT_RULES, mode: "race", laps: 1 } as GameRules;
+    expect(objectiveOf(doc).goal).toBe("Race 3 laps");
+    expect(objectiveOf({ ...doc, rules: active }).goal).toBe("Race to the finish");
   });
 });

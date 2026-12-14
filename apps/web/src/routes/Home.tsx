@@ -9,6 +9,7 @@ import { Discover } from "../gallery/Discover";
 import { MyWorlds } from "../gallery/MyWorlds";
 import { emptyWorldTitle } from "../gallery/model";
 import { CreateProgress } from "../gallery/CreateProgress";
+import type { WorldCreateStep } from "@buildparty/protocol";
 
 const HomeLook = lazy(() => import("./HomeLook"));
 
@@ -67,6 +68,9 @@ export function Home() {
   const [pendingExample, setPendingExample] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  // The server's creation steps (live over SSE, or from the JSON answer when it didn't stream).
+  const [steps, setSteps] = useState<WorldCreateStep[]>([]);
+  const [created, setCreated] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const [picked, setPicked] = useState(readPicked);
   const [lookOpen, setLookOpen] = useState(false);
@@ -113,13 +117,20 @@ export function Home() {
     if (empty ? !online || creating : !canCreate) return;
     setCreating(true);
     setCreateError(null);
+    setSteps([]);
+    setCreated(false);
     try {
       const prompt = text.trim();
-      const [{ api }, { ensurePerson }] = await Promise.all([loadApi(), loadIdentity()]);
+      const [{ api }, { ensurePerson }, { upsertStep }] = await Promise.all([loadApi(), loadIdentity(), loadErrors()]);
       const { person } = await ensurePerson(api);
       const title = empty ? emptyWorldTitle(person.name) : prompt.split(/[.:,]/)[0]!.slice(0, 80).trim() || "New world";
-      const created = await api.createWorld(empty ? { title, startEmpty: true } : { title, description: prompt.slice(0, 500), prompt: prompt.slice(0, 2000) });
-      navigate(`/w/${created.worldId}`);
+      const result = await api.createWorld(empty ? { title, startEmpty: true } : { title, description: prompt.slice(0, 500), prompt: prompt.slice(0, 2000) }, { onStep: (st) => setSteps((list) => upsertStep(list, st)) });
+      // Not streamed: show the steps the server reported with its answer (no replayed animation).
+      if (!result.streamed && result.steps?.length) setSteps(result.steps);
+      setCreated(true);
+      // A beat to see the finished list, then into the world.
+      await new Promise((r) => setTimeout(r, result.steps?.length ? 450 : 0));
+      navigate(`/w/${result.worldId}`);
     } catch (e) {
       setCreating(false);
       const { errorCopy } = await loadErrors();
@@ -186,6 +197,7 @@ export function Home() {
               onChange={(e) => {
                 setText(e.target.value);
                 setCreateError(null);
+                if (!creating) setSteps([]);
               }}
               onKeyDown={onKey}
               data-testid="home-prompt"
@@ -210,7 +222,7 @@ export function Home() {
                 {creating ? "Creating…" : "Create World"}
               </Button>
             </div>
-            {creating && <CreateProgress />}
+            {(creating || steps.length > 0) && <CreateProgress active={creating} steps={steps} finished={created} failed={!creating && !!createError} />}
             {createError && (
               <p className="inline-error" role="alert">
                 <Icon.X size={16} /> {createError}

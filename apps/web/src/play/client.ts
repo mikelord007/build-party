@@ -7,14 +7,16 @@
  * - Interaction: the nearest usable thing in front of you becomes a prompt; E / the touch Use
  *   button sends `player.interact`. Nothing is assumed locally: success shows up as server state
  *   and `game.event` cues, refusals become gentle toasts.
- * - Rounds: stage / scores / timer / host lock / queued rule changes read from the room's round
- *   summary (late joiners see the same thing); results from `round.end`; actions are
- *   `round.start` / `round.end` / `round.return` and a `rules.set` proposal for the host lock.
+ * - Rounds: stage / scores / timer / queued rule changes read from the room's round summary (late
+ *   joiners see the same thing); the rules the running round actually uses from `round.rules`
+ *   (the document may hold changes queued for the next round); the host lock from
+ *   `round.hostLock`; results from `round.end`; actions are `round.start` / `round.end` /
+ *   `round.return` and a `rules.set` proposal for the host lock.
  * - Cues for audio and VFX (`onCue`).
  *
  * One instance per NetSession (`attachGameplay`), disposed with it.
  */
-import { type ClientProposal, type GameEvent, type PlayerInput, type WorldState, createId, worldBounds, worldTransform } from "@buildparty/protocol";
+import { type ClientProposal, type GameEvent, type GameRules, type PlayerInput, type WorldState, createId, worldBounds, worldTransform } from "@buildparty/protocol";
 import type { CharacterState, MoveInput, PhysicsWorld } from "@buildparty/simulation";
 import type { EntityRuntimeState, LocalPlayerPose, RemoteAvatar, Vec3 } from "../engine/sources";
 import type { WorldView } from "../engine/worldView";
@@ -27,7 +29,7 @@ import { slotOfColour } from "../net/look";
 import { DynamicsMirror, quatYaw } from "./dynamics";
 import { type Interactable, type Prompt, interactablesOf, pickTarget, promptFor } from "./interactables";
 import { MountPredictor, defForModel, lookKind, modelOf, type MountModel } from "./mount";
-import { DYN, EMPTY_ROUND, type EnvView, type RoundView, readDynamic, readEnv, readRound } from "./roomView";
+import { EMPTY_ROUND, type EnvView, type HostLockView, type RoundView, mayControlRound, readDynamic, readEnv, readHostLock, readRound, rowAirborne, rowSpeed, withHostLock } from "./roomView";
 import { formatRaceTime, refusalCopy, sortScores } from "./rules";
 import { GameAudio } from "../audio/bridge";
 
@@ -91,9 +93,17 @@ export interface PlayState {
   passive: boolean;
   /** Bumped on live profile changes (names / colours) so name-derived UI re-renders. */
   profileRev: number;
+  /**
+   * Rules in force for the room's round (`round.rules`): `rules` = what the running round uses (in
+   * the lobby: what the next round starts with), `queued` = changes waiting for the next round.
+   * Null until the server sends it (older servers): use the document's rules then.
+   */
+  roundRules: { rules: GameRules; queued: GameRules | null; roundId: string | null } | null;
+  /** Server host lock (`round.hostLock`); null until sent (older servers: the summary flag only). */
+  hostLock: HostLockView | null;
 }
 
-const INITIAL: PlayState = { round: EMPTY_ROUND, env: null, prompt: null, riding: null, inventory: [], objective: "", results: null, hintUntil: 0, hint: "", effects: [], lastCheckpointAt: 0, clockSkew: 0, passive: false, profileRev: 0 };
+const INITIAL: PlayState = { round: EMPTY_ROUND, env: null, prompt: null, riding: null, inventory: [], objective: "", results: null, hintUntil: 0, hint: "", effects: [], lastCheckpointAt: 0, clockSkew: 0, passive: false, profileRev: 0, roundRules: null, hostLock: null };
 
 type MapLike = { forEach(fn: (v: unknown, k: string) => void): void };
 
@@ -245,7 +255,7 @@ export class GameplayClient {
     const room = this.session.conn.room;
     const st = room?.state as unknown;
     if (!st) return;
-    const round = readRound(st);
+    const round = withHostLock(readRound(st), this.state.get().hostLock);
     const env = readEnv(st);
     const rk = JSON.stringify(round);
     const ek = JSON.stringify(env);
@@ -342,6 +352,20 @@ export class GameplayClient {
       case "game.inventory": {
         const items = (payload as { items?: { item: string; count: number }[] }).items ?? [];
         this.state.set((s) => ({ ...s, inventory: items.filter((i) => i.count > 0) }));
+        return;
+      }
+      case "round.rules": {
+        const m = payload as { rules?: GameRules; queued?: GameRules | null; roundId?: string | null };
+        if (!m || typeof m.rules !== "object" || m.rules === null) return;
+        this.state.set((s) => ({ ...s, roundRules: { rules: m.rules!, queued: m.queued ?? null, roundId: m.roundId ?? null } }));
+        return;
+      }
+      case "round.hostLock": {
+        const lock = readHostLock(payload);
+        if (!lock) return;
+        this.state.set((s) => ({ ...s, hostLock: lock, round: withHostLock(s.round, lock) }));
+        // Re-read the summary on the next poll with the new lock applied.
+        this.lastRoundKey = "";
         return;
       }
       case "round.start": {
@@ -597,9 +621,19 @@ export class GameplayClient {
   // ------------------------------------------------------------------------------------- rounds
 
   private canControl(): boolean {
-    const role = this.session.role.get();
-    const locked = this.state.get().round.hostLocked;
-    return locked ? role === "owner" : role === "owner" || role === "builder";
+    const s = this.state.get();
+    return mayControlRound(this.session.role.get(), this.myUserId, s.round.hostLocked, s.hostLock?.locked ? s.hostLock.holderId : null);
+  }
+
+  /** Who holds the host lock (server `round.hostLock`), null when unlocked or unknown. */
+  get hostLockHolder(): string | null {
+    const l = this.state.get().hostLock;
+    return l?.locked ? l.holderId : null;
+  }
+
+  /** The rules the current round runs with (`round.rules`), else the document's rules. */
+  activeRules(): GameRules | null {
+    return this.state.get().roundRules?.rules ?? this.world()?.rules ?? null;
   }
 
   get mayControlRound(): boolean {
@@ -692,8 +726,8 @@ export class GameplayClient {
       model,
       kind: lookKind(model) ?? "ground",
       name,
-      speed: ms ? Math.round(Math.abs(ms.speed) * 10) / 10 : row ? Math.round(Math.hypot(row.velocity[0], row.velocity[2]) * 10) / 10 : 0,
-      airborne: ms ? !ms.grounded : row ? (row.flags & DYN.airborne) !== 0 : false,
+      speed: ms ? Math.round(Math.abs(ms.speed) * 10) / 10 : row ? Math.round(rowSpeed(row) * 10) / 10 : 0,
+      airborne: ms ? !ms.grounded : row ? rowAirborne(row) : false,
       altitude: ms ? Math.round(ms.position[1]) : 0,
     };
     const cur = this.state.get().riding;
@@ -871,6 +905,8 @@ export class GameplayClient {
     const p = this.predictor;
     return {
       round: s.round,
+      roundRules: s.roundRules ? { mode: s.roundRules.rules.mode, queued: s.roundRules.queued !== null, roundId: s.roundRules.roundId } : null,
+      hostLock: s.hostLock,
       env: s.env,
       prompt: s.prompt,
       riding: s.riding,

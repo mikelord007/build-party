@@ -12,10 +12,13 @@ import type {
   CompareDto,
   ForkResultDto,
   GalleryPage,
+  GalleryPageExt,
   ImportDto,
   LineageNodeDto,
   ReleaseDto,
+  ReleaseStateResponse,
   SaveDto,
+  WorldImportsResponse,
   WorldState,
 } from "@buildparty/protocol";
 import { RoomTicketResponse } from "@buildparty/protocol";
@@ -95,6 +98,7 @@ export function branchingErrorCopy(e: unknown, what = "That"): string {
     return est ? `This needs your OK first: it could start ${est.generations} generation${est.generations === 1 ? "" : "s"} (about $${est.estimatedUsd.toFixed(2)}).` : "This needs your OK first because it is expensive.";
   }
   if (s === 401) return "Your session ended. Open the link again to keep going.";
+  if (s === 403 && e.code === "restoreOwnerOnly") return "Only the world's owner can restore a version. You can still visit it, name it or fork it.";
   if (s === 403) return e.message && e.code !== "forbidden" ? e.message : e.message || "Your role here can't do that. Ask the owner.";
   if (s === 404) return "That isn't here any more, or it isn't shared with you.";
   if (s === 409 || s === 413 || s === 503) return e.message || `${what} didn't work this time. Try again.`;
@@ -171,7 +175,9 @@ export interface WorldSummary {
    * The world's latest picture (newest revision with a thumbnail on its default branch). Optional:
    * the server adds it to GET /api/worlds (review P0-03 / P2-11); until then tiles keep their placeholder.
    */
-  thumbnail?: { url: string } | null;
+  thumbnail?: { hash?: string; url: string } | null;
+  /** Players connected to the world's live draft room right now (additive; 0 when unknown). */
+  currentPlayers?: number;
 }
 
 export interface WorldDetail {
@@ -270,6 +276,10 @@ export class BranchingApi {
   async rejectImport(worldId: string, importId: string): Promise<ImportDto> {
     return (await this.call<{ import: ImportDto }>("POST", `/worlds/${enc(worldId)}/imports/${enc(importId)}/reject`, {})).import;
   }
+  /** Per-entity import credits of a branch (observe). */
+  async worldImports(worldId: string, branchId?: string): Promise<WorldImportsResponse> {
+    return this.call("GET", `/worlds/${enc(worldId)}/imports${branchId ? `?branchId=${enc(branchId)}` : ""}`);
+  }
   async revertImport(worldId: string, importId: string): Promise<ImportDto> {
     return (await this.call<{ import: ImportDto }>("POST", `/worlds/${enc(worldId)}/imports/${enc(importId)}/revert`, {})).import;
   }
@@ -281,6 +291,10 @@ export class BranchingApi {
   }
 
   // ---- publish / releases / gallery
+  /** Read-only (scrubbed) state of a published release (signed in; release visibility rules). */
+  releaseState(releaseId: string): Promise<ReleaseStateResponse> {
+    return this.call("GET", `/releases/${enc(releaseId)}/state`);
+  }
   async publish(worldId: string, body: { title: string; description: string; visibility: "private" | "link" | "public"; remixAllowed: boolean; revision?: number; thumbnail?: string; branchId?: string }): Promise<PublishResult> {
     return this.call("POST", `/worlds/${enc(worldId)}/releases`, body);
   }
@@ -299,7 +313,8 @@ export class BranchingApi {
   remix(releaseId: string, title?: string): Promise<ForkResultDto> {
     return this.call("POST", `/releases/${enc(releaseId)}/remix`, title ? { title } : {});
   }
-  gallery(cursor?: string | null, limit = 20): Promise<GalleryPage> {
+  /** Public gallery; works signed out (no session needed). */
+  gallery(cursor?: string | null, limit = 20): Promise<GalleryPageExt> {
     const q = new URLSearchParams({ limit: String(limit) });
     if (cursor) q.set("cursor", cursor);
     return this.call("GET", `/gallery?${q}`);

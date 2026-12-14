@@ -19,7 +19,7 @@ import { type AlternativePreview, type AlternativeSetDto, type ImportDto, type W
 import { highCostStore } from "./highCost";
 import { type VariantTraits, altHeader, differenceNames, importableRoots, openSets, setProgress, styleOf, tileOf, variantEntityIds, variantTraits } from "./model";
 import { IsolatedScene } from "./IsolatedScene";
-import { attributionFor, attributionVersion, branchingStore, isReleaseSession, loadAttributions, openPanel, rememberAttribution, showScene } from "./store";
+import { attributionFor, attributionStore, branchingStore, creditsFromServer, creditsStale, isReleaseSession, openPanel, rememberAttribution, setCredits, showScene } from "./store";
 import { bestCover, uploadCover } from "./cover";
 import { suggestSaveName } from "../history/timeline";
 import "./branching.css";
@@ -407,8 +407,9 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
     try {
       const dto = await branchingApi.applyImport(here.worldId, preview.importId);
       // rootIds may be source ids (mapped through idMap) or already the new ids here: keep both.
-      const roots = [...new Set([...dto.rootIds, ...dto.rootIds.map((id) => dto.idMap[id]).filter((x): x is string => !!x)])];
-      rememberAttribution(here.worldId, { importId: dto.importId, rootIds: roots, title: dto.source.title, creatorName: dto.source.creatorName, sourceWorldId: dto.source.worldId, at: Date.now() });
+      const ids = [...new Set([...dto.rootIds, ...dto.entityIds].flatMap((id) => [id, dto.idMap[id]]).filter((x): x is string => !!x))];
+      // Credit at once; the server's per-entity list (GET /imports) replaces this on the next load.
+      rememberAttribution(here.worldId, ids, { importId: dto.importId, title: dto.source.title, importedBy: null, sourceWorldId: dto.source.worldId ?? null, sourceReleaseId: null, at: Date.now() });
       ctx.view.setPreview([]);
       setPreview(null);
       onClose();
@@ -520,17 +521,35 @@ function ImportDialog({ ctx, net, onClose }: { ctx: WorldCtx; net: NetSession; o
   );
 }
 
+/** Import credit of the selected thing, from the server's per-entity import list. */
 function AttributionChip({ ctx, net }: { ctx: WorldCtx; net: NetSession }) {
   const sel = useStore(ctx.store, (s) => s.selection);
-  useStore(attributionVersion);
-  void net;
+  const credits = useStore(attributionStore);
+  const revision = useStore(net.world.saved, (s) => s.revision);
   const state = ctx.session.world.worldState;
-  if (sel.length !== 1) return null;
-  const a = attributionFor(loadAttributions(state.worldId), state, sel[0]!);
+  const { worldId, branchId } = state;
+  const single = sel.length === 1;
+  const selId = single ? sel[0]! : null;
+  useEffect(() => {
+    // Load once per world, then again when something is selected and the world moved on.
+    if (!single && credits[worldId]) return;
+    if (!creditsStale(worldId, branchId, revision)) return;
+    let live = true;
+    branchingApi
+      .worldImports(worldId, branchId)
+      .then((r) => live && setCredits(worldId, branchId, revision, creditsFromServer(r.imports)))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [worldId, branchId, revision, single, selId, credits]);
+  if (!single) return null;
+  const a = attributionFor(credits[worldId]?.byEntity ?? {}, state, sel[0]!);
   if (!a) return null;
   return (
     <div className="bp-attr glass-strong" role="note" data-testid="import-attribution">
-      <Icon.Share size={14} /> From “{a.title}”{a.creatorName ? ` by ${a.creatorName}` : ""}
+      <Icon.Share size={14} /> {a.title ? `From “${a.title}”` : "Brought in from another world"}
+      {a.importedBy ? ` · brought in by ${a.importedBy}` : ""}
     </div>
   );
 }

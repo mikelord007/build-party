@@ -241,7 +241,9 @@ test("castle at the marked point even after walking away; retry the failed drago
   // Open ground left of the conversation panel (the transcript covers the lower middle), at
   // least 45 m from both towers so the castle footprint cannot overlap them.
   let marked: Vec3 | undefined;
-  for (const [fx, fy] of [[0.13, 0.62], [0.13, 0.5], [0.87, 0.55], [0.13, 0.45]] as const) {
+  // Higher on screen is further from the camera (and so from the towers behind it): try those next.
+  const tried: { at: [number, number]; found: Vec3 | null }[] = [];
+  for (const [fx, fy] of [[0.13, 0.62], [0.13, 0.5], [0.87, 0.55], [0.13, 0.45], [0.87, 0.45], [0.13, 0.4], [0.87, 0.4], [0.3, 0.38], [0.7, 0.38]] as const) {
     await page.evaluate(() => (window as any).__bpDebug.view.clearTargets());
     await page.mouse.click(box.x + box.width * fx, box.y + box.height * fy);
     let found: Vec3 | undefined;
@@ -249,11 +251,13 @@ test("castle at the marked point even after walking away; retry the failed drago
       await page.waitForTimeout(250);
       found = (await page.evaluate(() => (window as any).__bpDebug.view.targets().filter((t: any) => t.kind === "spot").pop()?.point)) as Vec3 | undefined;
     }
+    tried.push({ at: [fx, fy], found: found ?? null });
     if (found && towersXZ.every(([x, z]) => Math.hypot(found![0] - x, found![2] - z) > 45)) {
       marked = found;
       break;
     }
   }
+  if (!marked) console.log("[castle diag] no clear spot", JSON.stringify({ towersXZ, tried }));
   expect(marked, "a marked spot clear of the towers").toBeTruthy();
   const spot = marked!;
   await page.keyboard.press("Digit1");
@@ -340,8 +344,30 @@ test("preview: ghosts you can walk through, then Apply; another preview, then Ca
   await page.getByTestId("preview-first").uncheck();
 });
 
+/** The world is on screen and the room is live (generous deadline: world load is not what is under test). */
+async function waitWorldReady(page: Page, timeout: number): Promise<void> {
+  await expect(page.getByTestId("hud")).toBeVisible({ timeout });
+  await page.waitForFunction(() => !!(window as any).__bpDebug?.view?.debugState().ready, undefined, { timeout });
+  await expect(page.getByTestId("loading-screen")).toHaveCount(0, { timeout });
+  await page.waitForFunction(() => (window as any).__bpDebug?.net?.debug().status.status === "live", undefined, { timeout });
+}
+
+/** joinViaInvite with a patient world load (the invite / redeem steps keep their normal limits). */
+async function patientJoin(f: Friend, link: string, slot: number): Promise<void> {
+  const u = new URL(link);
+  const t0 = Date.now();
+  await f.page.goto(`${u.pathname}${u.hash}`);
+  await expect(f.page.getByTestId("join-card")).toBeVisible({ timeout: 60_000 });
+  await f.page.getByTestId("join-name").fill(f.name);
+  await f.page.locator(".colour-grid [role=radio]").nth(slot).click();
+  await f.page.getByTestId("join-submit").click();
+  await f.page.waitForURL(/\/w\/[^/?#]+/, { timeout: 60_000 });
+  await waitWorldReady(f.page, 240_000);
+  console.log(`[join] ${f.name}: live after ${Date.now() - t0} ms`);
+}
+
 test("four builders at once: private threads never leak, Progress shows who is doing what", async ({ browser }) => {
-  test.setTimeout(480_000);
+  test.setTimeout(900_000);
   const C = await newFriend(browser, "Caro");
   const D = await newFriend(browser, "Dev");
   const E = await newFriend(browser, "Eli");
@@ -360,10 +386,13 @@ test("four builders at once: private threads never leak, Progress shows who is d
       f.page.on("websocket", (ws) => ws.on("framereceived", (fr) => buf.push(typeof fr.payload === "string" ? fr.payload : Buffer.from(fr.payload).toString("utf8"))));
     }
     const link = await createInvite(A.page, "Build");
-    await joinViaInvite(C, link, 4);
-    await joinViaInvite(D, link, 6);
+    // Under software GL a third and fourth browser can take minutes to unpack the island while the
+    // others render: join patiently, then make sure all four worlds are ready before anything timed.
+    await patientJoin(C, link, 4);
+    await patientJoin(D, link, 6);
+    for (const f of friends) await waitWorldReady(f.page, 240_000);
     const ids = [aId, bId, await myUserId(C.page), await myUserId(D.page)];
-    const texts = ["Build a house here for the four of us", "Plant a forest around the castle please", "Build a dragon next to the castle for Caro", "Add 3 treasure chests near Dev"];
+    const texts = ["Build a house here for the four of us", "Plant a forest around the castle please", "Caro would love a dragon beside the castle", "Add 3 treasure chests near Dev"];
     const jobs = await Promise.all(friends.map((f, i) => prompt(f.page, ids[i]!, texts[i]!)));
     await A.page.getByTestId("tab-progress").click();
     await expect.poll(async () => new Set(await A.page.locator("[data-testid=progress-row]").evaluateAll((els) => els.map((e) => e.getAttribute("data-creator")))).size, { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
@@ -376,6 +405,10 @@ test("four builders at once: private threads never leak, Progress shows who is d
     expect(forest.steps.find((s: any) => /entrance/i.test(s.label))?.status).toBe("done");
 
     // Privacy: nobody's prompt text reaches anyone else's page or network.
+    // (A prompt that contains another person's earlier prompt would make this check meaningless.)
+    for (const [i, u] of ids.entries())
+      for (const [k, v] of ids.entries())
+        if (i !== k) for (const mine of prompts.get(u) ?? []) for (const theirs of prompts.get(v) ?? []) expect(mine.includes(theirs), `"${mine}" contains "${theirs}"`).toBe(false);
     for (const [i, f] of friends.entries()) {
       const html = await f.page.content();
       const net = seen.get(f.page)!.join("\n");
@@ -390,7 +423,7 @@ test("four builders at once: private threads never leak, Progress shows who is d
 
     // A spectator can't prompt: no agent tab, and the API refuses.
     const watch = await createInvite(A.page, "Watch");
-    await joinViaInvite(E, watch, 7);
+    await patientJoin(E, watch, 7);
     await expect(E.page.getByTestId("tab-agent")).toHaveCount(0);
     const r = await E.page.request.post(`/api/worlds/${worldId}/jobs`, { data: { jobId: "job_e2especnope0000000000", prompt: "Build a castle", selection: null } });
     expect(r.status()).toBe(403);

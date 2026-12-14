@@ -4,14 +4,17 @@
  * same inputs immediately, and on every server patch rebuilds from the replicated mount pose and
  * replays the inputs the server hasn't simulated yet (`lastSeq`). Corrections are smoothed visually.
  *
- * Replicated: position, yaw (rotation), velocity, airborne. Not replicated (pitch, roll, air time,
- * held jump) is carried over from the client's own prediction.
+ * Replicated: position, yaw (rotation), velocity, airborne / grounded flags, and (newer servers)
+ * pitch, roll and signed speed. Not replicated (air time, held jump; pitch / roll from older servers)
+ * is carried over from the client's own prediction.
  */
 import { DRAGON_DEF, HORSE_DEF, KART_DEF, type MountDef, type MountState, type MoveInput, type PhysicsWorld, createMountState, stepMount } from "@buildparty/simulation";
 import type { WorldState } from "@buildparty/protocol";
 import type { Vec3 } from "../engine/sources";
 import { DYN, type DynRow, type Quat } from "./roomView";
-import { yawOfQuat } from "./dynamics";
+import { bodyRotation, yawOfQuat } from "./dynamics";
+
+export { bodyRotation };
 
 export type MountModel = "dragon" | "horse" | "kart" | "hoverKart" | "boat" | "seat";
 
@@ -129,34 +132,30 @@ export class MountPredictor {
 /** Mount state from a replicated row; unreplicated fields come from `prev`. */
 export function fromRow(def: MountDef, row: DynRow, prev: MountState | null): MountState {
   const yaw = yawOfQuat(row.rotation);
+  // Landed mounts carry the grounded flag (8); airborne (4) wins if both are ever set.
   const airborne = (row.flags & DYN.airborne) !== 0;
   const s = createMountState(def, row.position, yaw, airborne);
   s.velocity = [...row.velocity];
   const f = [Math.sin((yaw * Math.PI) / 180), Math.cos((yaw * Math.PI) / 180)];
-  s.speed = row.velocity[0] * f[0]! + row.velocity[2] * f[1]!;
+  // The server's signed forward speed when it sends one; else projected from the velocity.
+  s.speed = row.speed ?? row.velocity[0] * f[0]! + row.velocity[2] * f[1]!;
   s.grounded = !airborne;
   s.teleports = row.teleports;
+  // Newer servers replicate pitch / roll (0 from older ones: keep the predicted values then).
+  const replicatedAttitude = row.speed !== null;
+  if (replicatedAttitude) {
+    s.pitch = row.pitch;
+    s.roll = row.roll;
+  }
   if (prev) {
-    s.pitch = prev.pitch;
-    s.roll = prev.roll;
+    if (!replicatedAttitude) {
+      s.pitch = prev.pitch;
+      s.roll = prev.roll;
+    }
     s.airTime = airborne ? prev.airTime : 0;
     s.jumpHeld = prev.jumpHeld;
     s.surface = prev.surface;
     s.riderId = prev.riderId;
   }
   return s;
-}
-
-function axisQ(ax: number, ay: number, az: number, rad: number): Quat {
-  const s = Math.sin(rad / 2);
-  return [ax * s, ay * s, az * s, Math.cos(rad / 2)];
-}
-
-function qmul(a: Quat, b: Quat): Quat {
-  return [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
-}
-
-export function bodyRotation(yawDeg: number, pitchDeg: number, rollDeg: number): Quat {
-  const D = Math.PI / 180;
-  return qmul(qmul(axisQ(0, 1, 0, yawDeg * D), axisQ(1, 0, 0, -pitchDeg * D)), axisQ(0, 0, 1, rollDeg * D));
 }

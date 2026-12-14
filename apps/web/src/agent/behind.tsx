@@ -12,6 +12,7 @@ import { Icon } from "../ui/icons";
 import type { WorldCtx } from "../world/hud";
 import type { AgentController } from "./controller";
 import { providerBadge, uiState } from "./model";
+import { provenanceOf } from "../lib/provenance";
 import type { OwnJob, PublicJob } from "./types";
 import { isOwnJob } from "./types";
 
@@ -35,7 +36,39 @@ interface CommitTiming {
   dbMs: number;
   totalMs: number;
 }
-interface BehindPayload {
+/** Additive `/behind` fields (apps/server worlds/history-routes.ts `behindExtras`); absent on older servers. */
+interface BehindSandbox {
+  provider: string;
+  providerLabel: string;
+  /** Provider id: only for the caller's own sandbox (owners see all). */
+  sandboxId: string | null;
+  state: string;
+  lastUsedAt: string;
+}
+interface BehindAgentJob {
+  jobId: string;
+  creatorId: string;
+  mine: boolean;
+  active: boolean;
+  status: string;
+  label: string;
+  kind: string;
+  appliedRevision: number | null;
+  error: { code: string } | null;
+  steps: { key: string; label: string; status: string }[];
+  sandbox: BehindSandbox | null;
+  workerJobs: { stepId: string; workerJobId: string; ms: number; outcome: string }[];
+  artifacts: { stepId: string; hash: string; kind: string }[];
+}
+export interface BehindExtras {
+  storage?: { provider: string | null; mode: "archil" | "local" | "none"; modeLabel: string };
+  branchAncestry?: { branchId: string; name: string; sourceBranchId: string | null; sourceRevision: number | null; sourceCheckpointId: string | null; headRevision: number; createdAt: string }[];
+  worldAncestry?: { kind: "fork" | "remix"; redacted: boolean; worldId: string | null; title: string; sourceRevision: number; sourceRevisionId: string | null; sourceCheckpointId: string | null; sourceReleaseId: string | null; storageMode: string | null; at: string }[];
+  saves?: { saveId: string; label: string | null; kind: string; revision: number; provider: string | null; providerCheckpoint: string | null; timings: Record<string, number> | null; createdAt: string }[];
+  agentJobs?: BehindAgentJob[];
+  sandboxes?: (BehindSandbox & { userId: string; mine: boolean })[];
+}
+interface BehindPayload extends BehindExtras {
   branchId: string;
   provenance: { storage: string | null; label: string; region: string | null; diskId: string | null };
   revision: { revision: number; revisionId?: string; manifestHash?: string; label?: string; author?: { displayName: string } | null; createdAt?: string };
@@ -95,6 +128,18 @@ export const clock = (t: string | number | undefined) => {
 };
 /** Storage labels without engineering asides ("Local disk on this server (not Archil)" → "Local disk on this server"). */
 const plainLabel = (l: string) => l.replace(/\s*\(not Archil\)/i, "").trim();
+/** Content hash, shortened for display ("sha256:ab12…9f0e" keeps its prefix). */
+export const shortHash = (h: string) => {
+  const i = h.indexOf(":");
+  const body = i >= 0 ? h.slice(i + 1) : h;
+  return `${i >= 0 ? h.slice(0, i + 1) : ""}${body.length > 14 ? `${body.slice(0, 8)}…${body.slice(-4)}` : body}`;
+};
+/** "Main · cut from Draft at revision 4" (the branch it came from, by name when we know it). */
+export function branchLine(b: NonNullable<BehindExtras["branchAncestry"]>[number], all: NonNullable<BehindExtras["branchAncestry"]>): string {
+  if (!b.sourceBranchId) return `${b.name} · head ${b.headRevision} · the original branch`;
+  const from = all.find((x) => x.branchId === b.sourceBranchId)?.name ?? b.sourceBranchId;
+  return `${b.name} · head ${b.headRevision} · cut from ${from}${b.sourceRevision !== null ? ` at revision ${b.sourceRevision}` : ""}`;
+}
 
 /** Agent-made pieces grouped by the job that made them: "Dragon · 14 pieces" (review P2-07). */
 export function groupByJob(list: readonly Entity[]): { key: string; jobId: string | null; root: Entity; count: number }[] {
@@ -124,6 +169,45 @@ function Section({ title, children, open: initial = true, testId }: { title: str
   );
 }
 
+/** One agent job's sandbox, worker runs and the content hashes it produced (all from `/behind`). */
+function AgentJobDetail({ job }: { job: BehindAgentJob }) {
+  const sb = job.sandbox;
+  if (!sb && job.workerJobs.length === 0 && job.artifacts.length === 0) return null;
+  return (
+    <dl className="kv btw__jobdetail" data-testid="behind-job-detail">
+      {sb && (
+        <>
+          <dt>Sandbox</dt>
+          <dd data-testid="behind-job-sandbox" data-state={sb.state}>
+            {sb.providerLabel} <span className="mono muted">· {sb.state}{sb.sandboxId ? ` · ${short(sb.sandboxId)}` : ""}</span>
+          </dd>
+        </>
+      )}
+      {job.workerJobs.length > 0 && (
+        <>
+          <dt>Worker runs</dt>
+          <dd className="mono">{job.workerJobs.slice(0, 4).map((w) => `${w.stepId} ${w.outcome} in ${ms(w.ms)}`).join(" · ")}{job.workerJobs.length > 4 ? ` · and ${job.workerJobs.length - 4} more` : ""}</dd>
+        </>
+      )}
+      {job.artifacts.length > 0 && (
+        <>
+          <dt>Made</dt>
+          <dd>
+            <ul className="plain mono btw__hashes">
+              {job.artifacts.slice(0, 8).map((a) => (
+                <li key={`${a.stepId}-${a.hash}`} data-testid="behind-job-artifact" title={a.hash}>
+                  {a.kind} {shortHash(a.hash)}
+                </li>
+              ))}
+              {job.artifacts.length > 8 && <li className="muted">and {job.artifacts.length - 8} more</li>}
+            </ul>
+          </dd>
+        </>
+      )}
+    </dl>
+  );
+}
+
 export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: AgentController; onClose: () => void }) {
   const live = useLive(agent);
   const s = useStore(agent.store);
@@ -131,6 +215,11 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
   const [inspect, setInspect] = useState<string | null>(null);
   const b = live.behind;
   const cfg = ctx.config?.provenance;
+  const prov = provenanceOf(ctx.config);
+  // Local dev storage reads as local dev mode (the server's own label), never as Archil.
+  const storageLocal = b?.storage ? b.storage.mode !== "archil" : (prov?.localStorage ?? true);
+  const storageLabel = b?.storage?.modeLabel ?? prov?.storageLabel ?? (b ? plainLabel(b.provenance.label) : "unknown");
+  const agentJob = new Map((b?.agentJobs ?? []).map((j) => [j.jobId, j]));
   const worldId = agent.api.worldId;
   const branchId = b?.branchId ?? ctx.session.world.context().branchId;
   const entities = Object.values(ctx.session.world.worldState.entities) as Entity[];
@@ -145,7 +234,9 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
   ];
   const validation = Object.values(s.jobs).flatMap((j) => [
     ...j.failedSteps.map((f) => `${j.label}: ${f.message} (${f.code})`),
-    ...j.repairs.map((r) => `${j.label}: ${r.reason} (${r.code}, ${r.action})`),
+    ...j.repairs.map((r) => `${j.label}: ${r.reason} (${r.code}, ${r.action}${r.outcome ? `, ${r.outcome}` : ""})`),
+    // The technical side of a failure lives here only (the job card shows the player sentence).
+    ...(j.status === "failed" && j.error ? [`${j.label}: failed (${j.error.code}${j.error.category ? `, ${j.error.category}` : ""})${j.error.details?.technical ? `: ${j.error.details.technical}` : ""}`] : []),
   ]);
   const planners = live.jobs.filter(isOwnJob).filter((j) => j.planner && j.planner.latencyMs > 0);
   const firstVisible = live.jobs.filter(isOwnJob).map((j) => j.result?.firstVisibleMs).filter((n): n is number => typeof n === "number");
@@ -155,7 +246,8 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
       <aside className="btw" aria-label="Behind the world" data-testid="behind-the-world" data-live="true">
         <header className="btw__head">
           <h2>Behind the world</h2>
-          <Badge kind={cfg?.ai.fixture ? "fixture" : cfg?.storage.cloud ? "cloud" : "local"}>{cfg?.ai.fixture ? "Fixture" : cfg?.storage.cloud ? "Cloud" : "Local"}</Badge>
+          <Badge kind={storageLocal ? "local" : "cloud"}>{storageLocal ? "Local" : "Cloud"}</Badge>
+          {prov?.fixtureAi && <Badge kind="fixture">Fixture</Badge>}
           <span className="spacer" />
           <span className="muted agent-small" data-testid="behind-updated">{live.error ? `Couldn't refresh: ${live.error}` : live.at ? `Updated ${clock(live.at)}` : "Loading…"}</span>
           <IconButton label="Close" onClick={onClose} tipSide="left" className="btw__close">
@@ -187,8 +279,8 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
                 </>
               )}
               <dt>Storage</dt>
-              <dd>
-                {plainLabel(b.provenance.label)}
+              <dd data-testid="behind-storage" data-mode={b.storage?.mode ?? (storageLocal ? "local" : "archil")}>
+                {storageLabel}
                 {b.provenance.region ? ` · ${b.provenance.region}` : ""}
               </dd>
               <dt>Writer lease</dt>
@@ -241,6 +333,7 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
                         {j.appliedRevision !== null && <span className="mono muted"> · revision {j.appliedRevision}</span>}
                       </>
                     )}
+                    {agentJob.get(j.jobId) && <AgentJobDetail job={agentJob.get(j.jobId)!} />}
                   </li>
                 );
               })}
@@ -297,18 +390,38 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
 
         <Section title="Providers">
           <ul className="plain">
-            <li>
-              Agent: {cfg ? `${cfg.ai.label}${cfg.ai.model ? ` (${cfg.ai.model})` : ""}` : "unknown"} <Badge kind={cfg?.ai.fixture ? "fixture" : "cloud"}>{cfg?.ai.fixture ? "Fixture" : "Cloud"}</Badge>
+            <li data-testid="behind-provider-ai">
+              Agent: {prov ? `${prov.aiLabel}${cfg?.ai.model ? ` (${cfg.ai.model})` : ""}` : "unknown"} <Badge kind={prov?.fixtureAi ? "fixture" : "cloud"}>{prov?.fixtureAi ? "Fixture" : "Cloud"}</Badge>
+              {prov && !prov.aiConfigured && <span className="muted"> · not set up on this server</span>}
             </li>
-            <li>
-              Storage: {plainLabel(b?.provenance.label ?? cfg?.storage.label ?? "unknown")} <Badge kind={cfg?.storage.cloud ? "cloud" : "local"}>{cfg?.storage.cloud ? "Cloud" : "Local"}</Badge>
+            <li data-testid="behind-provider-storage">
+              Storage: {storageLabel} <Badge kind={storageLocal ? "local" : "cloud"}>{storageLocal ? "Local" : "Cloud"}</Badge>
             </li>
+            {prov?.assetsLabel && (
+              <li>
+                Assets: {prov.assetsLabel} <Badge kind={prov.fixtureAssets ? "local" : "cloud"}>{prov.fixtureAssets ? "Local" : "Cloud"}</Badge>
+              </li>
+            )}
             <li>Physics: Rapier character controller (server authority, client prediction)</li>
           </ul>
-          {cfg?.ai.fixture && <p className="note">The agent here is the fixture planner: deterministic rules, not an AI model.</p>}
+          {prov?.fixtureAi && <p className="note">The agent here is the fixture planner: deterministic rules, not an AI model.</p>}
         </Section>
 
-        <Section title="Sandbox" open={false}>
+        <Section title="Sandbox" open={!!b?.sandboxes?.length} testId="behind-sandboxes">
+          {b?.sandboxes && b.sandboxes.length > 0 && (
+            <ul className="plain">
+              {b.sandboxes.map((sb, i) => (
+                <li key={`${sb.userId}-${i}`} data-testid="behind-sandbox" data-state={sb.state}>
+                  {sb.mine ? "Your agent's sandbox" : `${agent.net.personOf(sb.userId).name}'s agent's sandbox`}: {sb.providerLabel}{" "}
+                  <span className="mono muted">
+                    · {sb.state}
+                    {sb.sandboxId ? ` · ${short(sb.sandboxId)}` : ""} · used {clock(sb.lastUsedAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {b?.sandboxes && b.sandboxes.length === 0 && <p className="muted">No agent sandboxes on this branch yet.</p>}
           {sandbox.length === 0 ? (
             <p className="muted">No sandbox runs in the server's recent log for this world.</p>
           ) : (
@@ -322,20 +435,63 @@ export function LiveBehind({ ctx, agent, onClose }: { ctx: WorldCtx; agent: Agen
           )}
         </Section>
 
-        <Section title="Branches" open={false}>
-          {live.branches.length === 0 ? (
-            <p className="muted">No branch information.</p>
+        <Section title="Where this came from" testId="behind-ancestry">
+          {b?.branchAncestry?.length ? (
+            <ol className="plain btw__chain" aria-label="Branch ancestry" data-testid="behind-branch-ancestry">
+              {b.branchAncestry.map((br, i) => (
+                <li key={br.branchId} className="mono">
+                  {branchLine(br, b.branchAncestry!)}
+                  {i === 0 ? " · this one" : ""}
+                </li>
+              ))}
+            </ol>
           ) : (
-            <ul className="plain mono">
-              {live.branches.map((br) => (
-                <li key={br.branchId}>
-                  {br.name} · head {br.headRevision}
-                  {br.branchId === branchId ? " · this one" : ""}
+            <p className="muted">{b ? "The server didn't report this branch's history." : "Loading…"}</p>
+          )}
+          {b?.worldAncestry && (
+            b.worldAncestry.length === 0 ? (
+              <p className="muted agent-small" data-testid="behind-world-ancestry">An original world: not forked or remixed from another.</p>
+            ) : (
+              <ol className="plain btw__chain" aria-label="World ancestry" data-testid="behind-world-ancestry">
+                {b.worldAncestry.map((a, i) => (
+                  <li key={`${a.at}-${i}`}>
+                    {a.kind === "remix" ? "Remixed" : "Forked"} from <strong>{a.title}</strong>
+                    <span className="mono muted">
+                      {" "}
+                      at revision {a.sourceRevision}
+                      {a.sourceRevisionId ? ` · ${short(a.sourceRevisionId)}` : ""}
+                      {a.storageMode ? ` · ${a.storageMode === "branch" ? "storage branch" : a.storageMode === "copy" ? "copied files" : a.storageMode}` : ""} · {clock(a.at)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )
+          )}
+          {live.branches.length > 1 && (
+            <p className="muted agent-small">
+              {live.branches.length} branches in this world: {live.branches.map((br) => `${br.name} (head ${br.headRevision})`).join(", ")}
+            </p>
+          )}
+        </Section>
+
+        <Section title="Saves" testId="behind-saves">
+          {!b?.saves ? (
+            <p className="muted">{b ? "The server didn't report saves." : "Loading…"}</p>
+          ) : b.saves.length === 0 ? (
+            <p className="muted">No named saves or checkpoints on this branch yet.</p>
+          ) : (
+            <ul className="plain">
+              {b.saves.map((sv) => (
+                <li key={sv.saveId} data-testid="behind-save" data-revision={sv.revision}>
+                  {sv.label ?? (sv.kind === "named" ? "Named save" : "Checkpoint")} <span className="mono muted">
+                    · revision {sv.revision} · {sv.kind}
+                    {sv.providerCheckpoint ? ` · ${sv.provider ?? "provider"} ${short(sv.providerCheckpoint)}` : sv.provider ? ` · ${sv.provider}` : ""}
+                    {typeof sv.timings?.["totalMs"] === "number" ? ` · ${ms(sv.timings["totalMs"])}` : ""} · {clock(sv.createdAt)}
+                  </span>
                 </li>
               ))}
             </ul>
           )}
-          <p className="muted agent-small">The server doesn't report which branch each one was forked from.</p>
         </Section>
 
         <Section title="Checkpoints" testId="behind-checkpoints">

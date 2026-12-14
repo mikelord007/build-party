@@ -11,6 +11,7 @@ import {
   type AvatarOptions,
   type CreateWorldRequest,
   CreateWorldResponse,
+  WorldCreateStep as WorldCreateStepSchema,
   InviteCreateResponse,
   InviteRedeemResponse,
   type Role,
@@ -19,8 +20,10 @@ import {
   type SeatReservation,
   SessionIdentity,
   type GalleryCard,
+  type WorldCreateStep,
   type WorldState,
 } from "@buildparty/protocol";
+import { readSse } from "./sse";
 
 /** Structural schema type (the protocol's Zod schemas satisfy it; no direct zod dependency here). */
 export interface Schema<T> {
@@ -91,7 +94,10 @@ export interface RevisionSummary {
   revisionId: string;
   manifestHash: string;
   label: string;
-  author: { userId: string; displayName: string; colour: string } | null;
+  /** `via` (additive): `agent` when any operation in the revision came from an agent, else `human`. */
+  author: { userId: string; displayName: string; colour: string; via?: "agent" | "human" } | null;
+  /** Additive, also set for author-less (system) revisions. Absent from older servers. */
+  via?: "agent" | "human";
   operationIds: string[];
   createdAt: string;
 }
@@ -108,10 +114,13 @@ export interface RevisionDetail extends RevisionSummary {
 /** `GET /api/config/public`: honest provenance labels (never secrets). */
 export interface PublicConfig {
   mode: string;
+  /** Agent availability (apps/server system/routes.ts). Absent on older servers. */
+  ai?: { configured: boolean; provider: string; mode: "fixture" | "live"; label: string };
   provenance: {
-    storage: { provider: string; label: string; cloud: boolean };
-    ai: { provider: string; model: string | null; label: string; fixture: boolean };
-    assets?: { provider: string; label: string };
+    /** `mode` "local" = local dev disk (never Archil); "live" = Archil cloud disks. */
+    storage: { provider: string; label: string; cloud: boolean; mode?: "local" | "live"; modeLabel?: string };
+    ai: { provider: string; model: string | null; label: string; fixture: boolean; configured?: boolean; mode?: "fixture" | "live"; modeLabel?: string };
+    assets?: { provider: string; label: string; cloud?: boolean; mode?: "fixture" | "live"; modeLabel?: string };
     database?: { label?: string; embedded?: boolean } | string;
   };
   playerColours?: string[];
@@ -214,7 +223,11 @@ export interface ApiClient {
   createRecoveryLink(): Promise<{ url: string; token: string; expiresAt: string }>;
   recover(token: string): Promise<SessionInfo>;
   publicConfig(): Promise<PublicConfig>;
-  createWorld(req: CreateWorldRequest): Promise<CreateWorldResponse>;
+  /**
+   * Create a world. `onStep` receives the server's creation steps as they happen (SSE); when the
+   * server answers with plain JSON instead, the steps arrive only in the response's `steps`.
+   */
+  createWorld(req: CreateWorldRequest, opts?: CreateWorldOptions): Promise<CreateWorldResult>;
   listWorlds(): Promise<RecentWorld[]>;
   world(worldId: string): Promise<WorldInfo>;
   members(worldId: string): Promise<Member[]>;
@@ -233,6 +246,24 @@ export interface ApiClient {
   /** Public gallery. The server has no gallery route yet: an empty list, never fixtures. */
   gallery(): Promise<GalleryCard[]>;
 }
+
+export interface CreateWorldOptions {
+  onStep?: (step: WorldCreateStep) => void;
+}
+/** `streamed`: the steps were reported live; false = they came only with the final JSON answer. */
+export type CreateWorldResult = CreateWorldResponse & { streamed: boolean };
+
+/** Replace a step with the same key (a failed retry of a step, say), else append it. */
+export function upsertStep(steps: readonly WorldCreateStep[], s: WorldCreateStep): WorldCreateStep[] {
+  const i = steps.findIndex((x) => x.key === s.key);
+  if (i < 0) return [...steps, s];
+  const next = [...steps];
+  next[i] = s;
+  return next;
+}
+
+/** Server error code -> client error kind, for errors reported inside a 200 SSE stream. */
+const CODE_STATUS: Record<string, number> = { unauthenticated: 401, sessionExpired: 401, forbidden: 403, notFound: 404, worldNotFound: 404, conflict: 409, rateLimited: 429, invalidRequest: 400, invalidJson: 400 };
 
 type Fetch = typeof fetch;
 const enc = encodeURIComponent;
@@ -256,19 +287,11 @@ export class HttpApiClient implements ApiClient {
     } catch {
       throw new ApiError("offline", "network unavailable");
     }
-    if (!res.ok) {
-      let code: string | undefined;
-      let message = res.statusText;
-      try {
-        const j = (await res.json()) as { error?: { code?: string; message?: string }; code?: string; message?: string };
-        code = j.error?.code ?? j.code;
-        message = j.error?.message ?? j.message ?? message;
-      } catch {
-        /* not json */
-      }
-      const retry = Number(res.headers.get("Retry-After"));
-      throw new ApiError(statusToKind(res.status, code), message, res.status, Number.isFinite(retry) && retry > 0 ? retry : null, code ?? null);
-    }
+    if (!res.ok) throw await errorOf(res);
+    return this.parse(res, schema);
+  }
+
+  private async parse<T>(res: Response, schema: Schema<T>): Promise<T> {
     if (res.status === 204) {
       const empty = schema.safeParse(undefined);
       if (empty.success) return empty.data;
@@ -311,8 +334,56 @@ export class HttpApiClient implements ApiClient {
   publicConfig() {
     return this.call("GET", "/config/public", Config);
   }
-  createWorld(req: CreateWorldRequest) {
-    return this.call("POST", "/worlds", CreateWorldResponse, req);
+  /**
+   * POST /api/worlds asking for SSE (`Accept: text/event-stream`): `step` events, then `created` or
+   * `error`. Same credentials and JSON body as every other call (no EventSource: it can't POST).
+   */
+  async createWorld(req: CreateWorldRequest, opts: CreateWorldOptions = {}): Promise<CreateWorldResult> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.base}/worlds`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream, application/json;q=0.9" },
+        body: JSON.stringify(req),
+      });
+    } catch {
+      throw new ApiError("offline", "network unavailable");
+    }
+    if (!res.ok) throw await errorOf(res);
+    if (!(res.headers.get("Content-Type") ?? "").includes("text/event-stream") || !res.body) {
+      // The server answered with plain JSON: its steps come with the result, not live.
+      return { ...(await this.parse(res, CreateWorldResponse)), streamed: false };
+    }
+    let created: CreateWorldResponse | null = null;
+    let failure: ApiError | null = null;
+    try {
+      await readSse(res.body, (e) => {
+        let data: unknown;
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          return;
+        }
+        if (e.event === "step") {
+          const step = WorldCreateStepSchema.safeParse(data);
+          if (step.success) opts.onStep?.(step.data);
+        } else if (e.event === "created") {
+          const out = CreateWorldResponse.safeParse(data);
+          if (out.success) created = out.data;
+          else failure = new ApiError("badResponse", out.error.issues[0]?.message ?? "unexpected response", res.status);
+        } else if (e.event === "error") {
+          const err = (data as { error?: { code?: string; message?: string } } | null)?.error ?? {};
+          const code = typeof err.code === "string" ? err.code : null;
+          failure = new ApiError(statusToKind(code ? (CODE_STATUS[code] ?? 500) : 500, code ?? undefined), err.message ?? "world creation failed", null, null, code);
+        }
+      });
+    } catch {
+      if (!created && !failure) throw new ApiError("offline", "the connection dropped while the world was being created");
+    }
+    if (failure) throw failure;
+    if (!created) throw new ApiError("badResponse", "the server stopped before the world was created", res.status);
+    return { ...(created as CreateWorldResponse), streamed: true };
   }
   async listWorlds() {
     return (await this.call("GET", "/worlds", Worlds)).worlds;
@@ -366,6 +437,20 @@ export class HttpApiClient implements ApiClient {
   async gallery() {
     return [] as GalleryCard[];
   }
+}
+
+async function errorOf(res: Response): Promise<ApiError> {
+  let code: string | undefined;
+  let message = res.statusText;
+  try {
+    const j = (await res.json()) as { error?: { code?: string; message?: string }; code?: string; message?: string };
+    code = j.error?.code ?? j.code;
+    message = j.error?.message ?? j.message ?? message;
+  } catch {
+    /* not json */
+  }
+  const retry = Number(res.headers.get("Retry-After"));
+  return new ApiError(statusToKind(res.status, code), message, res.status, Number.isFinite(retry) && retry > 0 ? retry : null, code ?? null);
 }
 
 /** Ensure there is a session: the existing one, or a new guest with these defaults. */

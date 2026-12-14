@@ -16,7 +16,7 @@ import type { TransformLike, WorldState } from "@buildparty/protocol";
 import { inverseTransformPoint, quatConjugate, quatMultiply, quatNormalize, quatRotate, worldTransform } from "@buildparty/protocol";
 import { DynamicInterpolator, type PhysicsWorld } from "@buildparty/simulation";
 import type { EntityRuntimeState, Vec3 } from "../engine/sources";
-import { DYN, type DynRow, type Quat } from "./roomView";
+import { DYN, type DynRow, type Quat, rowAirborne, rowSpeed } from "./roomView";
 import { subtreeOf } from "./interactables";
 
 /** Matches NetPlayers (remote avatars): server patch interval and render delay. */
@@ -54,8 +54,34 @@ interface Tracked {
   latestAt: number;
   /** Drawn pose of the last render sample (for seats, prompts, audio). */
   shown: Pose | null;
-  /** Horizontal speed estimate (m/s) from velocity. */
+  /** Horizontal speed (m/s): the server's `speed` when sent, else from velocity. */
   speed: number;
+  /** Drawn body pitch / bank (degrees), eased towards the row's replicated values. */
+  pitch: number;
+  roll: number;
+  bankAt: number;
+}
+
+/** How fast drawn pitch / bank follow the replicated values (1/s). */
+const BANK_RATE = 8;
+
+/** Mount body rotation: yaw, nose-up pitch, bank (as the sandbox and the predictor draw mounts). */
+export function bodyRotation(yawDeg: number, pitchDeg: number, rollDeg: number): Quat {
+  const D = Math.PI / 180;
+  const axis = (ax: number, ay: number, az: number, rad: number): Quat => {
+    const sn = Math.sin(rad / 2);
+    return [ax * sn, ay * sn, az * sn, Math.cos(rad / 2)];
+  };
+  return quatNormalize(quatMultiply(quatMultiply(axis(0, 1, 0, yawDeg * D), axis(1, 0, 0, -pitchDeg * D)), axis(0, 0, 1, rollDeg * D))) as Quat;
+}
+
+/**
+ * Drawn rotation of a replicated row: mounts and vehicles bank and pitch by the server's
+ * `pitch` / `roll` around their replicated heading; everything else keeps its rotation.
+ */
+export function bankedRotation(rotation: Quat, pitchDeg: number, rollDeg: number): Quat {
+  if (Math.abs(pitchDeg) < 0.05 && Math.abs(rollDeg) < 0.05) return rotation;
+  return bodyRotation(yawOfQuat(rotation), pitchDeg, rollDeg);
 }
 
 export function yawOfQuat(q: readonly number[]): number {
@@ -130,10 +156,10 @@ export class DynamicsMirror {
       let t = this.tracked.get(id);
       const pose: Pose = { position: [...row.position], rotation: [...row.rotation] };
       if (!t) {
-        t = { row, clock: new PatchClock(), interp: new DynamicInterpolator(RENDER_DELAY, 0.25, 8), latest: pose, latestAt: nowS, shown: null, speed: 0 };
+        t = { row, clock: new PatchClock(), interp: new DynamicInterpolator(RENDER_DELAY, 0.25, 8), latest: pose, latestAt: nowS, shown: null, speed: 0, pitch: row.pitch, roll: row.roll, bankAt: nowS };
         this.tracked.set(id, t);
         t.interp.push({ time: t.clock.stamp(nowS), position: pose.position, rotation: pose.rotation, teleports: row.teleports });
-        t.speed = Math.hypot(row.velocity[0], row.velocity[2]);
+        t.speed = rowSpeed(row);
         continue;
       }
       const prev = t.row;
@@ -146,7 +172,7 @@ export class DynamicsMirror {
         t.latest = pose;
         t.latestAt = nowS;
       }
-      t.speed = Math.hypot(row.velocity[0], row.velocity[2]);
+      t.speed = rowSpeed(row);
     }
     for (const id of [...this.tracked.keys()]) if (!rows.has(id)) this.tracked.delete(id);
     this.stats.objects = this.tracked.size;
@@ -291,7 +317,7 @@ export class DynamicsMirror {
     if (t?.row.anim) return { name: CLIP_ALIASES[t.row.anim] ?? t.row.anim };
     const kind = this.deps.mountKind(id);
     const speed = own ? own.speed : (t?.speed ?? 0);
-    const airborne = own ? own.airborne : ((t?.row.flags ?? 0) & DYN.airborne) !== 0;
+    const airborne = own ? own.airborne : t ? rowAirborne(t.row) : false;
     const vy = own ? own.vy : (t?.row.velocity[1] ?? 0);
     if (kind === "flyer") return { name: !airborne ? (speed > 0.6 ? "walk" : "idle") : vy > 0.8 ? "flap" : "glide" };
     if (kind === "ground") return { name: speed > 7 ? "gallop" : speed > 0.3 ? "walk" : "idle" };
@@ -317,6 +343,14 @@ export class DynamicsMirror {
       else {
         const s = t.interp.sample(nowS);
         pose = s ? { position: s.position as Vec3, rotation: s.rotation as Quat } : t.latest;
+        // Mounts / vehicles: bank and pitch by the server's values (eased; snaps on a teleport).
+        if (t.row.kind === "mount" || t.row.kind === "vehicle") {
+          const k = 1 - Math.exp(-BANK_RATE * Math.max(0, Math.min(0.25, nowS - t.bankAt)));
+          t.pitch += (t.row.pitch - t.pitch) * k;
+          t.roll += (t.row.roll - t.roll) * k;
+          pose = { position: pose.position, rotation: bankedRotation(pose.rotation, t.pitch, t.roll) };
+        }
+        t.bankAt = nowS;
       }
       t.shown = pose;
       worldPoses.set(id, pose);
@@ -377,6 +411,7 @@ export class DynamicsMirror {
     return {
       ...this.stats,
       ids: [...this.tracked.keys()].sort(),
+      motion: Object.fromEntries([...this.tracked].filter(([, t]) => t.row.kind === "mount" || t.row.kind === "vehicle").map(([k, t]) => [k, { speed: Math.round(t.speed * 10) / 10, pitch: Math.round(t.row.pitch), roll: Math.round(t.row.roll), grounded: (t.row.flags & DYN.grounded) !== 0 }])),
       driven: [...this.driven].sort(),
       suppressed: [...this.suppressed].sort(),
       hidden: [...this.visibility].sort(),

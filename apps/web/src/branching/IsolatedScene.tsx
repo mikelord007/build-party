@@ -3,8 +3,9 @@
  * previewing one alternative. It has its own canvas, WorldView and local walker (no room, no
  * edits), so nothing done here reaches the shared world and nobody else sees it.
  *
- * Models come from the live session's recipe store (plus any the scene's caller registered);
- * versions whose models the server no longer serves draw as placeholders.
+ * Models come from the live session's recipe store (plus any the scene's caller registered); a
+ * past version's missing blobs are fetched from that revision (`?revision=N`), and anything the
+ * server no longer serves draws as a placeholder.
  */
 import { useEffect, useRef, useState } from "react";
 import type { WorldState } from "@buildparty/protocol";
@@ -62,7 +63,9 @@ export function IsolatedScene({ net, live, scene, onClose }: { net: NetSession; 
     setFailed(null);
     void (async () => {
       try {
-        await net.assets.preload(Object.values(scene.state.entities)).catch(() => undefined);
+        // Visit / compare show a past version: its blobs come from that revision (`?revision=N`).
+        const past = scene.kind !== "alternative" && scene.state.revision !== net.world.worldState.revision ? scene.state.revision : undefined;
+        await net.assets.preload(Object.values(scene.state.entities), past).catch(() => undefined);
         if (disposed) return;
         const pose = live.debugState().pose;
         const lp = new LocalPlayers({

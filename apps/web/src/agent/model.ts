@@ -4,10 +4,10 @@
  * from a step label, a `work` / `waiting` event or the job status, and every label actually shown is
  * recorded (`shown`) so tests can compare it with the events API.
  */
-import type { JobError, JobStatus, JobStep } from "@buildparty/protocol";
+import type { JobError, JobResultBounds, JobStatus, JobStep } from "@buildparty/protocol";
 import type { JobUiState } from "../components/jobs";
-import type { AgentEvent, Box, JobProvider, JobSummary, OwnJob, PublicJob } from "./types";
-import { humanFailure } from "./failureCopy";
+import type { AgentEvent, Box, JobProvider, JobSummary, OwnJob, PublicJob, WorkLabel } from "./types";
+import { describeFailure, type FailureView } from "./failureCopy";
 
 export interface JobModel {
   jobId: string;
@@ -25,15 +25,26 @@ export interface JobModel {
   lastEventId: number;
   work: { stepId: string; label: string | null; fraction: number } | null;
   waiting: { stepId: string; label: string } | null;
-  repairs: { stepId: string; code: string; action: string; reason: string }[];
+  /** Repair turns; `outcome` (pending / succeeded / failed / skipped) follows `repairOutcome` events. */
+  repairs: Repair[];
   failedSteps: { stepId: string; code: string; message: string }[];
   focus: Box | null;
   focusIds: string[];
   preview: { reasons: string[]; affected: { id: string; name: string }[]; bounds: Box | null; ghostIds: string[] } | null;
   question: string | null;
+  /** The server's candidates for the open question (null: none sent; the UI may guess). */
+  candidates: Candidate[] | null;
+  /** Work labels per step, in order (from `work` events and the job detail's `workLabels`). */
+  workLog: WorkLabel[];
   answered: boolean;
   reply: string | null;
-  done: { revision: number | null; roots: string[]; notes: string[] } | null;
+  /**
+   * The applied result: `bounds` frames "Show me" (solid parts only; null from older servers),
+   * `displaced` lists avatars the room moved out of the build.
+   */
+  done: { revision: number | null; roots: string[]; notes: string[]; bounds: JobResultBounds | null; displaced: { userId: string; position: number[] }[] } | null;
+  /** The build applied but its alternatives are still open: waiting for the player's pick (server flag). */
+  awaitingChoice: boolean;
   conflict: Record<string, unknown> | null;
   /** The server's estimate when the plan stopped at the high-cost gate (`highCost` event). */
   highCost: { generations: number; estimatedUsd: number; [k: string]: unknown } | null;
@@ -47,6 +58,9 @@ export interface JobModel {
   /** Labels this client displayed for the job (honesty audit). */
   shown: string[];
 }
+
+/** What a job whose alternatives are still open says (it is not "Added" until one is picked). */
+export const PICK_LABEL = "Waiting for your pick";
 
 export const ACTIVE: readonly JobStatus[] = ["queued", "planning", "generating", "validating", "preview", "committing"];
 export const RUNNING: readonly JobStatus[] = ["queued", "planning", "generating", "validating", "committing"];
@@ -73,10 +87,13 @@ export function emptyModel(jobId: string, creatorId: string, mine: boolean, now 
     focusIds: [],
     preview: null,
     question: null,
+    candidates: null,
+    workLog: [],
     answered: false,
     reply: null,
     done: null,
     conflict: null,
+    awaitingChoice: false,
     highCost: null,
     alternatives: null,
     stopping: false,
@@ -85,6 +102,103 @@ export function emptyModel(jobId: string, creatorId: string, mine: boolean, now 
     updatedAt: now,
     shown: [],
   };
+}
+
+export interface Repair {
+  stepId: string;
+  /** Step the repair re-ran (defaults to `stepId`). */
+  target: string;
+  code: string;
+  action: string;
+  reason: string;
+  outcome: RepairOutcome | null;
+}
+export type RepairOutcome = "pending" | "succeeded" | "failed" | "skipped";
+
+const OUTCOMES: readonly RepairOutcome[] = ["pending", "succeeded", "failed", "skipped"];
+const outcomeOf = (v: unknown): RepairOutcome | null => (OUTCOMES.includes(v as RepairOutcome) ? (v as RepairOutcome) : null);
+
+/** Apply a `repairOutcome` event: settles the newest still-pending repair of that step / target. */
+export function settleRepair(list: readonly Repair[], p: Record<string, unknown>): Repair[] {
+  const outcome = outcomeOf(p["outcome"]);
+  if (!outcome) return [...list];
+  const stepId = typeof p["stepId"] === "string" ? (p["stepId"] as string) : "";
+  const target = typeof p["target"] === "string" ? (p["target"] as string) : stepId;
+  const out = [...list];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const r = out[i]!;
+    if ((r.stepId === stepId || r.target === target) && (r.outcome === "pending" || r.outcome === null)) {
+      out[i] = { ...r, outcome };
+      return out;
+    }
+  }
+  return out;
+}
+
+/** Parse a job result's `bounds` ({ min, max, center, radius }); malformed values give null. */
+export function resultBoundsOf(v: unknown): JobResultBounds | null {
+  const b = v as Partial<JobResultBounds> | null | undefined;
+  const vec = (x: unknown): x is [number, number, number] => Array.isArray(x) && x.length === 3 && x.every((n) => typeof n === "number" && Number.isFinite(n));
+  if (!b || typeof b !== "object" || !vec(b.min) || !vec(b.max)) return null;
+  const center = vec(b.center) ? b.center : ([0, 1, 2].map((i) => (b.min![i]! + b.max![i]!) / 2) as [number, number, number]);
+  const radius = typeof b.radius === "number" && Number.isFinite(b.radius) && b.radius >= 0 ? b.radius : Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) / 2;
+  return { min: b.min, max: b.max, center, radius };
+}
+
+function displacedOf(v: unknown): { userId: string; position: number[] }[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((d): d is { userId: string; position: number[] } => !!d && typeof d.userId === "string" && Array.isArray(d.position) && d.position.length === 3);
+}
+
+/** Alternatives set status from the server (`running` / `ready` / null are still open). */
+export function altStatusOf(status: string | null | undefined): "open" | "chosen" | "discarded" | "failed" {
+  return status === "chosen" || status === "discarded" || status === "failed" ? status : "open";
+}
+
+export interface Candidate {
+  id: string;
+  label: string;
+  position: [number, number, number] | null;
+}
+
+/** The server's `clarification.candidates` (`[{ id, label, position }]`); malformed entries are dropped. */
+export function parseCandidates(v: unknown): Candidate[] | null {
+  if (!Array.isArray(v)) return null;
+  const out: Candidate[] = [];
+  for (const c of v as Record<string, unknown>[]) {
+    if (!c || typeof c !== "object" || typeof c["id"] !== "string" || !c["id"]) continue;
+    const p = c["position"];
+    const position = Array.isArray(p) && p.length === 3 && p.every((n) => typeof n === "number" && Number.isFinite(n)) ? ([p[0], p[1], p[2]] as [number, number, number]) : null;
+    out.push({ id: c["id"] as string, label: typeof c["label"] === "string" && c["label"] ? (c["label"] as string) : "Something", position });
+  }
+  return out;
+}
+
+/**
+ * The server's candidates as the UI numbers them (max 9, keyboard 1-9): the server's label, or the
+ * entity's current name when the label is missing; entities no longer in the world keep their
+ * position so the tag still points at the place.
+ */
+export function serverCandidates(list: readonly Candidate[], entity: (id: string) => { name: string } | null): { id: string; name: string; position: [number, number, number] | null; guess: false }[] {
+  return list
+    .filter((c) => entity(c.id) || c.position)
+    .slice(0, 9)
+    .map((c) => ({ id: c.id, name: c.label && c.label !== "Something" ? c.label : (entity(c.id)?.name ?? c.label), position: c.position, guess: false as const }));
+}
+
+/** Append work labels, keeping order and dropping repeats of the same label on the same step. */
+export function mergeWorkLog(log: readonly WorkLabel[], add: readonly WorkLabel[]): WorkLabel[] {
+  const out = [...log];
+  for (const w of add) {
+    if (!w.label || out.some((x) => x.stepId === w.stepId && x.label === w.label)) continue;
+    out.push(w);
+  }
+  return out.slice(-200);
+}
+
+/** One step's work history, oldest first (the live label is shown separately). */
+export function stepHistory(m: Pick<JobModel, "workLog">, stepId: string): string[] {
+  return m.workLog.filter((w) => w.stepId === stepId).map((w) => w.label);
 }
 
 const boxOf = (v: unknown): Box | null => {
@@ -105,6 +219,7 @@ export function applyView(m: JobModel, v: PublicJob | OwnJob): JobModel {
     createdAt: v.timings?.createdAt ?? m.createdAt,
     updatedAt: Date.now(),
   };
+  if (typeof v.awaitingChoice === "boolean") next.awaitingChoice = v.awaitingChoice;
   if (!own) return next;
   next.own = own;
   next.steps = own.steps ?? next.steps;
@@ -113,10 +228,17 @@ export function applyView(m: JobModel, v: PublicJob | OwnJob): JobModel {
   if (own.clarification) {
     next.question = own.clarification.question;
     next.answered = own.clarification.answer !== null;
+    const c = parseCandidates(own.clarification.candidates);
+    if (c) next.candidates = c;
   }
+  if (Array.isArray(own.workLabels)) next.workLog = mergeWorkLog(next.workLog, own.workLabels.filter((w) => w && typeof w.stepId === "string" && typeof w.label === "string"));
   if (own.preview) next.preview = { reasons: next.preview?.reasons ?? [], affected: own.preview.affected, bounds: own.preview.bounds, ghostIds: own.preview.ghostIds };
   else if (own.status !== "preview") next.preview = null;
-  if (own.result) next.done = { revision: own.result.revision, roots: own.result.roots, notes: own.result.notes };
+  if (own.result) next.done = { revision: own.result.revision, roots: own.result.roots, notes: own.result.notes, bounds: resultBoundsOf(own.result.bounds), displaced: displacedOf(own.result.displaced) };
+  if (own.alternatives) {
+    const status = altStatusOf(own.alternatives.status);
+    next.alternatives = { setId: own.alternatives.setId, count: next.alternatives?.setId === own.alternatives.setId ? next.alternatives.count : 0, status };
+  }
   if (own.waitingOn === null && next.waiting && own.status !== "generating") next.waiting = null;
   if (own.status === "cancelled" || own.status === "applied" || own.status === "failed") next.stopping = false;
   return next;
@@ -135,6 +257,7 @@ export function applyProgress(m: JobModel, p: { status: JobStatus; progress: num
     // A retry starts over: old failures and outputs no longer describe the job.
     next.failedSteps = [];
     next.done = null;
+    next.awaitingChoice = false;
     next.question = m.answered ? null : m.question;
   }
   return next;
@@ -173,6 +296,7 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
       break;
     case "work":
       next.work = { stepId, label: typeof p["label"] === "string" ? (p["label"] as string) : null, fraction: Number(p["fraction"]) || 0 };
+      if (next.work.label && stepId) next.workLog = mergeWorkLog(m.workLog, [{ stepId, label: next.work.label, at: e.at }]);
       if (next.waiting?.stepId === stepId) next.waiting = null;
       break;
     case "waiting":
@@ -190,7 +314,10 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
       if (next.waiting?.stepId === stepId) next.waiting = null;
       break;
     case "repair":
-      next.repairs = [...m.repairs, { stepId, code: String(p["code"] ?? ""), action: String(p["action"] ?? ""), reason: String(p["reason"] ?? "") }].slice(-20);
+      next.repairs = [...m.repairs, { stepId, target: typeof p["target"] === "string" && p["target"] ? (p["target"] as string) : stepId, code: String(p["code"] ?? ""), action: String(p["action"] ?? ""), reason: String(p["reason"] ?? ""), outcome: outcomeOf(p["outcome"]) }].slice(-20);
+      break;
+    case "repairOutcome":
+      next.repairs = settleRepair(m.repairs, p);
       break;
     case "focus": {
       const b = boxOf(p["bounds"]);
@@ -204,6 +331,7 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
       break;
     case "clarification":
       next.question = String(p["question"] ?? "");
+      next.candidates = parseCandidates(p["candidates"]);
       next.answered = false;
       break;
     case "conflict":
@@ -215,7 +343,8 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
       break;
     }
     case "done":
-      next.done = { revision: typeof p["revision"] === "number" ? (p["revision"] as number) : null, roots: (p["roots"] as string[]) ?? [], notes: (p["notes"] as string[]) ?? [] };
+      next.done = { revision: typeof p["revision"] === "number" ? (p["revision"] as number) : null, roots: (p["roots"] as string[]) ?? [], notes: (p["notes"] as string[]) ?? [], bounds: resultBoundsOf(p["bounds"]), displaced: displacedOf(p["displaced"]) };
+      if (typeof p["awaitingChoice"] === "boolean") next.awaitingChoice = p["awaitingChoice"] as boolean;
       next.work = null;
       next.waiting = null;
       break;
@@ -228,7 +357,9 @@ export function applyEvent(m: JobModel, e: AgentEvent): JobModel {
 /** Spec 4.8 presentation state. */
 export function uiState(m: JobModel): JobUiState {
   if (m.status === "planning" && m.question && !m.answered) return "needs-input";
-  if (m.status === "applied" && m.alternatives?.status === "open") return "pick";
+  // Alternatives still open: the build is held for the player's pick, not "applied" yet. A chosen /
+  // discarded set (polled) wins over a stale server flag.
+  if (m.status === "applied" && (m.alternatives ? m.alternatives.status === "open" : m.awaitingChoice)) return "pick";
   if (m.status === "applied" && m.steps.some((s) => s.status === "failed" || s.status === "skipped")) return "partial";
   return m.status;
 }
@@ -241,7 +372,7 @@ export function currentLabel(m: JobModel): string {
   if (m.stopping) return "Stopping…";
   const st = uiState(m);
   if (st === "needs-input") return "Waiting for your answer";
-  if (st === "pick") return "Pick one";
+  if (st === "pick") return PICK_LABEL;
   if (m.waiting && ACTIVE.includes(m.status)) return m.waiting.label;
   const active = m.steps.find((s) => s.status === "active");
   if (m.work?.label && active && m.work.stepId === active.key) return m.work.label;
@@ -290,12 +421,18 @@ export function shortState(m: JobModel): string {
 }
 
 /**
- * Plain failure sentence (spec 4.8 failure copy, review P0-01): known causes map to fixed copy and
- * the server's raw message (coordinates, entity ids) is never printed; codes stay in Behind the world.
+ * The failure as the card shows it (spec 4.8, review P0-01): the server's player sentence when the
+ * error has a `category` (its icon and action come from the category), fixed copy by code for old
+ * records. `details.technical` and codes stay in Behind the world.
  */
-export function failureLine(m: JobModel): string | null {
+export function failureView(m: Pick<JobModel, "status" | "error">): FailureView | null {
   if (m.status !== "failed" || !m.error) return null;
-  return humanFailure(m.error.code, m.error.message);
+  return describeFailure(m.error);
+}
+
+/** Plain failure sentence (see {@link failureView}). */
+export function failureLine(m: Pick<JobModel, "status" | "error">): string | null {
+  return failureView(m)?.text ?? null;
 }
 
 /** Badge kind and label for the job's provider (fixture vs model, local vs cloud). */

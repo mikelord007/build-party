@@ -120,6 +120,60 @@
   color: var(--text-muted);
 }
 
+/* World creation: the server's steps, in order, with the time each took. */
+.create-progress {
+  margin-top: var(--space-3);
+}
+.create-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+.create-step {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.create-step__mark {
+  display: inline-flex;
+  align-self: center;
+  justify-content: center;
+}
+.create-step--done .create-step__mark {
+  color: var(--status-success);
+}
+.create-step--failed .create-step__mark,
+.create-step--failed .create-step__detail {
+  color: var(--status-danger);
+}
+.create-step--pending .create-step__mark {
+  color: var(--status-working);
+}
+.create-step__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+}
+.create-step__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.create-step__detail {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.create-step__ms {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 /* Skeletons: the shared faceted shimmer, but none at all under reduced motion (spec 1.3). */
 .gal-skeleton {
   list-style: none;
@@ -182,6 +236,10 @@
 }
 
 /* ----------------------------------------------------------------------------- my worlds tiles */
+.live-badge.gal-tile__live {
+  top: var(--space-2);
+  bottom: auto;
+}
 .gal-tile__thumb {
   position: relative;
   display: block;

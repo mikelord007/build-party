@@ -85,6 +85,28 @@
 .agent-step__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .agent-step__live { color: var(--status-working); animation: agent-pulse 1.4s var(--ease-in-out) infinite; }
 .agent-step__fail { color: var(--status-danger); margin-left: var(--space-2); }
+/* Step history (server work labels): a quiet indented trail under the step. */
+.agent-steps > li { flex-wrap: wrap; }
+.agent-step__log {
+  flex-basis: 100%;
+  list-style: none;
+  margin: 0 0 2px;
+  padding: 0 0 0 calc(var(--space-2) + 8px);
+  color: var(--text-secondary);
+  display: grid;
+  gap: 1px;
+}
+.agent-steps .agent-step__log li { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-step__log li::before { content: "· "; }
+.agent-repairs li[data-outcome="pending"] { color: var(--text-secondary); }
+.agent-fail {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--status-danger);
+}
+.agent-fail > svg { flex: none; margin-top: 2px; }
+.agent-fail p { margin: 0; }
 .agent-repairs {
   margin: 0;
   padding: var(--space-2);
@@ -300,7 +322,11 @@
 .terrain-pop {
   position: absolute;
   right: calc(100% + var(--space-2));
-  top: 0;
+  /* The brush sits low in the tool rail: grow upwards so "Shape the ground" stays on screen. */
+  bottom: 0;
+  top: auto;
+  max-height: calc(100vh - 2 * var(--inset, 16px));
+  overflow-y: auto;
   width: 280px;
   display: grid;
   gap: var(--space-2);

@@ -11,6 +11,7 @@ import type { Role } from "@buildparty/protocol";
 import type { Vec3 } from "../engine/sources";
 import type { WorldSession } from "./session";
 import type { PublicConfig } from "../lib/api";
+import { provenanceOf } from "../lib/provenance";
 import { createStore } from "../lib/store";
 import { ConflictCards, ConnectionBanner, NetSharePanel } from "./netPanels";
 import { avatarOf, slotOfColour } from "../net/look";
@@ -525,33 +526,38 @@ function IdentityGroup({ ctx, hud, set }: { ctx: WorldCtx; hud: HudState; set: S
   );
 }
 
-/** Honest provenance: LOCAL sandbox, or the server's storage label (local disk / cloud). */
+/**
+ * Honest provenance from the server's public config modes: LOCAL (local dev disk, not Archil) or
+ * Cloud storage, plus FIXTURE AI (scripted rules, no model) and "No AI" when the agent can't run.
+ */
 function ProvenanceBadge({ ctx }: { ctx: WorldCtx }) {
   if (!ctx.session.net) return <Badge kind="local">Local</Badge>;
-  const st = ctx.config?.provenance.storage;
-  const ai = ctx.config?.provenance.ai;
-  const title = [st ? `Storage: ${st.label}` : null, ai ? `Agent: ${ai.label}${ai.fixture ? " (fixture)" : ""}` : null].filter(Boolean).join(" · ");
+  const p = provenanceOf(ctx.config);
+  const title = p ? [`Storage: ${p.storageLabel}`, `Agent: ${p.aiLabel}${p.aiConfigured ? "" : " (not set up)"}`, p.assetsLabel ? `Assets: ${p.assetsLabel}` : null].filter(Boolean).join(" · ") : "Provenance not reported";
   return (
     // Short labels keep the identity group clear of the centred mode switch; the title carries detail.
-    <span className="provenance" title={title} aria-label={title} role="note" data-testid="provenance">
-      <Badge kind={st?.cloud ? "cloud" : "local"}>{st?.cloud ? "Cloud" : "Local"}</Badge>
-      {ai?.fixture && <Badge kind="fixture">Fixture AI</Badge>}
+    <span className="provenance" title={title} aria-label={title} role="note" data-testid="provenance" data-storage={p ? (p.localStorage ? "local" : "live") : undefined} data-ai={p ? (!p.aiConfigured ? "none" : p.fixtureAi ? "fixture" : "live") : undefined}>
+      {p && <Badge kind={p.localStorage ? "local" : "cloud"}>{p.localStorage ? "Local" : "Cloud"}</Badge>}
+      {p?.fixtureAi && <Badge kind="fixture">Fixture AI</Badge>}
+      {p && !p.aiConfigured && <Badge kind="info">No AI</Badge>}
     </span>
   );
 }
 
 /**
- * Phone layout (<= 599 px): one combined LOCAL badge after the world name that opens Behind the
+ * Phone layout (<= 599 px): one compact badge group after the world name that opens Behind the
  * world, so local and fixture modes stay labelled (review P1-04). Hidden on wider screens by CSS.
  */
 function CompactProvenance({ ctx, onOpen }: { ctx: WorldCtx; onOpen: () => void }) {
-  const st = ctx.config?.provenance.storage;
-  const ai = ctx.config?.provenance.ai;
-  if (ctx.session.net && st?.cloud && !ai?.fixture) return null;
-  const detail = !ctx.session.net ? "Local sandbox" : [st && !st.cloud ? "Local storage" : null, ai?.fixture ? "fixture AI (no model)" : null].filter(Boolean).join(", ");
+  const p = provenanceOf(ctx.config);
+  if (ctx.session.net && p && !p.localStorage && !p.fixtureAi && p.aiConfigured) return null;
+  const detail = !ctx.session.net ? "Local sandbox" : p ? [p.localStorage ? p.storageLabel : null, p.fixtureAi ? p.aiLabel : null, !p.aiConfigured ? "AI isn't set up on this server" : null].filter(Boolean).join(", ") : "Provenance not reported";
+  const local = !ctx.session.net || !!p?.localStorage;
   return (
-    <button type="button" className="provenance-compact" onClick={onOpen} aria-label={`LOCAL: ${detail}. Open Behind the world`} data-testid="provenance-compact">
-      <Badge kind="local">Local</Badge>
+    <button type="button" className="provenance-compact" onClick={onOpen} aria-label={`${local ? "LOCAL" : "Cloud"}${p?.fixtureAi ? " and FIXTURE" : ""}: ${detail}. Open Behind the world`} title={detail} data-testid="provenance-compact">
+      {local && <Badge kind="local">Local</Badge>}
+      {ctx.session.net && p?.fixtureAi && <Badge kind="fixture">Fixture</Badge>}
+      {ctx.session.net && p && !p.aiConfigured && <Badge kind="info">No AI</Badge>}
     </button>
   );
 }
@@ -887,7 +893,7 @@ function Conversation({ ctx, hud, set, promptRef, onSent }: { ctx: WorldCtx; hud
     );
 
   const firstBuild = ctx.session.world.worldState.revision <= 1 && !agentHasJobs;
-  const placeholder = tab === "agent" && agentPrompt.adjusting ? "What should change? Wider, stone instead of wood, turn it around…" : tab === "agent" ? (firstBuild && !hud.targets.length ? "What should we build first?" : "Tell your agent what to build…") : "Say something to everyone…";
+  const placeholder = tab === "agent" && agentBlocked && agent && !agent.aiConfigured() ? "AI isn't set up on this server" : tab === "agent" && agentPrompt.adjusting ? "What should change? Wider, stone instead of wood, turn it around…" : tab === "agent" ? (firstBuild && !hud.targets.length ? "What should we build first?" : "Tell your agent what to build…") : "Say something to everyone…";
   return (
     <section className="hud-conv" aria-label="Conversation" style={playerStyle(slot)}>
       {hud.coach && tab === "agent" && (
@@ -1490,9 +1496,10 @@ function WorldBehind({ ctx, lastContext, onClose }: { ctx: WorldCtx; lastContext
   if (agent) return <LiveBehind ctx={ctx} agent={agent} onClose={onClose} />;
   if (net) {
     const cfg = ctx.config?.provenance;
+    const prov = provenanceOf(ctx.config);
     const saved = net.world.saved.get();
     const data: BehindData = {
-      provenance: cfg?.storage.cloud ? "cloud" : "local",
+      provenance: prov && !prov.localStorage ? "cloud" : "local",
       revision: ctx.session.world.worldState.revision,
       revisionId: net.world.manifestHash ?? "unknown",
       objects: st.entities + st.instances,
@@ -1500,8 +1507,8 @@ function WorldBehind({ ctx, lastContext, onClose }: { ctx: WorldCtx; lastContext
       builders: people.map((p) => ({ name: `${p.name}${p.you ? " (you)" : ""}`, slot: p.slot, role: p.role[0]!.toUpperCase() + p.role.slice(1), ping: p.connected ? "live" : "reconnecting", holding: "" })),
       jobs: [],
       providers: [
-        { role: "Storage", value: cfg?.storage.label ?? "server", badge: cfg?.storage.cloud ? "cloud" : "local" },
-        { role: "Agent", value: cfg ? `${cfg.ai.label}${cfg.ai.model ? ` (${cfg.ai.model})` : ""}` : "unknown", badge: cfg?.ai.fixture ? "fixture" : cfg?.storage.cloud ? "cloud" : "local" },
+        { role: "Storage", value: prov?.storageLabel ?? "server", badge: prov && !prov.localStorage ? "cloud" : "local" },
+        { role: "Agent", value: prov ? `${prov.aiLabel}${cfg?.ai.model ? ` (${cfg.ai.model})` : ""}` : "unknown", badge: prov?.fixtureAi ? "fixture" : prov && !prov.localStorage ? "cloud" : "local" },
         { role: "Physics", value: "Rapier character controller (server authority, client prediction)", badge: "local" },
         { role: "Room", value: `${net.conn.wire.downMsgs} messages in, ${net.conn.wire.upMsgs} out`, badge: "local" },
       ],

@@ -4,20 +4,22 @@
  * small, only when the creator allows remixing) are separate tab stops. The thumbnail and title also
  * link to Play (for pointer users; not extra tab stops).
  */
-import type { GalleryCardDto } from "@buildparty/protocol";
+import type { GalleryCardDto, GalleryCardExtDto } from "@buildparty/protocol";
 import { Link, navigate } from "../lib/router";
 import { Button } from "../ui/primitives";
 import { Icon } from "../ui/icons";
-import { cardLabel, playedCopy } from "./model";
+import { cardLabel, playedCopy, remixedCopy, remixedFromPrivate } from "./model";
 import { Cover } from "./shared";
 
 export function playHref(releaseId: string): string {
   return `/play/${encodeURIComponent(releaseId)}`;
 }
 
-export function ReleaseCard({ card, onRemix }: { card: GalleryCardDto; onRemix: (card: GalleryCardDto) => void }) {
+export function ReleaseCard<C extends GalleryCardDto & Partial<Pick<GalleryCardExtDto, "remixCount" | "remixedFrom">>>({ card, onRemix }: { card: C; onRemix: (card: C) => void }) {
   const href = playHref(card.releaseId);
   const played = playedCopy(card.playCount);
+  const remixed = remixedCopy(card.remixCount);
+  const from = card.remixedFrom ?? null;
   return (
     <article className="gcard gal-card" aria-label={cardLabel(card)} data-testid="gallery-card" data-release-id={card.releaseId}>
       <Link href={href} className="gal-card__thumb" tabIndex={-1} aria-hidden="true">
@@ -38,6 +40,14 @@ export function ReleaseCard({ card, onRemix }: { card: GalleryCardDto; onRemix: 
         {played && (
           <p className="gcard__meta">
             <Icon.Play size={14} /> {played.charAt(0).toLowerCase() + played.slice(1)}
+            {remixed ? ` · ${remixed.charAt(0).toLowerCase() + remixed.slice(1)}` : ""}
+          </p>
+        )}
+        {!played && remixed && <p className="gcard__meta">{remixed}</p>}
+        {from && (
+          <p className="gcard__meta" data-testid="gallery-remixed-from">
+            <Icon.Share size={14} /> Remix of{" "}
+            {remixedFromPrivate(from) ? "a private world" : from.releaseId ? <Link href={playHref(from.releaseId)}>{from.title}</Link> : from.title}
           </p>
         )}
         <div className="gcard__actions">

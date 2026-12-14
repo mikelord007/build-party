@@ -118,28 +118,55 @@ export class AgentApi {
     const r = await this.call<{ events: Omit<AgentEvent, "jobId">[] }>("GET", `/jobs/${encodeURIComponent(jobId)}/events?after=${after}`);
     return r.data.events.map((e) => ({ ...e, jobId }));
   }
-  /** Live events over SSE (`after` resumes after a refresh). Returns a close function. */
-  stream(jobId: string, after: number, onEvent: (e: AgentEvent) => void, onError: () => void): () => void {
-    if (typeof EventSource === "undefined") {
+  /** SSE url for a job's events, resuming after persisted event id `after` (0 = from the start). */
+  eventsUrl(jobId: string, after: number): string {
+    return this.url(`/jobs/${encodeURIComponent(jobId)}/events?after=${Math.max(0, Math.floor(after) || 0)}`);
+  }
+
+  /**
+   * Live events over SSE. `after` resumes after a refresh (query param; EventSource can't set
+   * headers). On a network blip the browser reconnects by itself and sends `Last-Event-ID` (the
+   * server resumes after the larger of the two); `onReopen` fires when such a reconnect succeeds.
+   * `onError` fires only when the stream is closed for good (refused, or the server ended it):
+   * the caller reopens with the last persisted id it holds. Returns a close function.
+   */
+  stream(jobId: string, after: number, onEvent: (e: AgentEvent) => void, onError: () => void, onReopen?: () => void, Source: typeof EventSource | undefined = typeof EventSource === "undefined" ? undefined : EventSource): () => void {
+    if (!Source) {
       onError();
       return () => undefined;
     }
-    const es = new EventSource(this.url(`/jobs/${encodeURIComponent(jobId)}/events?after=${after}`), { withCredentials: true });
+    const es = new Source(this.eventsUrl(jobId, after), { withCredentials: true });
+    let dropped = false;
+    let closed = false;
     const handle = (m: MessageEvent) => {
       try {
         const d = JSON.parse(String(m.data)) as AgentEvent;
-        onEvent({ id: Number(d.id) || 0, jobId: d.jobId ?? jobId, at: String(d.at ?? ""), kind: String(d.kind ?? (m.type || "message")), payload: (d.payload ?? {}) as Record<string, unknown> });
+        onEvent({ id: Number(d.id) || Number(m.lastEventId) || 0, jobId: d.jobId ?? jobId, at: String(d.at ?? ""), kind: String(d.kind ?? (m.type || "message")), payload: (d.payload ?? {}) as Record<string, unknown> });
       } catch {
         /* ignore malformed frames */
       }
     };
-    const kinds = ["status", "plan", "step", "work", "tool", "focus", "repair", "waiting", "visible", "preview", "clarification", "conflict", "highCost", "rebase", "rebuild", "done", "message"];
+    const kinds = ["status", "plan", "step", "work", "tool", "focus", "repair", "repairOutcome", "waiting", "visible", "preview", "clarification", "conflict", "highCost", "rebase", "rebuild", "done", "message"];
     for (const k of kinds) es.addEventListener(k, handle as EventListener);
+    es.onopen = () => {
+      if (dropped && !closed) onReopen?.();
+      dropped = false;
+    };
     es.onerror = () => {
+      if (closed) return;
+      // CONNECTING: the browser is retrying with Last-Event-ID; leave it to it.
+      if (es.readyState !== Source.CLOSED) {
+        dropped = true;
+        return;
+      }
+      closed = true;
       es.close();
       onError();
     };
-    return () => es.close();
+    return () => {
+      closed = true;
+      es.close();
+    };
   }
   async cancel(jobId: string, reason?: string): Promise<OwnJob> {
     return (await this.call<{ job: OwnJob }>("POST", `/jobs/${encodeURIComponent(jobId)}/cancel`, reason ? { reason } : {})).data.job;

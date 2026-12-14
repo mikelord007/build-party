@@ -1,6 +1,7 @@
 /**
  * Content-addressed blobs through the server's asset gateway
- * (`GET /api/assets/:worldId/:branchId/:kind/:hash`, cookie auth, immutable caching).
+ * (`GET /api/assets/:worldId/:branchId/:kind/:hash`, cookie auth, immutable caching; `?revision=N`
+ * serves a past revision's blobs, for visiting / comparing old versions).
  *
  * Before entities are swapped in, their dependencies are preloaded here: model GLBs (registered in
  * the RecipeStore so the mesh provider serves them by hash) and BPCM collision meshes (decoded for
@@ -65,14 +66,20 @@ export class AssetLoader {
     for (const a of assets) this.kinds.set(a.hash, a.kind);
   }
 
-  private async fetchBlob(hash: string, kinds: readonly string[]): Promise<ArrayBuffer | null> {
+  /** Gateway URL of a blob; `revision` asks for a past revision of the branch (`?revision=N`). */
+  assetUrl(kind: string, hash: string, revision?: number): string {
+    const base = `/api/assets/${encodeURIComponent(this.worldId)}/${encodeURIComponent(this.branchId)}/${kind}/${encodeURIComponent(hash)}`;
+    return revision !== undefined && Number.isInteger(revision) && revision > 0 ? `${base}?revision=${revision}` : base;
+  }
+
+  private async fetchBlob(hash: string, kinds: readonly string[], revision?: number): Promise<ArrayBuffer | null> {
     const known = this.kinds.get(hash);
     const order = known ? [known, ...kinds.filter((k) => k !== known)] : kinds;
     const t0 = performance.now();
     for (const kind of order) {
       if (this.disposed) return null;
       try {
-        const res = await this.fetchImpl(`/api/assets/${encodeURIComponent(this.worldId)}/${encodeURIComponent(this.branchId)}/${kind}/${encodeURIComponent(hash)}`, { credentials: "include" });
+        const res = await this.fetchImpl(this.assetUrl(kind, hash, revision), { credentials: "include" });
         if (!res.ok) continue;
         const buf = await res.arrayBuffer();
         if ((await contentHashOfBytes(new Uint8Array(buf))) !== hash) {
@@ -92,13 +99,15 @@ export class AssetLoader {
     return null;
   }
 
-  private once(hash: string, kinds: readonly string[]): Promise<ArrayBuffer | null> {
-    let p = this.inflight.get(hash);
+  private once(hash: string, kinds: readonly string[], revision?: number): Promise<ArrayBuffer | null> {
+    const key = revision !== undefined ? `${hash}@${revision}` : hash;
+    let p = this.inflight.get(key);
     if (!p) {
-      p = this.fetchBlob(hash, kinds);
-      this.inflight.set(hash, p);
+      // A past version's blob may be gone from the head: ask for that revision first, then the head.
+      p = revision !== undefined ? this.fetchBlob(hash, kinds, revision).then((b) => b ?? this.fetchBlob(hash, kinds)) : this.fetchBlob(hash, kinds);
+      this.inflight.set(key, p);
       p.then((b) => {
-        if (!b) this.inflight.delete(hash); // allow a retry later
+        if (!b) this.inflight.delete(key); // allow a retry later
       });
     }
     return p;
@@ -110,14 +119,17 @@ export class AssetLoader {
     return modelHashesOf(list).every((h) => this.recipes.model(h) !== undefined) && collisionHashesOf(list).every((h) => this.collision.has(h));
   }
 
-  /** Fetch every missing dependency of these entities. Resolves when done (failures leave placeholders). */
-  async preload(entities: Iterable<Entity>): Promise<void> {
+  /**
+   * Fetch every missing dependency of these entities. Resolves when done (failures leave
+   * placeholders). `revision`: the entities belong to that past revision (visit / compare).
+   */
+  async preload(entities: Iterable<Entity>, revision?: number): Promise<void> {
     const list = [...entities];
     const jobs: Promise<void>[] = [];
     for (const h of modelHashesOf(list)) {
       if (this.recipes.model(h)) continue;
       jobs.push(
-        this.once(h, ["model", "other"]).then((b) => {
+        this.once(h, ["model", "other"], revision).then((b) => {
           if (b && !this.disposed) this.recipes.registerModel(h, b);
         }),
       );
@@ -125,7 +137,7 @@ export class AssetLoader {
     for (const h of collisionHashesOf(list)) {
       if (this.collision.has(h)) continue;
       jobs.push(
-        this.once(h, ["other", "snapshot", "model"]).then((b) => {
+        this.once(h, ["other", "snapshot", "model"], revision).then((b) => {
           if (!b || this.disposed) return;
           try {
             this.collision.set(h, decodeCollisionMesh(b));

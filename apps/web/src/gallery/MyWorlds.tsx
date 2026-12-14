@@ -1,7 +1,8 @@
 /**
  * Home "Your worlds" (spec 1.1 item 3, replaces the old "Jump back in" list): the worlds this person
  * can open on the server (GET /api/worlds), a "Published" mark for worlds with a live release
- * (GET /api/me/releases), plus the local sandbox tile when this device has used it. Does not create a
+ * (GET /api/me/releases), the world's cover picture and who is in it now (`thumbnail`,
+ * `currentPlayers` from GET /api/worlds), plus the local sandbox tile when this device has used it. Does not create a
  * session: with no session and no sandbox the section is omitted (spec 1.3 first visit).
  */
 import { useEffect, useState } from "react";
@@ -23,6 +24,8 @@ interface Tile {
   /** The world's latest picture, when the server lists one. */
   cover: string | null;
   published: ReleaseDto["visibility"] | null;
+  /** People in the world's live room right now (0 = nobody / unknown). */
+  players: number;
   local: boolean;
 }
 
@@ -40,11 +43,12 @@ function toTiles(worlds: WorldSummary[], published: Map<string, ReleaseDto["visi
     revision: w.headRevision,
     cover: w.thumbnail?.url ?? null,
     published: published.get(w.worldId) ?? null,
+    players: typeof w.currentPlayers === "number" && w.currentPlayers > 0 ? w.currentPlayers : 0,
     local: false,
   }));
   const sandbox: Tile[] = loadRecent()
     .filter((w) => w.id === "wld_sandbox")
-    .map((w) => ({ id: w.id, title: w.title, at: w.editedAt, meta: "Local sandbox", href: "/sandbox", revision: null, cover: null, published: null, local: true }));
+    .map((w) => ({ id: w.id, title: w.title, at: w.editedAt, meta: "Local sandbox", href: "/sandbox", revision: null, cover: null, published: null, players: 0, local: true }));
   return [...server, ...sandbox].sort((a, b) => (Number.isFinite(b.at) ? b.at : 0) - (Number.isFinite(a.at) ? a.at : 0));
 }
 
@@ -93,13 +97,18 @@ export function MyWorlds() {
         <ul className="tiles">
           {s.tiles.slice(0, 12).map((w) => {
             const opened = Number.isFinite(w.at) ? relativeTime(w.at) : null;
-            const label = [w.title, opened ? `opened ${opened}` : null, w.meta, w.published ? VIS_WORD[w.published] : null].filter(Boolean).join(", ");
+            const label = [w.title, w.players > 0 ? `${w.players} in it now` : null, opened ? `opened ${opened}` : null, w.meta, w.published ? VIS_WORD[w.published] : null].filter(Boolean).join(", ");
             return (
               <li key={w.id}>
                 <Link className="tile gal-tile" href={w.href} aria-label={label} data-testid="my-world" data-world-id={w.id}>
                   <span className="gal-tile__thumb">
                     <Cover seed={w.id} title={w.title} url={w.cover} />
                     {w.published && <span className="live-badge gal-tile__pub">{VIS_WORD[w.published]}</span>}
+                    {w.players > 0 && (
+                      <span className="live-badge gal-tile__live" data-testid="my-world-players">
+                        <span className="live-dot" /> {w.players} in it now
+                      </span>
+                    )}
                   </span>
                   <span className="tile__title">{w.title}</span>
                   {opened && <span className="tile__meta">Opened {opened}</span>}

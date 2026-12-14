@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createWorldState, type Entity } from "@buildparty/protocol";
 import { BranchingError, branchingErrorCopy, highCostEstimateOf } from "./api";
 import { askHighCost, highCostStore } from "./highCost";
-import { attributionFor, loadAttributions, rememberAttribution } from "./store";
+import { attributionFor, creditsFromServer, creditsStale, loadAttributions, rememberAttribution, setCredits } from "./store";
 
 class MemStorage {
   private m = new Map<string, string>();
@@ -48,6 +48,12 @@ describe("error copy", () => {
   });
 });
 
+describe("restore is owner-only", () => {
+  it("explains the 403 without blaming the request", () => {
+    expect(branchingErrorCopy(new BranchingError(403, "restoreOwnerOnly", "Only the owner can restore."))).toMatch(/^Only the world's owner can restore/);
+  });
+});
+
 describe("import attribution", () => {
   beforeEach(() => {
     (globalThis as { localStorage?: unknown }).localStorage = new MemStorage();
@@ -61,10 +67,20 @@ describe("import attribution", () => {
       { ...base, id: "ent_other", parent: null, name: "Tree" },
     ] as unknown as Entity[];
     const state = createWorldState({ worldId: "wld_x", entities: ents });
-    rememberAttribution("wld_x", { importId: "imp_1", rootIds: ["ent_root"], title: "Castle", creatorName: "Maya", sourceWorldId: "wld_src", at: 1 });
+    // The server's per-entity rows (descendants included); the newest row for an entity wins.
+    const rows = [
+      { entityId: "ent_root", importId: "imp_0", sourceWorldId: null, sourceReleaseId: "rel_1", sourceTitle: "Old", sourceRevision: 1, importedBy: null, at: "2026-01-01T00:00:00Z" },
+      { entityId: "ent_root", importId: "imp_1", sourceWorldId: "wld_src", sourceReleaseId: null, sourceTitle: "Castle", sourceRevision: 3, importedBy: { userId: "u1", displayName: "Maya" }, at: "2026-01-02T00:00:00Z" },
+    ];
+    setCredits("wld_x", "brn_main", 5, creditsFromServer(rows));
     const list = loadAttributions("wld_x");
-    expect(list).toHaveLength(1);
-    expect(attributionFor(list, state, "ent_part")?.title).toBe("Castle");
+    expect(Object.keys(list)).toEqual(["ent_root"]);
+    expect(attributionFor(list, state, "ent_part")).toMatchObject({ title: "Castle", importedBy: "Maya", importId: "imp_1" });
     expect(attributionFor(list, state, "ent_other")).toBeNull();
+    expect(creditsStale("wld_x", "brn_main", 5)).toBe(false);
+    expect(creditsStale("wld_x", "brn_main", 6, Date.now() + 5000)).toBe(true);
+    expect(creditsStale("wld_x", "brn_other", 5)).toBe(true);
+    rememberAttribution("wld_x", ["ent_other"], { importId: "imp_2", title: null, importedBy: null, sourceWorldId: null, sourceReleaseId: "rel_2", at: 1 });
+    expect(attributionFor(loadAttributions("wld_x"), state, "ent_other")?.importId).toBe("imp_2");
   });
 });

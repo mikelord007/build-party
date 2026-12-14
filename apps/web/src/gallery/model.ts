@@ -2,7 +2,7 @@
  * Pure helpers for the gallery, play page, remix and lineage UI (no React, no DOM): copy for counts,
  * cover placeholders, the gallery paging reducer and the lineage tree flattening / collapse rules.
  */
-import type { GalleryCardDto, LineageNodeDto, ReleaseDto } from "@buildparty/protocol";
+import type { GalleryCardDto, GalleryCardExtDto, LineageNodeDto, ReleaseDto } from "@buildparty/protocol";
 
 // ------------------------------------------------------------------------------------- copy
 
@@ -89,9 +89,12 @@ export function publishedWorlds(releases: readonly Pick<ReleaseDto, "worldId" | 
 
 // ------------------------------------------------------------------------------ gallery paging
 
+/** A gallery card; `remixCount` / `remixedFrom` are additive (absent from older servers). */
+export type GalleryCardView = GalleryCardDto & Partial<Pick<GalleryCardExtDto, "remixCount" | "remixedFrom">>;
+
 export interface GalleryState {
   status: "loading" | "ready" | "error";
-  cards: GalleryCardDto[];
+  cards: GalleryCardView[];
   nextCursor: string | null;
   /** A "Load more" request is in flight. */
   more: boolean;
@@ -102,7 +105,7 @@ export interface GalleryState {
 export type GalleryAction =
   | { type: "load" }
   | { type: "loadMore" }
-  | { type: "page"; cards: GalleryCardDto[]; nextCursor: string | null; append: boolean }
+  | { type: "page"; cards: GalleryCardView[]; nextCursor: string | null; append: boolean }
   | { type: "fail"; append: boolean };
 
 export const GALLERY_INITIAL: GalleryState = { status: "loading", cards: [], nextCursor: null, more: false, moreError: false };

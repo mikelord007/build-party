@@ -6,9 +6,11 @@
 import path from "node:path";
 import { type Browser, type Page, expect, test } from "@playwright/test";
 import { DOCS_SCREENS, type Friend, closeAll, createInvite, joinViaInvite, myUserId, newFriend, waitLive } from "./net-helpers";
-import { approach, createFlatWorld, createWorld, holdInput, interact, myPos, play, prefabNear, propose, walkPath, walkTo, withBehaviour } from "./play-helpers";
+import { approach, createFlatWorld, createWorld, holdInput, interact, myPos, play, playMode, prefabNear, propose, walkPath, walkTo, withBehaviour } from "./play-helpers";
 
-test.describe.configure({ mode: "serial" });
+// Not serial: the tests share A / B's world while they pass, but each can set up on its own
+// (`if (!A) await setup(browser)`), so one failure does not hide the results of the rest.
+test.describe.configure({ mode: "default" });
 
 let A: Friend;
 let B: Friend;
@@ -157,13 +159,20 @@ test("race: grid, countdown lights, gates in order (wrong gate hint), laps, fini
     }
     console.log(`[play] race gate ${gate.index} passed at ${Math.round((Date.now() - raceT0) / 100) / 10} s`);
     if (!shot && i === 1) {
-      // Face the next gate (camera follows) so the shot shows the course ahead.
-      const nd = await play(A.page);
-      const ng = nd.checkpoints.find((c) => c.index === nd.nextGate);
+      // Face the infield (camera follows) from high and further back, so the shot shows the racer,
+      // the loop of gates, the rival in the infield and the HUD (a low camera behind a racer on a
+      // banked deck sees mostly the deck wall).
       const me = await myPos(A.page);
-      if (ng) await holdInput(A.page, { move: [0, 0], yawDeg: (Math.atan2(ng.position[0] - me[0], ng.position[2] - me[2]) * 180) / Math.PI });
-      await A.page.waitForTimeout(900);
+      await holdInput(A.page, { move: [0, 0], yawDeg: (Math.atan2(cx - me[0], cz - me[2]) * 180) / Math.PI });
+      await A.page.waitForTimeout(700);
+      await A.page.evaluate(() => {
+        const v = (window as unknown as { __bpDebug: { view?: { camera: { zoom(f: number): void }; touch: { look(dx: number, dy: number): void } } } }).__bpDebug.view;
+        v?.camera.zoom(3.2);
+        v?.touch.look(0, 180); // about +40 degrees of pitch (~56 in all): over the gates, not into them
+      });
+      await A.page.waitForTimeout(1500);
       await A.page.screenshot({ path: path.join(DOCS_SCREENS, "play-race.png") });
+      await A.page.evaluate(() => (window as unknown as { __bpDebug: { view?: { camera: { reset(): void } } } }).__bpDebug.view?.camera.reset());
       shot = true;
     }
   }
@@ -180,6 +189,7 @@ test("race: grid, countdown lights, gates in order (wrong gate hint), laps, fini
 test("smoke: farm, carousel, villager, obstacle course", async ({ browser }) => {
   if (!A) await setup(browser); // when run on its own (-g smoke)
   await holdInput(A.page, null);
+  await playMode(A.page); // interactions are Play actions (in Build the prompt is only a hint)
   // Clear the track first so the new things sit on the ground, not on the old deck height.
   if (await A.page.evaluate(() => !!(window as unknown as { __bpDebug: { net: { world: { worldState: { entities: Record<string, unknown> } } } } }).__bpDebug.net.world.worldState.entities["ent_e2e_track"]))
     await propose(A.page, [{ op: "delete", id: "ent_e2e_track", cascade: true }], "Remove the track");
@@ -223,7 +233,9 @@ test("smoke: farm, carousel, villager, obstacle course", async ({ browser }) => 
   await interact(A.page);
   await expect.poll(async () => (await play(A.page)).riding, { timeout: 10_000 }).toBeNull();
 
-  // Obstacle course: checkpoint then finish (round, firstToFinish).
+  // Obstacle course: checkpoint then finish (round, firstToFinish). Run after the race, this also
+  // checks that the deleted track's gates no longer count (the server must forget their checkpoint
+  // registrations when the track goes; a stale finish line makes this finish "wrongOrder").
   await propose(
     A.page,
     [

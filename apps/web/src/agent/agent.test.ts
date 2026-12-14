@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { SelectionContext } from "@buildparty/protocol";
 import { AgentApiError, kindOf, refusalCopy } from "./api";
 import { freezeForSubmit, sanitiseBox, targetArea } from "./freeze";
-import { applyEvent, applyProgress, currentLabel, emptyModel, failureLine, labelSource, progressGroup, providerBadge, uiState } from "./model";
+import { PICK_LABEL, applyEvent, applyProgress, applyView, currentLabel, emptyModel, failureLine, failureView, labelSource, progressGroup, providerBadge, resultBoundsOf, settleRepair, uiState } from "./model";
+import type { OwnJob } from "./types";
 
 const base: SelectionContext = {
   revision: 3,
@@ -74,7 +75,48 @@ describe("job model", () => {
   });
   it("explains failures plainly", () => {
     const m = { ...emptyModel("job_1", "u1", true), status: "failed" as const, error: { code: "dependencyMissing", message: "nothing tagged 'castle' exists and no job is building one", retryable: false } };
-    expect(failureLine(m as never)).toMatch(/no castle here yet/);
+    // Old record (no category): fixed copy by code, the raw message is not parsed or printed.
+    expect(failureLine(m as never)).toMatch(/isn't here yet/);
+    expect(failureLine(m as never)).not.toContain("tagged");
+  });
+  it("shows the server's player copy when the error has a category", () => {
+    const copy = "There's no castle here yet and nobody is building one. Nothing in your world changed.";
+    const m = { ...emptyModel("job_1", "u1", true), status: "failed" as const, error: { code: "dependencyMissing", category: "missingDependency", message: copy, retryable: false, details: { technical: "nothing tagged 'castle' exists and no job is building one" } } };
+    expect(failureLine(m as never)).toBe(copy);
+    expect(failureView(m as never)?.category).toBe("missingDependency");
+  });
+  it("never shows details.technical on the card", () => {
+    const m = { ...emptyModel("job_1", "u1", true), status: "failed" as const, error: { code: "placementOverlap", category: "noRoom", message: "", retryable: true, details: { technical: "would overlap Castle (castle-1a2b3c4d) at (3, 4)" } } };
+    expect(failureLine(m as never)).toBe("There isn't room there. Pick another spot and try again.");
+  });
+  it("keeps result bounds, displaced avatars and the pick state from `done`", () => {
+    let m = applyProgress(emptyModel("job_1", "u1", true), { status: "applied", progress: 1, steps: [] });
+    m = applyEvent(m, { id: 9, jobId: "job_1", at: "", kind: "done", payload: { revision: 4, roots: ["e1"], notes: [], bounds: { min: [0, 0, 0], max: [2, 2, 2], center: [1, 1, 1], radius: 1.73 }, displaced: [{ userId: "u2", position: [5, 0, 5] }], awaitingChoice: true } });
+    expect(m.done?.bounds?.center).toEqual([1, 1, 1]);
+    expect(m.done?.displaced).toEqual([{ userId: "u2", position: [5, 0, 5] }]);
+    expect(uiState(m)).toBe("pick");
+    expect(currentLabel(m)).toBe(PICK_LABEL);
+    expect(progressGroup(m)).toBe("Waiting for review");
+  });
+  it("reads awaitingChoice / alternatives from the own job view", () => {
+    const view = { jobId: "job_1", creatorId: "u1", worldId: "w", branchId: "b", status: "applied", progress: 1, label: "Making options", provider: { name: "fixture" }, costCategory: "cheap", operationIds: [], appliedRevision: 3, timings: { createdAt: 1, statusAt: 1 }, awaitingChoice: true, alternatives: { setId: "set_1", status: "ready" }, prompt: "p", selection: base, baseRevision: 1, steps: [], error: null, retryCount: 0, maxRetries: 2, fence: 0, groupId: null, kind: "prompt", waitingOn: null, plan: null, clarification: null, preview: null, result: { roots: [], notes: [], summary: "", revision: 3, firstVisibleMs: null, bounds: null, displaced: [] }, planner: null } as unknown as OwnJob;
+    let m = applyView(emptyModel("job_1", "u1", true), view);
+    expect(m.alternatives).toMatchObject({ setId: "set_1", status: "open" });
+    expect(uiState(m)).toBe("pick");
+    m = applyView(m, { ...view, awaitingChoice: false, alternatives: { setId: "set_1", status: "chosen" } } as OwnJob);
+    expect(uiState(m)).toBe("applied");
+  });
+  it("settles repairs from repairOutcome events", () => {
+    let m = applyEvent(emptyModel("job_1", "u1", true), { id: 1, jobId: "job_1", at: "", kind: "repair", payload: { stepId: "s1", code: "placementOverlap", action: "retry", target: "s1", reason: "moved it", outcome: "pending" } });
+    expect(m.repairs[0]?.outcome).toBe("pending");
+    m = applyEvent(m, { id: 2, jobId: "job_1", at: "", kind: "repairOutcome", payload: { stepId: "s1", target: "s1", outcome: "succeeded" } });
+    expect(m.repairs[0]?.outcome).toBe("succeeded");
+    expect(settleRepair(m.repairs, { stepId: "s9", outcome: "failed" })).toEqual(m.repairs);
+  });
+  it("validates result bounds", () => {
+    expect(resultBoundsOf({ min: [0, 0, 0], max: [2, 0, 0] })).toEqual({ min: [0, 0, 0], max: [2, 0, 0], center: [1, 0, 0], radius: 1 });
+    expect(resultBoundsOf({ min: [0, 0], max: [1, 1, 1] })).toBeNull();
+    expect(resultBoundsOf(null)).toBeNull();
   });
   it("labels fixture providers honestly", () => {
     expect(providerBadge({ name: "fixture" }).kind).toBe("fixture");

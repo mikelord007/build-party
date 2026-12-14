@@ -52,7 +52,7 @@ export class MockApiClient implements ApiClient {
   publicConfig = notHere("Server config");
   async createWorld() {
     this.maybeFail();
-    return { worldId: createId("world"), branchId: "main", revision: 1 };
+    return { worldId: createId("world"), branchId: "main", revision: 1, streamed: false };
   }
   async listWorlds() {
     return [];

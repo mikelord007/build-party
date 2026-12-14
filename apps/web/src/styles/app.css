@@ -327,6 +327,9 @@ hr {
 .badge--local {
   color: var(--badge-local);
 }
+.badge--info {
+  color: var(--text-secondary);
+}
 .badge--cloud {
   color: var(--badge-cloud);
 }
@@ -2499,6 +2502,19 @@ hr {
 .kv dd {
   margin: 0;
 }
+/* Behind the world: ancestry chains read top (this one) to bottom (the origin). */
+.btw__chain > li + li {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border-subtle);
+}
+.btw__jobdetail {
+  margin: var(--space-1) 0 var(--space-2) var(--space-5);
+  font-size: var(--text-xs);
+}
+.btw__hashes {
+  gap: 0;
+  overflow-wrap: anywhere;
+}
 .plain {
   list-style: none;
   padding: 0;
@@ -3176,17 +3192,31 @@ html[data-hud-mode="play"] .toast {
   padding: 0;
   min-height: 40px;
   align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
   cursor: pointer;
 }
 @media (max-width: 599px) {
   .hud-identity .provenance {
     display: none;
   }
+  /* The badges stack in one small column so the world name keeps room to be read. */
   .hud-identity .provenance-compact {
     display: inline-flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
   }
   .hud-identity .provenance-compact .badge {
     display: inline-flex;
+    justify-content: center;
+    padding: 0 3px;
+    font-size: 9px;
+    line-height: 1.35;
+    letter-spacing: 0.04em;
+  }
+  .hud-identity .world-name {
+    min-width: 6ch;
   }
 }
 

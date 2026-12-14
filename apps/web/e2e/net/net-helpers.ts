@@ -114,7 +114,12 @@ export async function createEmptyWorld(f: Friend, slot: number): Promise<string>
 
 /** Owner: Share -> choose role -> Create link; returns the link. */
 export async function createInvite(owner: Page, role: "Build" | "Play" | "Watch"): Promise<string> {
-  await owner.getByTestId("share").click();
+  // In Play the top bar keeps only the people count; Share lives in the Build Party menu there.
+  if (await owner.getByTestId("share").isVisible()) await owner.getByTestId("share").click();
+  else {
+    await owner.getByRole("button", { name: "Build Party menu" }).click();
+    await owner.getByTestId("menu").getByRole("menuitem", { name: "Share" }).click();
+  }
   await expect(owner.getByTestId("share-dialog")).toBeVisible();
   await owner.getByTestId("invite-role").getByRole("radio", { name: role }).click();
   await owner.getByTestId("invite-create").click();

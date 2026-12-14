@@ -4,10 +4,11 @@
  * (the gameplay client's autopilot drives the same path the keyboard does) and act with
  * `player.interact`. Every wait is on replicated server state, never on wall-clock guesses.
  */
+import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { type Browser, expect, test } from "@playwright/test";
-import { DOCS_SCREENS, type Friend, closeAll, composite2x2, createInvite, joinViaInvite, myUserId, newFriend, waitLive } from "./net-helpers";
-import { approach, createWorld, audio, centreOf, dynRow, holdInput, interact, myPos, play, prefabNear, propose, sound, walkTo, withBehaviour } from "./play-helpers";
+import { type Browser, type BrowserContext, expect, test } from "@playwright/test";
+import { DOCS_SCREENS, type Friend, closeAll, createInvite, joinViaInvite, myUserId, newFriend, waitLive } from "./net-helpers";
+import { approach, createWorld, audio, centreOf, dynRow, holdInput, interact, myPos, play, playMode, prefabNear, propose, sound, walkTo, withBehaviour } from "./play-helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -32,6 +33,28 @@ async function setup(browser: Browser): Promise<void> {
 test.afterAll(async () => {
   await closeAll([A, B, C]);
 });
+
+/** Screenshots side by side (rider | observer) on a blank page (the app's CSP refuses data: fetches). */
+async function compositeRow(ctx: BrowserContext, pngs: Buffer[], out: string): Promise<void> {
+  const page = await ctx.newPage();
+  const b64 = await page.evaluate(async (imgs) => {
+    const bmps = await Promise.all(imgs.map(async (s) => createImageBitmap(await (await fetch(`data:image/png;base64,${s}`)).blob())));
+    const w = bmps[0]!.width;
+    const h = bmps[0]!.height;
+    const gap = 6;
+    const c = new OffscreenCanvas(w * bmps.length + gap * (bmps.length - 1), h);
+    const g = c.getContext("2d")!;
+    g.fillStyle = "#16110d";
+    g.fillRect(0, 0, c.width, c.height);
+    bmps.forEach((b, i) => g.drawImage(b, i * (w + gap), 0, w, h));
+    const buf = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+    let s = "";
+    for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return btoa(s);
+  }, pngs.map((p) => p.toString("base64")));
+  await page.close();
+  writeFileSync(out, Buffer.from(b64, "base64"));
+}
 
 async function score(f: Friend, userId: string): Promise<number> {
   return (await play(f.page)).round.scores.find((s) => s.id === userId)?.score ?? 0;
@@ -178,6 +201,8 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   // The late joiner is done: fewer software-GL pages sharing the CPU.
   await C?.ctx.close();
   C = null;
+  // Back in Build after the round: riding is a Play action (in Build the prompt is only a hint).
+  for (const f of [A, B]) await playMode(f.page);
   await approach(A.page, DRAGON);
   await expect(A.page.getByTestId("interact-text")).toHaveText("Ride the dragon");
   await interact(A.page);
@@ -204,7 +229,29 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   const remoteA = await B.page.evaluate((uid) => (window as unknown as { __bpDebug: { net: { players: { remotes(t: number): { userId?: string; id: string; position: number[] }[] } } } }).__bpDebug.net.players.remotes(performance.now()).find((r) => r.id === uid || r.userId === uid)?.position ?? null, aId);
   const d = (await dynRow(B.page, DRAGON))!;
   if (remoteA) expect(Math.hypot(remoteA[0]! - d.x, remoteA[2]! - d.z)).toBeLessThan(4);
+  // Screenshot: the rider's view (A, Play mode, camera pulled back) beside an observer's (B, camera
+  // turned towards the dragon and tilted up to it).
+  await A.page.evaluate(() => (window as unknown as { __bpDebug: { view?: { camera: { zoom(f: number): void } } } }).__bpDebug.view?.camera.zoom(1.5));
+  // Hover (H held: brake and hold position) so the dragon stays where B's camera is aimed.
+  await holdInput(A.page, { move: [0, 0] });
+  await A.page.keyboard.down("h");
+  await A.page.waitForTimeout(1500);
+  const aim = (await dynRow(B.page, DRAGON))!;
+  const bAt = await myPos(B.page);
+  const up = (Math.atan2(aim.y - (bAt[1] + 1.5), Math.hypot(aim.x - bAt[0], aim.z - bAt[2])) * 180) / Math.PI;
+  await B.page.evaluate(
+    ({ p, up }) => {
+      const v = (window as unknown as { __bpDebug: { view?: { camera: { frame(p: number[]): void; zoom(f: number): void }; touch: { look(dx: number, dy: number): void } } } }).__bpDebug.view;
+      v?.camera.frame(p);
+      v?.camera.zoom(1.8);
+      // Default pitch is 16 degrees down; look up so the dragon sits in the upper middle of the frame.
+      v?.touch.look(0, -Math.min(40, 16 + up * 0.6) / 0.22);
+    },
+    { p: [aim.x, aim.y, aim.z], up },
+  );
+  await A.page.waitForTimeout(1200);
   const shots = [await A.page.screenshot(), await B.page.screenshot()];
+  await A.page.keyboard.up("h");
   // B steps out to the home page while A lands (frees the shared software-GL CPU so A's input
   // stream stays continuous: see the report on idle input fill). Route exit closes B's audio.
   await B.page.getByTestId("world-canvas").click({ position: { x: 30, y: 200 } });
@@ -241,14 +288,17 @@ test("dragon: A rides and flies, B sees it, B is refused, A dismounts; a rider's
   await interact(A.page);
   await expect.poll(async () => (await dynRow(A.page, DRAGON))?.riderUserId ?? "x", { timeout: 10_000 }).toBe("");
   await expect.poll(async () => (await play(A.page)).riding, { timeout: 10_000 }).toBeNull();
-  await composite2x2(A.ctx, [shots[0]!, shots[1]!, shots[0]!, shots[1]!], path.join(DOCS_SCREENS, "dragon-ride-two-browsers.png"));
+  await compositeRow(A.ctx, [shots[0]!, shots[1]!], path.join(DOCS_SCREENS, "dragon-ride-two-browsers.png"));
 
   // B comes back, mounts, then leaves the world (route exit): the dragon is released for everyone.
   await B.page.goto(new URL(worldUrl).pathname);
   await waitLive(B.page);
   // An idle, riderless mount may have no dynamic row at all: no row means nobody is riding it.
   await expect.poll(async () => (await dynRow(B.page, DRAGON))?.riderUserId ?? "", { timeout: 20_000 }).toBe("");
-  await approach(B.page, DRAGON);
+  await playMode(B.page);
+  // Walk to where the dragon is now (A landed it near, not on, its authored spot).
+  const parked = await dynRow(B.page, DRAGON);
+  await approach(B.page, DRAGON, parked ? { centre: [parked.x, parked.y, parked.z] } : {});
   await interact(B.page);
   await expect.poll(async () => (await dynRow(A.page, DRAGON))?.riderUserId ?? "", { timeout: 10_000 }).toBe(bId);
   await B.page.goto("/");
@@ -261,6 +311,7 @@ test("drawbridge: A raises it, B sees it swing up, A lowers it again", async () 
   // A castle (its gate has the built-in drawbridge behaviour), gate facing A.
   await propose(A.page, [await prefabNear(A.page, "ent_e2e_castle", "castle", 0, 42, {}, 180)], "Add a castle");
   const bridges = await withBehaviour(A.page, "drawbridge", "ent_e2e_castle");
+  await playMode(A.page);
   expect(bridges.length).toBeGreaterThan(0);
   const id = bridges[0]!.id;
   const p = await approach(A.page, id, { timeout: 90_000 });
@@ -304,9 +355,16 @@ test("audio: graph only after a gesture, cues reach it, mute silences it", async
   await A.page.evaluate(() => (window as unknown as { __bpDebug: { sound: { engine: { play(n: string): boolean } } } }).__bpDebug.sound.engine.play("fanfare"));
   await expect.poll(async () => (await sound(A.page)).level, { timeout: 5000 }).toBeGreaterThan(0.001);
   // Mute: master gain to zero.
-  await A.page.getByRole("button", { name: "Mute sound" }).click();
+  // The top bar has the sound button in Build; in Play it is in the Build Party menu.
+  const toggleSound = async (name: string) => {
+    const btn = A.page.getByRole("button", { name, exact: true });
+    if (await btn.isVisible()) return btn.click();
+    await A.page.getByRole("button", { name: "Build Party menu" }).click();
+    await A.page.getByTestId("menu").getByRole("menuitem", { name, exact: true }).click();
+  };
+  await toggleSound("Mute sound");
   await expect.poll(async () => (await sound(A.page)).masterGain ?? 1, { timeout: 5000 }).toBeLessThan(0.01);
-  await A.page.getByRole("button", { name: "Unmute sound" }).click();
+  await toggleSound("Unmute sound");
   await expect.poll(async () => (await sound(A.page)).masterGain ?? 0, { timeout: 5000 }).toBeGreaterThan(0.1);
 });
 

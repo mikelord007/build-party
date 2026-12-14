@@ -13,8 +13,9 @@ import { Icon } from "../ui/icons";
 import type { WorldCtx } from "../world/hud";
 import { type AgentController, type WorkArea, agentFor } from "./controller";
 import { boxCentre } from "./freeze";
-import { type JobModel, RUNNING, currentLabel, failureLine, progressGroup, providerBadge, shortState, uiState } from "./model";
-import { pastTense, stripIdsAndCoords, uniqueRepairs } from "./failureCopy";
+import { type JobModel, RUNNING, currentLabel, failureView, progressGroup, providerBadge, shortState, stepHistory, uiState } from "./model";
+import { provenanceOf } from "../lib/provenance";
+import { type FailureView, failureNames, pastTense, repairLine, stripIdsAndCoords, uniqueRepairs } from "./failureCopy";
 import type { Box, ThreadMessage } from "./types";
 import "./agent.css";
 
@@ -77,7 +78,7 @@ export function ProviderBadge({ m }: { m: Pick<JobModel, "provider"> }) {
 export function AgentJobCard({ agent, m, inline = false }: { agent: AgentController; m: JobModel; inline?: boolean }) {
   const st = uiState(m);
   const v = viewOf(agent, m);
-  const fail = failureLine(m);
+  const fail = failureView(m);
   const running = RUNNING.includes(m.status);
   const label = currentLabel(m);
   const btn = (text: string, run: () => void, variant: "primary" | "quiet" = "quiet", testId?: string) => (
@@ -94,7 +95,9 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
     else if (running && !m.stopping) actions.push(btn("Cancel", () => void agent.cancel(m.jobId), "quiet", "job-cancel"));
     else if (m.retriedAs) {
       /* ran again as a new request: that card carries on */
-    } else if (m.status === "failed" || m.status === "conflict") actions.push(btn("Retry", () => void agent.retry(m.jobId), "primary", "job-retry"));
+    } else if (m.status === "conflict") actions.push(btn("Retry", () => void agent.retry(m.jobId), "primary", "job-retry"));
+    else if (m.status === "failed" && fail?.action === "confirmCost") actions.push(btn("Review cost", () => void agent.retry(m.jobId), "primary", "job-retry"));
+    else if (m.status === "failed" && fail?.action !== "none") actions.push(btn("Retry", () => void agent.retry(m.jobId), "primary", "job-retry"));
     else if (m.status === "cancelled") actions.push(btn("Run again", () => void agent.retry(m.jobId), "quiet", "job-run-again"));
     if ((m.status === "applied" && st !== "pick") || st === "partial") actions.push(btn("Show me", () => agent.focus(m.jobId), "quiet", "job-show-me"));
   }
@@ -121,6 +124,9 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
           {m.steps.map((s) => {
             const live = s.status === "active" ? (m.waiting?.stepId === s.key ? m.waiting.label : m.work?.stepId === s.key && m.work.label ? m.work.label : null) : null;
             const failed = m.failedSteps.find((f) => f.stepId === s.key);
+            // What the step went through, in the server's words (kept across a refresh); the live
+            // label is already on the line above.
+            const past = stepHistory(m, s.key).filter((l) => l !== s.label && l !== live);
             return (
               <li key={s.key} className={cx("step", `step--${s.status}`)} data-testid="agent-step" data-step={s.key}>
                 <span className="step__dot" aria-hidden="true" />
@@ -131,6 +137,13 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
                   {s.status === "skipped" && <span className="agent-step__fail">Skipped</span>}
                 </span>
                 <span className="sr-only"> ({s.status})</span>
+                {past.length > 0 && (
+                  <ul className="agent-step__log" aria-label={`${s.label}: what happened`} data-testid="agent-step-log">
+                    {past.slice(-4).map((l, i) => (
+                      <li key={`${i}-${l}`}>{l}</li>
+                    ))}
+                  </ul>
+                )}
               </li>
             );
           })}
@@ -139,21 +152,53 @@ export function AgentJobCard({ agent, m, inline = false }: { agent: AgentControl
       {m.repairs.length > 0 && m.status !== "failed" && (
         <ul className="agent-repairs" aria-label="Fixes">
           {uniqueRepairs(m.repairs).map((r, i) => (
-            <li key={`${r.stepId}-${i}`} data-testid="agent-repair">
-              <Icon.Spark size={12} /> {r.action === "abort" ? "Couldn't fix it" : r.action === "skip" ? "Skipped a check" : "Fixed it"}: {stripIdsAndCoords(r.reason)}
+            <li key={`${r.stepId}-${i}`} data-testid="agent-repair" data-outcome={r.outcome ?? "unknown"}>
+              <Icon.Spark size={12} /> {repairLine(r)}: {stripIdsAndCoords(r.reason)}
             </li>
           ))}
         </ul>
       )}
       {m.status === "applied" && m.done?.notes.length ? <p className="muted agent-job__notes">{stripIdsAndCoords(m.done.notes.join(" "))}</p> : null}
       {m.retriedAs && <p className="muted agent-small">Ran again as a new request.</p>}
-      {fail && (
-        <p className="job-row__error" role="status" data-testid="agent-job-error">
-          {fail}
-        </p>
-      )}
+      {fail && <FailureNote fail={fail} />}
       {actions.length > 0 && <footer className="job-card__actions">{actions}</footer>}
     </section>
+  );
+}
+
+const FAILURE_ICON: Record<string, keyof typeof Icon> = {
+  offIsland: "Flag",
+  noRoom: "Block",
+  checkFailed: "Check",
+  needsInput: "Help",
+  notFound: "Find",
+  missingDependency: "Find",
+  needsConfirmation: "Spark",
+  budget: "Block",
+  aiUnavailable: "Spark",
+  permission: "Users",
+  serverBusy: "Undo",
+  nothingToUndo: "Undo",
+  invalidRequest: "Help",
+  cancelled: "X",
+  timeout: "X",
+  internal: "X",
+};
+
+/** The failure sentence with an icon chosen by category; the objects it names as chips (no ids). */
+function FailureNote({ fail }: { fail: FailureView }) {
+  const I = Icon[(fail.category && FAILURE_ICON[fail.category]) || "X"];
+  const names = failureNames(fail);
+  return (
+    <div className="agent-fail" role="status" data-testid="agent-job-failure" data-category={fail.category ?? "unknown"}>
+      <I size={14} aria-hidden="true" />
+      <div>
+        <p className="job-row__error" data-testid="agent-job-error">
+          {fail.text}
+        </p>
+        {names && !fail.names.some((n) => fail.text.includes(n)) && <p className="muted agent-small">Involves {names}.</p>}
+      </div>
+    </div>
   );
 }
 
@@ -277,7 +322,8 @@ export function AgentNotices({ agent }: { agent: AgentController }) {
   const quota = u ? Number(u.quotas["generationsPerUserPerDay"] ?? 0) : 0;
   // Review P1-08: no meter in fixture mode (nothing is billed); otherwise only from 80% of the
   // daily quota, as requests left. Dollars stay in Behind the world.
-  const fixture = !!agent.config?.provenance.ai.fixture;
+  const prov = provenanceOf(agent.config);
+  const fixture = !!prov?.fixtureAi;
   const used = u ? u.today.jobsBilled : 0;
   const showUsage = !!u && !fixture && quota > 0 && used >= quota * 0.8;
   const left = Math.max(0, quota - used);
@@ -292,8 +338,8 @@ export function AgentNotices({ agent }: { agent: AgentController }) {
         </div>
       )}
       {disabled && (
-        <p className="agent-notice agent-notice--disabled" role="note" data-testid="agent-disabled">
-          {disabled}
+        <p className="agent-notice agent-notice--disabled" role="note" data-testid="agent-disabled" data-reason={agent.aiConfigured() ? undefined : "aiNotSetUp"}>
+          {!agent.aiConfigured() && <Icon.Spark size={14} />} {disabled}
         </p>
       )}
       {s.notice && (
@@ -391,7 +437,7 @@ export function useAgentFeed(agent: AgentController | null, openTab: (tab: "agen
     const st = uiState(j);
     if (RUNNING.includes(j.status) && st !== "needs-input") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? currentLabel(j) : j.label, state: shortState(j), progress: j.progress, action: null, pinned: true });
     else if (st === "needs-input") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? "Waiting for your answer" : `Has a question for ${who.name}`, state: "", progress: null, action: j.mine ? { label: "Answer", run: () => agent.setOpenCard(j.jobId) } : null, pinned: j.mine });
-    else if (st === "pick") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? `Pick one of ${j.alternatives?.count || 3} options` : `${who.name} is picking an option`, state: "", progress: null, action: null, pinned: j.mine });
+    else if (st === "pick") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? `Waiting for your pick: ${j.alternatives?.count || 3} options` : `${who.name} is picking an option`, state: "", progress: null, action: null, pinned: j.mine });
     else if (st === "preview") rows.push({ id: j.jobId, slot: who.slot, actor, what: j.mine ? `Preview ready: ${j.label.toLowerCase()}` : `Preview of ${j.label.toLowerCase()}, waiting for ${who.name}`, state: "", progress: null, action: j.mine ? { label: "Review", run: () => agent.setOpenCard(j.jobId) } : null, pinned: j.mine });
     else if (j.status === "failed" && j.mine && !j.retriedAs && now - j.updatedAt < 120_000) rows.push({ id: j.jobId, slot: who.slot, actor, what: `Couldn't finish: ${j.label.toLowerCase()}`, state: "", progress: null, action: { label: "Retry", run: () => void agent.retry(j.jobId) }, pinned: true });
     else if (j.status === "applied" && now - j.updatedAt < 6000) rows.push({ id: j.jobId, slot: who.slot, actor, what: pastTense(j.label), state: "just now", progress: null, action: j.mine ? { label: "Show me", run: () => agent.focus(j.jobId) } : null, pinned: false });
@@ -600,6 +646,8 @@ function PreviewCard({ ctx, agent, m }: { ctx: WorldCtx; agent: AgentController;
 function CandidateTags({ ctx, agent, jobId }: { ctx: WorldCtx; agent: AgentController; jobId: string }) {
   const cands = agent.candidates(jobId);
   const ref = useRef<HTMLDivElement>(null);
+  const candRef = useRef(cands);
+  candRef.current = cands;
   useEffect(() => {
     const draw = () => {
       const el = ref.current;
@@ -609,9 +657,11 @@ function CandidateTags({ ctx, agent, jobId }: { ctx: WorldCtx; agent: AgentContr
       el.querySelectorAll<HTMLElement>("[data-cand]").forEach((b) => {
         const id = b.dataset["cand"]!;
         const e = ctx.session.world.worldState.entities[id];
-        if (!e) return;
-        const b2 = agent.entityBox(id);
-        const p = b2 ? [(b2.min[0]! + b2.max[0]!) / 2, b2.max[1]! + 0.5, (b2.min[2]! + b2.max[2]!) / 2] : e.transform.position;
+        // Server candidates carry a position: use it when the entity isn't (or no longer) here.
+        const at = candRef.current.find((c) => c.id === id)?.position ?? null;
+        if (!e && !at) return;
+        const b2 = e ? agent.entityBox(id) : null;
+        const p = b2 ? [(b2.min[0]! + b2.max[0]!) / 2, b2.max[1]! + 0.5, (b2.min[2]! + b2.max[2]!) / 2] : e ? e.transform.position : [at![0], at![1] + 0.5, at![2]];
         const q = project(ctx, p);
         if (!q) {
           b.style.display = "none";
@@ -647,7 +697,7 @@ function CandidateTags({ ctx, agent, jobId }: { ctx: WorldCtx; agent: AgentContr
   return (
     <div ref={ref} className="cand-tags">
       {cands.map((c, i) => (
-        <button key={c.id} type="button" className="cand-tag" data-cand={c.id} data-testid="candidate-tag" aria-label={`Answer: ${c.name}`} onClick={() => void agent.answer(jobId, `The ${c.name}`, c.id)}>
+        <button key={c.id} type="button" className="cand-tag" data-cand={c.id} data-source={c.guess ? "guess" : "server"} data-testid="candidate-tag" aria-label={`Answer: ${c.name}`} onClick={() => void agent.answer(jobId, `The ${c.name}`, c.id)}>
           {i + 1}
         </button>
       ))}
@@ -689,6 +739,7 @@ function ClarifyCard({ agent, m }: { agent: AgentController; m: JobModel }) {
         )}
       </p>
       {guess && m.question && <p className="muted agent-small">{m.question}</p>}
+      {guess?.guess && <p className="muted agent-small" data-testid="clarify-guess">A guess from what's nearby. If it's wrong, point at the right one.</p>}
       <div className="ghost-card__actions agent-clarify__actions">
         {guess && (
           <Button ref={yes} variant="primary" size="sm" onClick={() => void agent.answer(m.jobId, `The ${guess.name}`, guess.id)} data-testid="clarify-yes">

@@ -1,12 +1,11 @@
 /**
  * Home "Discover public games" (spec 1.1 item 4, 1.3, 7.7): public releases from GET /api/gallery
- * (needs a session, so a guest one is made first, like invites), skeletons while loading, error and
- * empty states, and "Load more" with the server's cursor.
+ * (works signed out: browsing never creates a guest session; Remix makes one first, like invites),
+ * skeletons while loading, error and empty states, and "Load more" with the server's cursor.
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import type { GalleryCardDto } from "@buildparty/protocol";
 import { Button } from "../ui/primitives";
-import { GALLERY_INITIAL, galleryReducer } from "./model";
+import { GALLERY_INITIAL, type GalleryCardView, galleryReducer } from "./model";
 import { ReleaseCard } from "./ReleaseCard";
 import { RemixDialog } from "./RemixDialog";
 import { loadApiClient, loadBranching, loadIdentity } from "./shared";
@@ -15,15 +14,25 @@ const PAGE = 12;
 
 export function Discover() {
   const [s, dispatch] = useReducer(galleryReducer, GALLERY_INITIAL);
-  const [remix, setRemix] = useState<GalleryCardDto | null>(null);
+  const [remix, setRemix] = useState<GalleryCardView | null>(null);
   const live = useRef(true);
   const firstNew = useRef<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
   const fetchPage = useCallback(async (cursor: string | null) => {
-    const [{ api }, { ensurePerson }, { branchingApi }] = await Promise.all([loadApiClient(), loadIdentity(), loadBranching()]);
-    await ensurePerson(api);
+    const { branchingApi } = await loadBranching();
     return branchingApi.gallery(cursor, PAGE);
+  }, []);
+
+  // Remixing makes a world, so it needs a session (a guest one if signed out); browsing does not.
+  const openRemix = useCallback(async (card: GalleryCardView) => {
+    try {
+      const [{ api }, { ensurePerson }] = await Promise.all([loadApiClient(), loadIdentity()]);
+      await ensurePerson(api);
+    } catch {
+      /* the dialog reports a failed remix itself */
+    }
+    if (live.current) setRemix(card);
   }, []);
 
   const load = useCallback(() => {
@@ -91,7 +100,7 @@ export function Discover() {
           <ul className="cards" ref={listRef}>
             {s.cards.map((c) => (
               <li key={c.releaseId}>
-                <ReleaseCard card={c} onRemix={setRemix} />
+                <ReleaseCard card={c} onRemix={(card) => void openRemix(card)} />
               </li>
             ))}
           </ul>

@@ -23,6 +23,12 @@ export interface DynRow {
   teleports: number;
   /** `prefab|paramsJson` for round-spawned objects, "" for authored ones. */
   prefab: string;
+  /** Mounts / vehicles: body pitch in degrees (nose up positive); 0 otherwise / older servers. */
+  pitch: number;
+  /** Mounts / vehicles: bank in degrees (right side down positive); 0 otherwise / older servers. */
+  roll: number;
+  /** Mounts / vehicles / NPCs: forward speed in m/s (signed while ridden); null from older servers. */
+  speed: number | null;
 }
 
 /** DYNAMIC_FLAGS (@buildparty/simulation), repeated so this module stays dependency-free. */
@@ -91,7 +97,51 @@ export function dynRowOf(o: Rec, key: string): DynRow {
     flags: num(o["flags"]),
     teleports: num(o["teleports"]),
     prefab: str(o["prefab"]),
+    pitch: num(o["pitch"]),
+    roll: num(o["roll"]),
+    speed: typeof o["speed"] === "number" && Number.isFinite(o["speed"]) ? (o["speed"] as number) : null,
   };
+}
+
+/** Horizontal speed of a row: the server's `speed` (unsigned) when sent, else from the velocity. */
+export function rowSpeed(row: Pick<DynRow, "speed" | "velocity">): number {
+  return row.speed !== null ? Math.abs(row.speed) : Math.hypot(row.velocity[0], row.velocity[2]);
+}
+
+/**
+ * Airborne from the flags: `grounded` (8) now marks landed mounts explicitly; `airborne` (4) wins
+ * when both are somehow set, and neither set reads as grounded.
+ */
+export function rowAirborne(row: Pick<DynRow, "flags">): boolean {
+  return (row.flags & DYN.airborne) !== 0;
+}
+
+/** Room `round.hostLock` message (additive): who may run rounds. */
+export interface HostLockView {
+  locked: boolean;
+  holderId: string | null;
+  source: "rules" | "session";
+  changedAt: number;
+}
+
+export function readHostLock(v: unknown): HostLockView | null {
+  const o = v as Rec | null | undefined;
+  if (!o || typeof o !== "object" || typeof o["locked"] !== "boolean") return null;
+  return { locked: o["locked"] as boolean, holderId: typeof o["holderId"] === "string" ? (o["holderId"] as string) : null, source: o["source"] === "session" ? "session" : "rules", changedAt: num(o["changedAt"]) };
+}
+
+/** The round summary with the server's host-lock message applied (it wins over the summary flag). */
+export function withHostLock(round: RoundView, lock: HostLockView | null): RoundView {
+  return lock && lock.locked !== round.hostLocked ? { ...round, hostLocked: lock.locked } : round;
+}
+
+/**
+ * May this user start / end / restart / return rounds? Locked: only the lock holder (the world
+ * owner; by role when the holder is unknown). Unlocked: owners and builders.
+ */
+export function mayControlRound(role: string, userId: string, locked: boolean, holderId: string | null): boolean {
+  if (locked) return holderId ? userId === holderId : role === "owner";
+  return role === "owner" || role === "builder";
 }
 
 /** All dynamic objects in the room state, by id. */

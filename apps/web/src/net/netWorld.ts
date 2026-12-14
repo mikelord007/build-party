@@ -16,20 +16,17 @@ import {
   type EditRejectionCode,
   type Entity,
   type OperationLog,
-  type UndoStacks,
   type WorldSnapshot as WireSnapshot,
   type WorldState,
   appendOperation,
   createId,
   createOperationLog,
-  createUndoStacks,
-  recordOperation,
-  userStack,
 } from "@buildparty/protocol";
 import type { EditResult, EditSink, UndoState, WorldEvent, WorldSnapshot, WorldSource } from "../engine/sources";
 import { createStore, type Store } from "../lib/store";
 import type { AssetLoader } from "./assets";
 import { ReplayError, applyCommitted, terrainDirty } from "./replay";
+import { type UndoDepth, emptyUndoDepth, recordUndoDepth, undoDepthFromServer, undoStateOf } from "./undoDepth";
 
 export interface ConflictCard {
   operationId: string;
@@ -83,7 +80,8 @@ export class NetWorld implements WorldSource, EditSink {
   private state: WorldState | null = null;
   private readonly listeners = new Set<(e: WorldEvent) => void>();
   private readonly undoListeners = new Set<(s: UndoState) => void>();
-  private stacks: UndoStacks = createUndoStacks(50);
+  /** Own undo / redo depth: seeded from the server's `world.snapshot.undo`, then followed locally. */
+  private stacks: UndoDepth = emptyUndoDepth();
   private log: OperationLog = createOperationLog(2000);
   private readonly pending = new Map<string, Pending>();
   /** Operations that arrived ahead of a gap, keyed by revision. */
@@ -181,6 +179,11 @@ export class NetWorld implements WorldSource, EditSink {
     const prev = this.state;
     this.state = s.state;
     this.manifestHash = s.manifestHash;
+    // Server-persisted depth (survives a refresh). A resync snapshot without it keeps ours.
+    if (s.undo) {
+      this.stacks = undoDepthFromServer(s.undo);
+      this.emitUndo();
+    }
     for (const [rev] of this.ahead) if (rev <= s.state.revision) this.ahead.delete(rev);
     if (prev) this.emitDiff(prev, s.state);
     this.markSaved(s.state.revision);
@@ -234,7 +237,7 @@ export class NetWorld implements WorldSource, EditSink {
     const prev = this.state;
     this.state = next;
     if (manifestHash) this.manifestHash = manifestHash;
-    this.stacks = recordOperation(this.stacks, op);
+    this.stacks = recordUndoDepth(this.stacks, op, this.deps.userId);
     this.log = appendOperation(this.log, op);
     this.history.push(op);
     if (this.history.length > 500) this.history.splice(0, this.history.length - 500);
@@ -243,8 +246,7 @@ export class NetWorld implements WorldSource, EditSink {
     this.emit({ type: "revision", revision: next.revision });
     this.markSaved(next.revision);
     this.settle(op);
-    const us = this.undoState();
-    for (const l of [...this.undoListeners]) l(us);
+    this.emitUndo();
     // Dependencies of new / changed entities: placeholders now, swap when the bytes arrive.
     const touched = op.records.flatMap((r) => (r.op === "add" ? [r.entity] : r.op === "set" && r.field.startsWith("assets") ? [next.entities[r.id]].filter(Boolean) as Entity[] : []));
     if (touched.length && !this.deps.assets.ready(touched)) {
@@ -470,10 +472,12 @@ export class NetWorld implements WorldSource, EditSink {
   }
 
   undoState(): UndoState {
-    const s = userStack(this.stacks, this.deps.userId);
-    const u = s.undo[s.undo.length - 1];
-    const r = s.redo[s.redo.length - 1];
-    return { canUndo: Boolean(u), canRedo: Boolean(r), undoLabel: u?.label ?? null, redoLabel: r?.label ?? null };
+    return undoStateOf(this.stacks);
+  }
+
+  private emitUndo(): void {
+    const us = this.undoState();
+    for (const l of [...this.undoListeners]) l(us);
   }
 
   subscribeUndo(listener: (state: UndoState) => void): () => void {

@@ -42,6 +42,8 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
   const me = ctx.person.id;
   const role = useStore(net.role);
   const canEdit = role === "owner" || role === "builder";
+  // Restoring a past version is owner-only on the server (403 restoreOwnerOnly).
+  const canRestore = role === "owner";
   const committed = useStore(net.world.saved, (s) => s.revision);
   const [tab, setTab] = useState<Tab>("versions");
   const [filter, setFilter] = useState<HistoryFilter>("all");
@@ -136,7 +138,7 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
     setBusy(`visit-${r.revision}`);
     try {
       const st = await stateAt(r);
-      const restoreHere = canEdit && !r.isHead;
+      const restoreHere = canRestore && !r.isHead;
       showScene(net, {
         kind: "visit",
         title: `You're visiting “${r.title}”`,
@@ -174,6 +176,9 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
         to === ctx.session.world.worldState.revision ? Promise.resolve(ctx.session.world.worldState) : branchingApi.revisionState(worldId, branchId, to).then((s) => s.state),
       ]);
       const items = compareItems(c);
+      const ghosts = removedEntities(c, fromState);
+      // Removed things are drawn as ghosts: their models come from the older revision.
+      await net.assets.preload(ghosts, from).catch(() => undefined);
       const toTitle = toRow ? `“${toRow.title}”` : "now";
       const fromTitle = rows.find((x) => x.revision === from)?.title ?? `version ${from}`;
       showScene(net, {
@@ -182,7 +187,7 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
         detail: `${compareSummary(c)}. Green outlines were added, gold changed, ghosts were removed. Only you see this.`,
         state: toState,
         highlight: { added: c.entities.added.map((x) => x.id), changed: c.entities.changed.map((x) => x.id) },
-        ghosts: removedEntities(c, fromState),
+        ghosts,
         aside: (
           <div className="bp-compare" data-testid="compare-list">
             <h3 className="bp-compare__title">
@@ -266,6 +271,7 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
         data-testid="history-row"
         data-revision={r.revision}
         data-named={r.named ? "true" : "false"}
+        data-via={r.viaAgent ? "agent" : "human"}
       >
         <Thumb row={r} live={r.isHead ? headPicture : null} />
         <span className="history__main">
@@ -307,7 +313,7 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
             <Button size="sm" onClick={() => setComparePick(r)} data-testid="history-compare">
               Compare
             </Button>
-            {canEdit && !r.isHead && (
+            {canRestore && !r.isHead && (
               <Button size="sm" onClick={() => setRestoring(r)} data-testid="history-restore">
                 Restore
               </Button>
@@ -319,6 +325,11 @@ function NetHistory({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
               <Button size="sm" onClick={() => openPanel(net, { kind: "save", revision: r.revision })} data-testid="history-name">
                 Name it
               </Button>
+            )}
+            {canEdit && !canRestore && !r.isHead && (
+              <span className="bp-fine" data-testid="history-restore-owner-only">
+                Only the owner can restore a version. You can visit it, name it or fork it.
+              </span>
             )}
           </span>
         )}

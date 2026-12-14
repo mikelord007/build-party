@@ -42,6 +42,16 @@ export function playerLabel(label: string): string {
     .trim();
 }
 
+/**
+ * Made by an agent? The server's `via` (revision or author) when sent; older servers only label
+ * agent revisions, so fall back to the label.
+ */
+export function viaAgentOf(r: Pick<RevisionRow, "via" | "author" | "label">): boolean {
+  const via = r.via ?? r.author?.via;
+  if (via) return via === "agent";
+  return AGENT_LABEL.test(r.label ?? "");
+}
+
 function summaryOf(r: RevisionRow): string {
   if (r.label) return playerLabel(r.label);
   return r.revision === 1 ? "World created" : "Change";
@@ -73,7 +83,7 @@ export function buildTimeline(revisions: readonly RevisionRow[], saves: readonly
         named,
         saves: list,
         author: r.author ? { userId: r.author.userId, displayName: r.author.displayName, colour: r.author.colour ?? null } : null,
-        viaAgent: AGENT_LABEL.test(r.label ?? ""),
+        viaAgent: viaAgentOf(r),
         at: Date.parse(r.createdAt),
         thumbnail: r.thumbnail?.url ?? named?.thumbnail?.url ?? null,
         folded: [],

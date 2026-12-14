@@ -8,18 +8,19 @@ import { createId, worldBounds, type JobStatus, type JobStep, type Role, type Se
 import type { Target } from "../engine/targets";
 import type { WorldView } from "../engine/worldView";
 import type { PublicConfig } from "../lib/api";
+import { AI_NOT_SET_UP, provenanceOf } from "../lib/provenance";
 import { announce } from "../lib/announcer";
 import { createStore, type Store } from "../lib/store";
 import { toast } from "../ui/primitives";
 import type { NetSession } from "../net/session";
 import { AgentApi, AgentApiError, refusalCopy } from "./api";
 import { boxCentre, freezeForSubmit, sanitiseBox, targetArea, unionBoxes } from "./freeze";
-import { ACTIVE, type JobModel, RUNNING, applyEvent, applyProgress, applySummary, applyView, currentLabel, emptyModel, labelSource, noteShown, uiState } from "./model";
+import { ACTIVE, type JobModel, RUNNING, applyEvent, serverCandidates, applyProgress, applySummary, applyView, currentLabel, emptyModel, labelSource, noteShown, uiState } from "./model";
 import type { AgentEvent, AgentUsage, Box, JobProvider, JobSummary, OwnJob, PublicJob, SubmitRequest, ThreadMessage } from "./types";
 import { branchingApi, highCostEstimateOf } from "../branching/api"; // branching: high-cost confirmation, alternatives
 import { askHighCost, DECLINED_COPY } from "../branching/highCost";
 import { frameBuild } from "./frameResult";
-import { estimateFromMessage } from "./failureCopy";
+import { describeFailure, failureEstimate } from "./failureCopy";
 import type { HighCostEstimate } from "../branching/api";
 import { effectiveReducedMotion, settingsStore } from "../lib/settings";
 
@@ -156,13 +157,18 @@ export class AgentController {
   }
 
   canPrompt(): boolean {
-    return PROMPT_ROLES.includes(this.role) && !this.store.get().providerMissing;
+    return PROMPT_ROLES.includes(this.role) && !this.store.get().providerMissing && this.aiConfigured();
+  }
+
+  /** The server says its AI provider can run (`GET /api/config/public` `ai.configured`). */
+  aiConfigured(): boolean {
+    return provenanceOf(this.config)?.aiConfigured ?? true;
   }
 
   /** Why the prompt bar is disabled (null when it is not). */
   disabledReason(): string | null {
     if (!PROMPT_ROLES.includes(this.role)) return this.role === "spectator" ? "You're watching, so you can't ask an agent to build. Ask the owner to let you in." : "You can play here, but only builders can ask an agent to change the world. Ask the owner if you want to build.";
-    if (this.store.get().providerMissing) return "No AI provider is set up on this server, so your agent can't build right now.";
+    if (!this.aiConfigured() || this.store.get().providerMissing) return AI_NOT_SET_UP;
     return null;
   }
 
@@ -183,6 +189,9 @@ export class AgentController {
       const [mine, all] = await Promise.all([this.api.list({ mine: true, limit: 50 }), this.api.list({ limit: 50 })]);
       for (const j of all) this.upsert(j.jobId, j.creatorId, (m) => applyView(m, j));
       for (const j of mine) this.upsert(j.jobId, j.creatorId, (m) => applyView(m, j));
+      // Step history (work labels) survives a refresh: only the job detail carries it, so hydrate
+      // my most recent jobs from it (the list view has no workLabels).
+      await Promise.all(mine.slice(0, 12).map((j) => this.refreshJob(j.jobId)));
       // Reconnect to my running jobs: replay their events, then follow live from the last id.
       for (const j of mine) if (ACTIVE.includes(j.status) || j.status === "failed" || j.status === "conflict") await this.follow(j.jobId);
     } catch (e) {
@@ -234,6 +243,8 @@ export class AgentController {
       after,
       (e) => this.onEvent(e),
       () => {
+        // The stream gave up (closed by the server or refused): reopen it with `after=` the last
+        // persisted event id we hold, so nothing is replayed twice and nothing is missed.
         this.streams.delete(jobId);
         // Reconnect while the job can still change (resume after the last event we have).
         setTimeout(() => {
@@ -241,6 +252,8 @@ export class AgentController {
           if (!this.disposed && m && ACTIVE.includes(m.status)) void this.refreshJob(jobId).then(() => this.follow(jobId));
         }, 1500);
       },
+      // The browser reconnected by itself (sending Last-Event-ID): pick up state that has no event.
+      () => void this.refreshJob(jobId),
     );
     this.streams.set(jobId, close);
   }
@@ -294,6 +307,8 @@ export class AgentController {
           // Frame the new build so the camera never ends up inside it (review P0-02).
           this.frameWhenVisible(e.jobId);
         });
+      // The room moved my avatar out of the new build (server `displaced`): say why the view jumped.
+      if (m.done?.displaced.some((d) => d.userId === this.me)) announce("You were moved out of the way of the new build.");
       void this.refreshUsage();
     }
     if (!ACTIVE.includes(m.status))
@@ -339,7 +354,7 @@ export class AgentController {
       this.lastArea = ak;
       this.net.setWorkArea(area);
     }
-    // Alternatives a job started stay "Pick one" until the set is chosen or discarded.
+    // Alternatives a job started stay "Waiting for your pick" until the set is chosen or discarded.
     const now = Date.now();
     if (now - this.lastAltPoll > 3000) {
       this.lastAltPoll = now;
@@ -381,8 +396,12 @@ export class AgentController {
     return sel ? targetArea(sel, (id) => this.entityBox(id)) : null;
   }
 
-  /** Result bounds for "Show me": the roots it made, else the last reported bounds. */
+  /**
+   * Result bounds for "Show me": the server's `bounds` of the applied result (solid parts only),
+   * else the roots it made as the local world has them, else the last reported bounds.
+   */
   resultBox(m: JobModel): Box | null {
+    if (m.done?.bounds) return { min: [...m.done.bounds.min], max: [...m.done.bounds.max] };
     const ids = m.done?.roots?.length ? m.done.roots : m.focusIds;
     const boxes = ids.map((id) => this.entityBox(id)).filter((b): b is Box => !!b);
     return unionBoxes(boxes) ?? m.focus ?? this.jobArea(m);
@@ -417,14 +436,15 @@ export class AgentController {
   }
 
   /**
-   * Entities to highlight while a question is open: the job's own targets, then the nearest named
-   * things around its target (a client-side guess, labelled as such in the card; the server does
-   * not send candidates yet).
+   * What the open question could mean, numbered in the world: the server's `clarification.candidates`
+   * when it sent them; otherwise a client-side guess (the job's own targets, then the nearest named
+   * things around its target), marked `guess`.
    */
-  candidates(jobId: string): { id: string; name: string }[] {
+  candidates(jobId: string): { id: string; name: string; position: [number, number, number] | null; guess: boolean }[] {
     const m = this.store.get().jobs[jobId];
     if (!m) return [];
     const st = this.net.world.worldState;
+    if (m.candidates?.length) return serverCandidates(m.candidates, (id) => (st.entities[id] ? { name: st.entities[id]!.name } : null));
     const sel = this.selectionOf(jobId);
     const own = (sel?.selected ?? []).map((s) => s.id).filter((id) => st.entities[id]);
     const area = this.jobArea(m);
@@ -441,7 +461,7 @@ export class AgentController {
           .sort((a, b) => a.d - b.d)
           .map((x) => x.id)
       : [];
-    return [...own, ...near].slice(0, 3).map((id) => ({ id, name: st.entities[id]?.name ?? "Something" }));
+    return [...own, ...near].slice(0, 3).map((id) => ({ id, name: st.entities[id]?.name ?? "Something", position: null, guess: true }));
   }
 
   private candidateHighlights(): string[] {
@@ -563,7 +583,7 @@ export class AgentController {
     const m = this.store.get().jobs[jobId];
     if (!m) return null;
     // The plan stopped at the high-cost gate: show the estimate, then rerun it confirmed (same job).
-    if (m.status === "failed" && m.error?.code === "highCostConfirmationRequired") return this.retryConfirmed(m);
+    if (m.status === "failed" && m.error && describeFailure(m.error).action === "confirmCost") return this.retryConfirmed(m);
     const retryable = m.status === "conflict" || (m.status === "failed" && m.error?.retryable === true && (m.own ? m.own.retryCount < m.own.maxRetries : true));
     if (retryable) {
       try {
@@ -588,8 +608,9 @@ export class AgentController {
 
   /** Retry a job that failed with highCostConfirmationRequired, after the player confirms the cost. */
   private async retryConfirmed(m: JobModel): Promise<string | null> {
-    const fromMsg = m.error ? estimateFromMessage(m.error.message) : null;
-    const estimate: HighCostEstimate = { ...(m.highCost ?? {}), generations: m.highCost?.generations || fromMsg?.generations || 0, estimatedUsd: m.highCost?.estimatedUsd || fromMsg?.estimatedUsd || 0 };
+    // The `highCost` event's estimate, else the error's `details.estimate` (same shape as the 402's).
+    const est = failureEstimate(m.error, m.highCost);
+    const estimate: HighCostEstimate = { ...(est ?? {}), generations: est?.generations || 0, estimatedUsd: est?.estimatedUsd || 0 };
     const what = m.own?.prompt ?? m.label;
     if (!(await askHighCost(estimate, what))) {
       this.set((s) => ({ ...s, notice: { kind: "info", text: DECLINED_COPY, at: Date.now() } }));
@@ -706,8 +727,9 @@ export class AgentController {
     if (!m) return;
     const ids = m.done?.roots ?? [];
     const ready = ids.length > 0 && ids.every((id) => this.entityBox(id));
-    if (ready || tries >= 8) {
-      if (ready || m.focus) this.focus(jobId);
+    // The server's result bounds frame the build without waiting for the commit to reach us.
+    if (ready || m.done?.bounds || tries >= 8) {
+      if (ready || m.done?.bounds || m.focus) this.focus(jobId);
       return;
     }
     setTimeout(() => this.frameWhenVisible(jobId, tries + 1), 250);
