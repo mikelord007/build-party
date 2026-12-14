@@ -104,6 +104,8 @@ export interface ExecCtx {
   lastJob: { jobId: string; roots: string[]; inverse: Change[] } | null;
   /** The reference image the player attached to this job (image-to-3D), if any. */
   referenceImage?: ReferenceImageRef | null;
+  /** The player's "Detailed 3D models" Settings switch (only matters for ASSET_PROVIDER=livepeer). */
+  detailedModels?: boolean;
   progress(fraction: number, label: string | null): void;
   /**
    * The step resolved where its build will land (before the worker runs): ground position and an
@@ -607,8 +609,8 @@ async function referenceImageBytes(want: string, ctx: ExecCtx): Promise<Generate
   const ref = ctx.referenceImage;
   if (!ref) throw new ToolError("invalidInput", "no reference image is attached to this request", { hint: "drop referenceImage and describe the model in prompt" });
   if (want !== "job" && want !== ref.hash) throw new ToolError("invalidInput", 'referenceImage must be "job" (the picture attached to this request)', { hint: 'use referenceImage:"job"' });
-  if (ctx.assets.id !== "meshy" || !ctx.assets.configured) {
-    // Fail before reading the bytes: only the Meshy provider can turn a picture into a model.
+  if (!ctx.assets.supportsImage || !ctx.assets.configured) {
+    // Fail before reading the bytes: only an image-capable provider can turn a picture into a model.
     return { bytes: new Uint8Array(0), mime: ref.mime };
   }
   try {
@@ -618,7 +620,54 @@ async function referenceImageBytes(want: string, ctx: ExecCtx): Promise<Generate
   }
 }
 
+/** Detailed-model failures that build the plan's simple composeShapes fallback instead of failing the step. */
+const DETAILED_FALLBACK_CODES = new Set(["providerBudget", "providerNotSignedIn", "providerNotConfigured", "providerUnavailable", "providerTimeout", "providerTaskFailed", "providerPriceTooHigh", "providerDownload", "modelInvalid"]);
+
+/** Honest one-liner for a fallback (never names the gateway; names the model only when it was asked to work). */
+function fallbackNote(err: ToolError | null, modelName: string, what: string): string {
+  const simple = `here's a simple low-poly ${what} made from basic shapes`;
+  if (!err) return `Here's a simple low-poly ${what} made from basic shapes.`;
+  const reason = (err.extra.details as { reason?: string } | undefined)?.reason;
+  if (err.code === "providerBudget" && reason === "userCount") return `You've used today's detailed models, so ${simple}.`;
+  if (err.code === "providerBudget") return `Detailed models are paused for today, so ${simple}.`;
+  if (err.code === "providerNotSignedIn" || err.code === "providerNotConfigured") return `Detailed models aren't available right now, so ${simple}.`;
+  if (err.code === "providerTimeout") return `${modelName} took too long, so ${simple}.`;
+  if (err.code === "providerPriceTooHigh") return `That detailed model would cost more than this server allows, so ${simple}.`;
+  return `${modelName} couldn't make the detailed model this time, so ${simple}.`;
+}
+
+/** Build generateModel's simple fallback (composeShapes parts the planner supplied). */
+async function generateFallback(a: Parameters<Exec<"generateModel">>[0], ctx: ExecCtx, err: ToolError | null): Promise<StepOutput> {
+  if (!a.fallback) {
+    if (err) throw err;
+    throw new ToolError("providerNotConfigured", "detailed 3D models are not available for this request", { hint: "model the object from primitives with composeShapes" });
+  }
+  ctx.progress(0.1, "Building a simple version");
+  const out = await composeShapes({ name: a.fallback.name, parts: a.fallback.parts, scale: a.fallback.scale, place: a.place }, ctx);
+  out.tool = "generateModel";
+  out.note = fallbackNote(err, ctx.assets.displayName, a.fallback.name.toLowerCase()).slice(0, 300);
+  out.summary = `simple fallback for a detailed model (${err ? err.code : "detailed models off"}): ${out.summary}`;
+  return out;
+}
+
 const generateModel: Exec<"generateModel"> = async (a, ctx) => {
+  if (ctx.assets.id !== "livepeer") return generateModelWith(a, ctx);
+  // Detailed (paid) models: only when the player switched them on AND sign-in / budget allow.
+  if (ctx.detailedModels !== true) return generateFallback(a, ctx, null);
+  const av = await ctx.assets.availability(ctx.job.creatorId).catch(() => null);
+  if (!av?.textTo3D) {
+    const code = av?.reason === "dailyCap" || av?.reason === "userCount" ? "providerBudget" : "providerNotSignedIn";
+    return generateFallback(a, ctx, new ToolError(code, av?.message ?? "detailed models are unavailable", { details: { reason: av?.reason } }));
+  }
+  try {
+    return await generateModelWith(a, ctx);
+  } catch (err) {
+    if (err instanceof ToolError && a.fallback && DETAILED_FALLBACK_CODES.has(err.code)) return generateFallback(a, ctx, err);
+    throw err;
+  }
+};
+
+const generateModelWith: Exec<"generateModel"> = async (a, ctx) => {
   if (a.rideable && !classifyVehicle(a.prompt)) {
     // A generated static mesh is never a rideable creature: use a rigged library creature instead.
     // (Generated vehicles stay as generated: the plan's vehicle behaviour makes them drivable.)
@@ -632,8 +681,29 @@ const generateModel: Exec<"generateModel"> = async (a, ctx) => {
   const pl0 = ctx.view.resolvePlacement(a.place, { footprintRadius: a.targetHeight * 0.6 + 1 });
   announce(ctx, pl0.position, a.targetHeight * 0.6, a.targetHeight);
   const image = a.referenceImage ? await referenceImageBytes(a.referenceImage, ctx) : undefined;
-  const model = await ctx.assets.generateModel({ jobId: ctx.job.jobId, stepId: ctx.stepId, prompt: a.prompt, ...(image ? { image } : {}), signal: ctx.signal, deadlineAt: ctx.deadlineAt, onProgress: (f, l) => ctx.progress(f * 0.7, l) });
-  const { r, files } = await runWorker(ctx, "optimiseModel", { input: "in/model.glb", targetHeight: a.targetHeight, triangleBudget: 8000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" }, { "in/model.glb": model.bytes });
+  const model = await ctx.assets.generateModel({ jobId: ctx.job.jobId, stepId: ctx.stepId, userId: ctx.job.creatorId, prompt: a.prompt, ...(image ? { image } : {}), signal: ctx.signal, deadlineAt: ctx.deadlineAt, onProgress: (f, l) => ctx.progress(f * 0.7, l) });
+  const generated = model.provider === "livepeer";
+  const vehicle = generated && !!classifyVehicle(a.prompt);
+  if (generated) ctx.progress(0.72, "Optimising the detailed model");
+  let worker: Awaited<ReturnType<typeof runWorker<"optimiseModel">>>;
+  try {
+    worker = await runWorker(
+      ctx,
+      "optimiseModel",
+      generated
+        ? // Mandatory optimisation of a raw generated mesh (often 1M+ triangles, 2K textures): meshoptimizer
+          // decimation, texture baked into vertex colours (the client renders world models untextured),
+          // scaled, grounded, and for vehicles the longest horizontal axis turned to +z (= forward).
+          { input: "in/model.glb", pipeline: "generated", textures: "bake", alignLongestAxis: vehicle ? "z" : "none", targetHeight: a.targetHeight, triangleBudget: 12_000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" }
+        : { input: "in/model.glb", targetHeight: a.targetHeight, triangleBudget: 8000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" },
+      { "in/model.glb": model.bytes },
+    );
+  } catch (err) {
+    // The paid model arrived but could not be made world-ready: let the caller build the fallback.
+    if (generated && err instanceof ToolError && err.code !== "cancelled") throw new ToolError("modelInvalid", `the detailed model could not be optimised: ${err.message}`.slice(0, 300), { retryable: false });
+    throw err;
+  }
+  const { r, files } = worker;
   const res = r.result!;
   const doc = await readEntities(ctx.disk, res.files.entities.sha256);
   // The real model size is known now: move it clear of the players if its box still covers one.
@@ -666,6 +736,11 @@ const generateModel: Exec<"generateModel"> = async (a, ctx) => {
   if (bounds) out.reads = [spatialRead(bounds)];
   out.flags.expensive = true;
   out.summary = `generated model (${model.provider} task ${model.taskId}), ${res.after.triangles} triangles after optimisation`;
+  if (generated) {
+    out.note = (vehicle
+      ? `${ctx.assets.displayName} made this model. I turned it so its long side points forward, but the front and back may be swapped: say "turn it around" to flip it.`
+      : `${ctx.assets.displayName} made this detailed model.`).slice(0, 300);
+  }
   return out;
 };
 

@@ -6,7 +6,7 @@ import { type EnvMap, type ParsedEnv, parseEnv, SECRET_ENV_VARS } from "./env.js
 
 export type StorageProvider = "local" | "archil";
 export type AiProvider = "fixture" | "anthropic" | "openai";
-export type AssetProvider = "procedural" | "meshy";
+export type AssetProvider = "procedural" | "meshy" | "livepeer";
 
 export interface ServerConfig {
   nodeEnv: "development" | "test" | "production";
@@ -51,7 +51,27 @@ export interface ServerConfig {
     anthropicApiKey: string | null;
     openaiApiKey: string | null;
   };
-  assets: { provider: AssetProvider; explicit: boolean; meshyApiKey: string | null };
+  assets: {
+    provider: AssetProvider;
+    explicit: boolean;
+    meshyApiKey: string | null;
+    /** ASSET_PROVIDER=livepeer settings (always resolved; only used when selected). No secrets: tokens live in tokenFile. */
+    livepeer: {
+      mcpUrl: string;
+      clientId: string | null;
+      tokenFile: string;
+      settings: {
+        t3dModel: string;
+        i3dModel: string;
+        maxUsdPerBuild: number;
+        dailyCapUsd: number;
+        dailyGenerationsPerUser: number;
+        timeoutMs: number;
+        maxDownloadBytes: number;
+        allowedAssetHosts: string[];
+      };
+    };
+  };
   quotas: {
     generationsPerUserPerDay: number;
     generationsPerWorldPerDay: number;
@@ -99,6 +119,7 @@ export const FEATURE_UNLOCKS: Record<string, string> = {
   ANTHROPIC_API_KEY: "Personal agents planning with Claude (AI_PROVIDER=anthropic)",
   OPENAI_API_KEY: "Personal agents planning with OpenAI models (AI_PROVIDER=openai)",
   MESHY_API_KEY: "Text/image to 3D models via Meshy (ASSET_PROVIDER=meshy)",
+  LIVEPEER_CLIENT_ID: "Text/image to 3D models via Livepeer Agent (ASSET_PROVIDER=livepeer; sign in with pnpm livepeer:login)",
 };
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -206,6 +227,13 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
   }
   const assetProvider = e.ASSET_PROVIDER ?? "procedural";
   if (assetProvider === "meshy" && !e.MESHY_API_KEY) need("MESHY_API_KEY", "ASSET_PROVIDER=meshy");
+  if (assetProvider === "livepeer" && !e.LIVEPEER_CLIENT_ID) need("LIVEPEER_CLIENT_ID", "ASSET_PROVIDER=livepeer");
+  if (e.LIVEPEER_CLIENT_ID) {
+    const u = new URL(e.LIVEPEER_CLIENT_ID);
+    if (u.protocol !== "https:" || u.pathname === "/") problems.push("LIVEPEER_CLIENT_ID must be an https URL with a path (the client metadata document Livepeer fetches).");
+  }
+  const livepeerHosts = e.LIVEPEER_ASSET_HOSTS.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (livepeerHosts.some((h) => !/^[a-z0-9.-]+$/.test(h))) problems.push("LIVEPEER_ASSET_HOSTS must be a comma-separated list of host names.");
 
   if (hosted) {
     if (storageProvider === "local") warnings.push("Hosted mode with STORAGE_PROVIDER=local: world disks live on this machine and are labelled 'local'.");
@@ -222,6 +250,7 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
     { variable: "ANTHROPIC_API_KEY", present: !!e.ANTHROPIC_API_KEY, unlocks: FEATURE_UNLOCKS.ANTHROPIC_API_KEY!, active: aiProvider === "anthropic" },
     { variable: "OPENAI_API_KEY", present: !!e.OPENAI_API_KEY, unlocks: FEATURE_UNLOCKS.OPENAI_API_KEY!, active: aiProvider === "openai" },
     { variable: "MESHY_API_KEY", present: !!e.MESHY_API_KEY, unlocks: FEATURE_UNLOCKS.MESHY_API_KEY!, active: assetProvider === "meshy" },
+    { variable: "LIVEPEER_CLIENT_ID", present: !!e.LIVEPEER_CLIENT_ID, unlocks: FEATURE_UNLOCKS.LIVEPEER_CLIENT_ID!, active: assetProvider === "livepeer" },
   ];
   for (const f of features) {
     if (f.present && !f.active && ["ARCHIL_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MESHY_API_KEY"].includes(f.variable)) {
@@ -282,7 +311,26 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
       anthropicApiKey: e.ANTHROPIC_API_KEY ?? null,
       openaiApiKey: e.OPENAI_API_KEY ?? null,
     },
-    assets: { provider: assetProvider, explicit: e.ASSET_PROVIDER !== undefined, meshyApiKey: e.MESHY_API_KEY ?? null },
+    assets: {
+      provider: assetProvider,
+      explicit: e.ASSET_PROVIDER !== undefined,
+      meshyApiKey: e.MESHY_API_KEY ?? null,
+      livepeer: {
+        mcpUrl: e.LIVEPEER_MCP_URL,
+        clientId: e.LIVEPEER_CLIENT_ID ?? null,
+        tokenFile: e.LIVEPEER_TOKEN_FILE ? path.resolve(e.LIVEPEER_TOKEN_FILE) : path.join(dataDir, "secrets", "livepeer.json"),
+        settings: {
+          t3dModel: e.LIVEPEER_T3D_MODEL,
+          i3dModel: e.LIVEPEER_I3D_MODEL,
+          maxUsdPerBuild: e.LIVEPEER_MAX_USD_PER_BUILD,
+          dailyCapUsd: e.LIVEPEER_DAILY_CAP_USD,
+          dailyGenerationsPerUser: e.LIVEPEER_DAILY_GENERATIONS_PER_USER,
+          timeoutMs: e.LIVEPEER_TIMEOUT_SEC * 1000,
+          maxDownloadBytes: 64 * 1024 * 1024,
+          allowedAssetHosts: livepeerHosts,
+        },
+      },
+    },
     quotas: {
       generationsPerUserPerDay: e.QUOTA_GENERATIONS_PER_USER_PER_DAY,
       generationsPerWorldPerDay: e.QUOTA_GENERATIONS_PER_WORLD_PER_DAY,

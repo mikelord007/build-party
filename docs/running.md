@@ -185,6 +185,66 @@ then deploy the folder (`vercel deploy --prod` inside it). Designer hooks: `#mas
 `is-checking` / `is-up` / `is-down` on `<body>`. The game's CSP is unaffected (the front door is
 its own origin and needs no API access beyond the health route).
 
+## Detailed 3D models (Livepeer Agent)
+
+`ASSET_PROVIDER=livepeer` lets the agent order a detailed model (default Tripo, `tripo-t3d`; picture
+to 3D `tripo-i3d`) through Livepeer Agent's MCP server instead of modelling it from basic shapes.
+Players opt in per person: **Settings → Building → "Detailed 3D models (Tripo)"**, off by default.
+In the game the model is named (Tripo, Rodin, Meshy), never "Livepeer".
+
+**When a build uses it**: the server is set to `livepeer` AND signed in AND the player's switch is
+on AND the caps allow it. Otherwise the agent builds a simple shapes version and says so ("Detailed
+models are paused for today; here's a simple version."). The planner always sends that simple
+version along (`generateModel.fallback`), so a refused price, a failure, a timeout or a lost
+sign-in also ends in the simple version, not a failed job.
+
+**Setup (owner, once)**
+
+1. Livepeer has no API keys and no dynamic client registration: an OAuth client is identified by a
+   *Client ID Metadata Document* (CIMD), a public JSON file at an https URL whose `client_id` field
+   is that same URL. Pick the URL, print the document and host it (any static https host; it holds
+   no secret):
+   ```
+   npx pnpm@10.34.10 livepeer:login -- --client-metadata https://<your-host>/oauth/build-party-client.json
+   ```
+   It lists the loopback redirects `http://127.0.0.1/callback` and `http://localhost/callback` (any
+   port is accepted for loopback; the path must match). The front door (`deploy/front-door`) can
+   host it, but its catch-all rewrite to `index.html` needs an exception for that path in
+   `vercel.json` first (not done).
+2. In `.env`: `ASSET_PROVIDER=livepeer`, `LIVEPEER_CLIENT_ID=<that URL>`, and
+   `JOB_DEADLINE_SEC=900` (a generation takes about 3 minutes, and a job must leave room for the
+   10-minute timeout plus optimisation).
+3. `npx pnpm@10.34.10 livepeer:login` opens the browser (or prints the URL with `--no-browser`),
+   you sign in to Livepeer, and it prints `signed in` and the remaining credit. Tokens go to
+   `.data/secrets/livepeer.json` (`LIVEPEER_TOKEN_FILE`; git-ignored, mode 0600) and nowhere else:
+   not the logs, not the browser, not the AI context, not sandboxes. The server refreshes them; when
+   the refresh token is gone or revoked the Settings switch shows "Not set up on this server" and
+   builds use simple shapes until you sign in again.
+4. Rebuild the worker bundle once (`npx pnpm@10.34.10 --filter @buildparty/worker bundle`): the
+   generated-model optimiser lives in it. Restart the server.
+5. `npx pnpm@10.34.10 livepeer:status` shows connected / expired / missing, today's spend (when
+   `DATABASE_URL` points at an external database) and the credit.
+
+**Costs and caps**: each build is priced first (free); a price above `LIVEPEER_MAX_USD_PER_BUILD`
+(default $0.50) is refused, and the run starts with that cap. The UTC-day budget
+`LIVEPEER_DAILY_CAP_USD` (default $5) counts finished runs at their cost and running ones at their
+cap, checked under a database lock; `LIVEPEER_DAILY_GENERATIONS_PER_USER` (default 10) limits one
+player. A Tripo text-to-3D model cost $0.22 in the test run. Runs are recorded in `provider_tasks`
+before every paid step, keyed by job + step, so a restart resumes polling the same run instead of
+paying again; a failed or cancelled run is never resubmitted automatically. After
+`LIVEPEER_TIMEOUT_SEC` (default 600) the run is cancelled.
+
+**What arrives in the world**: the raw model (the test tractor: 1.46 M triangles, three 2048²
+textures, 45 MB) is downloaded only from `LIVEPEER_ASSET_HOSTS` (https, size-capped, GLB magic
+checked), then optimised in the worker sandbox: meshoptimizer decimation to 12 k triangles, the
+colour texture baked into vertex colours (the game renders world models with vertex colours),
+scaled to the planned height, grounded, centred, box collider; vehicles are turned so their long
+side points forward (+z), and the reply says "say 'turn it around'" because front and back can be
+swapped. The tractor came out at 351 KB.
+
+While it runs, the placement ghost shows where it will land and the progress line reads "Tripo is
+making a detailed model, about 3 minutes…" (no low-poly stand-in is placed first).
+
 ## Container
 
 The root `Dockerfile` builds the same one-process server (multi-stage: `node:22.24.0-bookworm-slim`,

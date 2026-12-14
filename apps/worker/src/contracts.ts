@@ -330,6 +330,16 @@ export const OptimiseModelArgs = z.strictObject({
   name: z.string().trim().min(1).max(80).default("Imported model"),
   type: EntityType.default("prop"),
   preview: z.boolean().default(true),
+  /**
+   * `generated`: the pipeline for AI-generated models (one dense, indexed, textured mesh, e.g. 1.5M
+   * triangles): meshoptimizer simplification, base-colour texture baked into vertex colours or kept
+   * (resized, JPEG), input textures up to 8192 px. `legacy` (default): vertex clustering / Blender.
+   */
+  pipeline: z.enum(["legacy", "generated"]).default("legacy"),
+  /** generated pipeline: `bake` = texture -> vertex colours (what the client renders today); `keep` = resized JPEG + UVs. */
+  textures: z.enum(["bake", "keep"]).default("bake"),
+  /** generated pipeline: yaw 90 deg when needed so the longest horizontal axis runs along z (vehicles drive along +z). */
+  alignLongestAxis: z.enum(["none", "z"]).default("none"),
 });
 const ModelStats = z.strictObject({
   bytes: z.number().int(),
@@ -348,10 +358,12 @@ export const OptimiseModelResult = z.strictObject({
   after: ModelStats,
   transform: z.strictObject({ scale: z.number(), unitsGuess: z.string(), upAxisConverted: z.boolean(), pivotOffset: V3 }),
   weld: z.strictObject({ verticesBefore: z.number().int(), verticesAfter: z.number().int(), degenerateRemoved: z.number().int(), duplicateRemoved: z.number().int() }),
-  decimation: z.strictObject({ method: z.enum(["none", "vertex-clustering", "blender"]), gridCells: z.number().int().nullable(), trianglesBefore: z.number().int(), trianglesAfter: z.number().int() }),
+  decimation: z.strictObject({ method: z.enum(["none", "vertex-clustering", "blender", "meshoptimizer", "meshoptimizer-sloppy"]), gridCells: z.number().int().nullable(), trianglesBefore: z.number().int(), trianglesAfter: z.number().int() }),
   droppedExtensions: z.array(z.string()),
   droppedTextures: z.number().int(),
   collision: z.strictObject({ kind: z.enum(["convex", "box"]), triangles: z.number().int(), file: FileRef.nullable() }),
+  /** generated pipeline only: texture handling, the yaw applied by alignLongestAxis, simplifier error. */
+  generated: z.strictObject({ textures: z.enum(["bake", "keep", "none"]), textureWidth: z.number().int().nullable(), textureBytes: z.number().int(), rotatedYawDeg: z.number(), simplifyError: z.number() }).optional(),
   warnings: z.array(z.string()).max(32),
   files: z.strictObject({ model: FileRef, entities: FileRef, preview: FileRef.nullable() }),
 });

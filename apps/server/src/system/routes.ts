@@ -8,7 +8,7 @@ const STARTED_AT = Date.now();
 
 const STORAGE_LABEL = { local: "Local disk on this server", archil: "Archil cloud disk" } as const;
 const AI_LABEL = { fixture: "Scripted fixtures (no AI model)", anthropic: "Claude (Anthropic)", openai: "OpenAI" } as const;
-const ASSET_LABEL = { procedural: "Procedural generators (no external service)", meshy: "Meshy text/image to 3D" } as const;
+const ASSET_LABEL = { procedural: "Procedural generators (no external service)", meshy: "Meshy text/image to 3D", livepeer: "Detailed 3D models (text/image to 3D, when switched on in Settings)" } as const;
 
 /**
  * Public, unauthenticated configuration: mode flags and honest provenance labels so the UI can say

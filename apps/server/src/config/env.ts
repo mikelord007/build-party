@@ -56,8 +56,23 @@ export const EnvSchema = z.object({
   ANTHROPIC_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
 
-  ASSET_PROVIDER: z.enum(["procedural", "meshy"]).optional(),
+  ASSET_PROVIDER: z.enum(["procedural", "meshy", "livepeer"]).optional(),
   MESHY_API_KEY: z.string().optional(),
+  // --- Livepeer Agent (ASSET_PROVIDER=livepeer; MCP + OAuth, sign in with `pnpm livepeer:login`)
+  LIVEPEER_MCP_URL: z.url().default("https://agent.livepeer.org/api/mcp/creative"),
+  /** https URL of Build Party's OAuth Client ID Metadata Document (Livepeer has no client registration). */
+  LIVEPEER_CLIENT_ID: z.url().optional(),
+  /** Token file (default <DATA_DIR>/secrets/livepeer.json). */
+  LIVEPEER_TOKEN_FILE: z.string().min(1).optional(),
+  LIVEPEER_MAX_USD_PER_BUILD: nonNegNum.default(0.5),
+  LIVEPEER_DAILY_CAP_USD: nonNegNum.default(5),
+  LIVEPEER_DAILY_GENERATIONS_PER_USER: z.coerce.number().int().min(0).default(10),
+  LIVEPEER_T3D_MODEL: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/).default("tripo-t3d"),
+  LIVEPEER_I3D_MODEL: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/).default("tripo-i3d"),
+  LIVEPEER_TIMEOUT_SEC: posInt.max(3600).default(600),
+  /** Comma-separated hosts the signed model URL may use (https only). */
+  LIVEPEER_ASSET_HOSTS: z.string().default("storage.googleapis.com"),
+  // --- end Livepeer
 
   QUOTA_GENERATIONS_PER_USER_PER_DAY: posInt.default(60),
   QUOTA_GENERATIONS_PER_WORLD_PER_DAY: posInt.default(300),

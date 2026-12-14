@@ -61,7 +61,15 @@ ${BEHAVIOUR_REFERENCE}
  * Per-request line (context block, not the cached system prompt) telling the planner whether a
  * text-to-3D provider is configured, so it models unknown objects from primitives when there is none.
  */
-export function assetProviderLine(textTo3D: boolean): string {
+export function assetProviderLine(textTo3D: boolean, detailedModelName: string | null = null, detailedUnavailable: "paused" | "unavailable" | null = null): string {
+  if (!textTo3D && detailedUnavailable) {
+    const say = detailedUnavailable === "paused" ? "Detailed models are paused for today; here's a simple version." : "Detailed models aren't available right now; here's a simple version.";
+    return `Asset generation: the player switched detailed 3D models on, but they cannot be made now, so generateModel will fail. For an object with no library prefab or recipe, model it from primitives with composeShapes, and when you do, say in the reply: "${say}"`;
+  }
+  if (textTo3D && detailedModelName) {
+    // Paid, minutes-long generation the player switched on in Settings (ASSET_PROVIDER=livepeer).
+    return `Asset generation: detailed text-to-3D by ${detailedModelName} is available (generateModel, about 3 minutes, paid per model). Use it only for ONE notable object the library and recipes cannot make (never for things placePrefab/generateStructure cover, never for scatter or many copies). Always include generateModel.fallback: the composeShapes parts for a simple version, used if the detailed model cannot be made. In the reply name ${detailedModelName} and the wait, e.g. "${detailedModelName} is making a detailed tractor, about 3 minutes".`;
+  }
   return textTo3D
     ? "Asset generation: text-to-3D is available (generateModel). Still prefer a library prefab or recipe when one fits."
     : "Asset generation: NO text-to-3D provider is configured, so generateModel will fail. For an object with no library prefab or recipe, model it from primitives with composeShapes.";

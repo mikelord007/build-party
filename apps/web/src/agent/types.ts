@@ -125,8 +125,20 @@ export interface ThreadMessage {
   createdAt: string;
 }
 
+/** "Detailed 3D models" Settings switch info (null/absent = this server has no such option). */
+export interface DetailedModelsInfo {
+  available: boolean;
+  /** Model name to show, e.g. "Tripo" (null when none is set up). */
+  modelName: string | null;
+  reason: "notSetUp" | "dailyCap" | "userCount" | null;
+  /** One-line reason when unavailable ("Not set up on this server"). */
+  message: string | null;
+  etaSeconds: number | null;
+}
+
 export interface AgentUsage {
   provider: JobProvider;
+  detailedModels?: DetailedModelsInfo | null;
   today: { jobsBilled: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number };
   quotas: Record<string, number>;
 }
@@ -142,6 +154,8 @@ export interface SubmitRequest {
   groupId?: string;
   /** Uploaded reference image for model generation (`sha256:<hex>`, from `uploadReferenceImage`). */
   referenceImage?: string;
+  /** The player's "Detailed 3D models" switch; the server still checks sign-in and budgets. */
+  detailedModels?: boolean;
 }
 
 /** `POST /api/worlds/:worldId/branches/:branchId/reference-images` answer. */

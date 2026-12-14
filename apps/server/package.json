@@ -39,6 +39,7 @@
     "@buildparty/protocol": "workspace:*",
     "@buildparty/simulation": "workspace:*",
     "@buildparty/worker": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "openai": "^7.74.0",
     "@colyseus/core": "0.18.30",
     "@colyseus/schema": "5.0.53",

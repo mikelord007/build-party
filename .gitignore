@@ -9,6 +9,9 @@ coverage/
 .env
 .env.*
 !.env.example
+# Livepeer OAuth tokens (default .data/secrets/livepeer.json; also if LIVEPEER_TOKEN_FILE points elsewhere in the repo)
+.data/secrets/
+livepeer.json
 
 # local runtime data (world disks, embedded postgres, generated media caches)
 .data/

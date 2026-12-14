@@ -189,6 +189,18 @@ export const ActArgs = {
     place: Placement,
     /** Image-to-3D from the player's attached picture: "job" (or that image's sha256 hash). */
     referenceImage: z.union([z.literal("job"), z.string().regex(/^sha256:[0-9a-f]{64}$/)]).optional(),
+    /** Simple composeShapes version built instead when the detailed model cannot be made (budget, sign-in, failure, timeout). */
+    fallback: z
+      .strictObject({
+        name: z.string().trim().min(1).max(80),
+        parts: z.array(ShapePart).min(1).max(SHAPES_LIMITS.maxParts),
+        scale: z.number().min(0.1).max(10).default(1),
+      })
+      .superRefine((a, ctx) => {
+        const r = ShapesParams.safeParse({ name: a.name, parts: a.parts, scale: a.scale });
+        if (!r.success) for (const i of r.error.issues) ctx.addIssue({ code: "custom", path: i.path, message: i.message });
+      })
+      .optional(),
   }),
   optimiseModel: z.strictObject({ fromStep: z.string().regex(/^[a-z][a-z0-9-]{0,23}$/), targetHeight: z.number().min(0.05).max(200).optional(), triangleBudget: z.number().int().min(12).max(200_000).default(8000) }),
   editEntities: z.strictObject({
@@ -324,7 +336,7 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
   Example cart: {"name":"Hand cart","parts":[{"shape":"roundedBox","size":[1.2,0.4,0.8],"at":[0,0.55,0],"color":"#A0522D"},{"shape":"torus","size":[0.6,0.6,0.12],"at":[-0.3,0.3,0.45],"color":"#333333"},{"shape":"torus","size":[0.6,0.6,0.12],"at":[-0.3,0.3,-0.45],"color":"#333333"},{"shape":"cylinder","size":[0.06,1.0,0.06],"at":[0.95,0.6,0],"rot":[0,0,80],"color":"#6B4A2B"}],"place":{"at":"player","relation":"inFrontOf"}}
 - placePrefab {prefab, params?, place, count?=1, spacing?=4, name?, places?:[place,...]}  Library prefabs: dragon, horse, whale (rideable, rigged), treasure-chest, kart, cottage, shop, tavern, windmill, farm, tower, drawbridge, castle, flag, checkpoint-gate, npc-villager, carousel, ...
   places: one placement per instance (spread things out, e.g. chests hidden around the island); then count = places.length.
-- generateModel {prompt, targetHeight?=2, rideable?=false, place, referenceImage?:"job"}  Text-to-3D, ONLY when the context says a text-to-3D provider is configured; otherwise use composeShapes. Generated creatures are never rideable (use placePrefab dragon/horse/whale); generated vehicles are drivable with the vehicle behaviour.
+- generateModel {prompt, targetHeight?=2, rideable?=false, place, referenceImage?:"job", fallback?:{name, parts, scale?}}  Text-to-3D, ONLY when the context says text-to-3D is available; otherwise use composeShapes. fallback = the composeShapes parts of a simple version (required when the context asks for it). Generated creatures are never rideable (use placePrefab dragon/horse/whale); generated vehicles are drivable with the vehicle behaviour.
   referenceImage:"job" turns the picture the player attached to this request into the model (image-to-3D); only when the context says a reference image is attached. prompt then names the subject.
 - optimiseModel {fromStep, targetHeight?, triangleBudget?}
 - editEntities {edits:[{target, colour?:"#RRGGBB", scale? (uniform multiplier), scaleAxes?:[x,y,z] (per-axis multipliers: "wider" = [1.5,1,1.5], "taller" = [1,1.5,1], "flatter" = [1,0.6,1]), move?:{x,y,z}, moveTo?, rotateYawDeg?, rename?, delete?}]}

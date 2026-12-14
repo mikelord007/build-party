@@ -44,6 +44,7 @@ import { NetPublishDialog } from "../publish/PublishDialog"; // milestone 6 (src
 import { AutoCover } from "../publish/AutoCover"; // release covers (src/publish): quiet automatic cover for owners
 import { type AgentApiError, referenceImageCopy } from "../agent/api";
 import type { ReferenceImage } from "../agent/types";
+import { DetailedModelsSetting } from "../agent/DetailedModelsSetting";
 import type { LineageNodeDto } from "@buildparty/protocol";
 import { type EntityChange, behaviourInfo, entityChanges } from "./inspectorInfo";
 import { DeleteWorldDialog, RenameWorldDialog, TransferOwnershipDialog, useWorldTitle } from "../gallery/WorldManage";
@@ -1384,6 +1385,7 @@ const TIMES: { value: string; label: string; hour: number }[] = [
 
 function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void }) {
   const s = useStore(settingsStore);
+  const agent = useAgent(ctx);
   const env = ctx.session.world.worldState.environment;
   const [weather, setWeather] = useState(env.weather.kind);
   const [time, setTime] = useState(TIMES.reduce((best, t) => (Math.abs(t.hour - env.timeOfDay) < Math.abs(best.hour - env.timeOfDay) ? t : best), TIMES[2]!).value);
@@ -1425,6 +1427,7 @@ function SettingsSheet({ ctx, onClose }: { ctx: WorldCtx; onClose: () => void })
         }}
         options={TIMES}
       />
+      <DetailedModelsSetting agent={agent} userId={ctx.person.id} />
       <h3 className="subhead">Comfort</h3>
       <Switch label="Reduce motion" helper="Fewer camera moves, bounces and particles." checked={effectiveReducedMotion(s)} onChange={(v) => updateSettings({ reducedMotion: v })} testId="reduce-motion" />
       <Switch label="Reduce transparency" helper="Solid HUD backgrounds." checked={s.reduceTransparency} onChange={(v) => updateSettings({ reduceTransparency: v })} testId="reduce-transparency" />

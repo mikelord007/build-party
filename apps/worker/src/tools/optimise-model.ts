@@ -20,6 +20,7 @@ import type { ToolContext } from "../runtime/context.js";
 import { WorkerError, type WorkerErrorCode } from "../runtime/errors.js";
 import { WORKER_VERSION } from "../version.js";
 import { blenderDecimate, blenderScript, detectBlender } from "./blender.js";
+import { runGenerated } from "./optimise-generated.js";
 import { type FileRef, entitiesBytes, ref } from "./emit.js";
 import { r4, r4v } from "./placement.js";
 import { toPng } from "./preview.js";
@@ -49,6 +50,7 @@ function boxMesh(b: { min: V3; max: V3 }): { positions: number[]; indices: numbe
 }
 
 async function run(ctx: ToolContext, a: Args, env: ToolEnv): Promise<Result> {
+  if (a.pipeline === "generated") return runGenerated(ctx, a);
   const maxTex = a.maxTextureSize ?? ctx.limits.maxTextureSize;
   const inBudget = { maxBytes: Math.min(ctx.input.limits.maxInputBytes, 64 * 1024 * 1024), maxTriangles: INPUT_MAX_TRIANGLES, maxVertices: INPUT_MAX_TRIANGLES * 3, maxTextureDimension: maxTex, maxTextures: 64 };
   const budget = Math.min(a.triangleBudget, ctx.limits.maxTrianglesPerAsset);

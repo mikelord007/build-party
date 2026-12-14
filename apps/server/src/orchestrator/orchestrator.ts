@@ -27,7 +27,7 @@ import { type AgentProviderBundle } from "../ai/factory.js";
 import { modelFor } from "../ai/models.js";
 import { estimateCostMicros } from "../ai/models.js";
 import { AgentError, type AgentTurnResult, type ChatImage, type ChatMessage, MAX_TURN_IMAGE_BYTES, ToolError, addUsage, emptyUsage, type TokenUsage } from "../ai/provider.js";
-import type { AssetProvider } from "../assets-provider/provider.js";
+import type { AssetAvailability, AssetProvider } from "../assets-provider/provider.js";
 import type { BranchHost } from "../commit/registry.js";
 import type { CommitAsset, OpResult } from "../commit/commit-service.js";
 import type { ServerConfig } from "../config/config.js";
@@ -79,6 +79,17 @@ export interface OrchestratorHooks {
   afterStep?(jobId: string, stepId: string): Promise<void> | void;
   /** After all outputs were imported, before anything is committed (tests crash here). */
   beforeCommit?(jobId: string): Promise<void> | void;
+}
+
+/** Per-player state of the "Detailed 3D models" Settings switch (GET /worlds/:id/agent/usage). */
+export interface DetailedModelsInfo {
+  available: boolean;
+  /** Player-facing model name, e.g. "Tripo" (null when none is set up). */
+  modelName: string | null;
+  reason: "notSetUp" | "dailyCap" | "userCount" | null;
+  /** One-line player-facing reason when unavailable. */
+  message: string | null;
+  etaSeconds: number | null;
 }
 
 export interface OrchestratorOptions {
@@ -236,6 +247,22 @@ export class AgentOrchestrator {
 
   get aiError(): AgentError | null {
     return "error" in this.o.ai ? this.o.ai.error : null;
+  }
+
+  /**
+   * "Detailed 3D models" Settings switch info for one player. null = not applicable (Meshy servers
+   * generate without the switch); procedural servers report "Not set up on this server". No ids,
+   * amounts or gateway name: only the model name.
+   */
+  async detailedModels(userId: string): Promise<DetailedModelsInfo | null> {
+    const assets = this.o.assets;
+    if (assets.id === "meshy") return null;
+    if (assets.id !== "livepeer") return { available: false, modelName: null, reason: "notSetUp", message: "Not set up on this server", etaSeconds: null };
+    const av = await assets.availability(userId).catch((): AssetAvailability => ({ textTo3D: false, imageTo3D: false, reason: "signin" }));
+    if (av.textTo3D) return { available: true, modelName: assets.displayName, reason: null, message: null, etaSeconds: av.etaSeconds ?? null };
+    const reason = av.reason === "dailyCap" || av.reason === "userCount" ? av.reason : "notSetUp";
+    const message = reason === "dailyCap" ? "Paused for today: daily budget reached" : reason === "userCount" ? "Paused for today: you've used today's detailed models" : "Not set up on this server";
+    return { available: false, modelName: assets.displayName, reason, message, etaSeconds: null };
   }
 
   start(): void {
@@ -557,9 +584,16 @@ export class AgentOrchestrator {
       const view = this.view(run);
       const [thread, memory] = await Promise.all([listThread(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, limit: 12 }), getMemory(db, { userId: job.creatorId, worldId: job.worldId, branchId: job.branchId })]);
       const adjustOf = st.options.adjusts ? await getAgentState(db, st.options.adjusts) : null;
-      const textTo3D = this.o.assets.id === "meshy" && this.o.assets.configured;
+      // Effective text-to-3D for THIS job: a configured provider with budget / sign-in left, and for
+      // Livepeer only when the player switched "Detailed 3D models" on (options.detailedModels).
+      const assets = this.o.assets;
+      const wantsAssets = assets.configured && (assets.id !== "livepeer" || st.options.detailedModels === true);
+      const av = wantsAssets ? await assets.availability(job.creatorId).catch(() => null) : null;
+      const textTo3D = !!av?.textTo3D;
+      // The player asked for detailed models but they can't be made now: the reply says so honestly.
+      const detailedUnavailable = assets.id === "livepeer" && wantsAssets && !textTo3D ? (av?.reason === "dailyCap" || av?.reason === "userCount" ? "paused" : "unavailable") : null;
       const adjust = adjustOf?.plan ? `The player is adjusting your previous plan (job ${st.options.adjusts}). Reuse it and change only what they ask:\n${JSON.stringify(adjustOf.plan.steps)}` : null;
-      const extra = [assetProviderLine(textTo3D), adjust].filter(Boolean).join("\n\n");
+      const extra = [assetProviderLine(textTo3D, assets.id === "livepeer" ? assets.displayName : null, detailedUnavailable), adjust].filter(Boolean).join("\n\n");
       const ctx = buildContext({ job, view, thread, memory, extra, budgetTokens: 5000, referenceImage: !!st.options.referenceImage });
       const messages: ChatMessage[] = [{ role: "user", text: job.prompt }];
       if (st.clarification) {
@@ -858,6 +892,7 @@ export class AgentOrchestrator {
       deadlineAt: run.deadlineAt,
       lastJob: lastJob?.result ? { jobId: lastJob.jobId, roots: lastJob.result.roots, inverse: lastJob.result.inverse as Change[] } : null,
       referenceImage: run.st.options.referenceImage ?? null,
+      detailedModels: run.st.options.detailedModels === true,
       progress: (f, label) => {
         const now = Date.now();
         const lbl = label ? label.slice(0, 120) : null;

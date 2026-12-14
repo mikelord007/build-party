@@ -1,5 +1,10 @@
 /**
- * Asset provider for `generateModel`: ASSET_PROVIDER=procedural | meshy.
+ * Asset provider for `generateModel`: ASSET_PROVIDER=procedural | meshy | livepeer.
+ *
+ * - livepeer: text/image-to-3D through Livepeer Agent's MCP server (OAuth sign-in with
+ *   `pnpm livepeer:login`; see ./livepeer/). Per-build price cap, daily USD cap and per-user daily
+ *   count; when unavailable the planner is told so and generateModel falls back to its composeShapes
+ *   `fallback` parts.
  *
  * - procedural (default, or meshy without MESHY_API_KEY): no text-to-3D; `generateModel` fails with
  *   the typed `providerNotConfigured` error (the planner then uses library prefabs / recipes).
@@ -17,8 +22,26 @@ import type { Db } from "../db/db.js";
 import { ToolError } from "../ai/provider.js";
 import { DEFAULT_GLB_BUDGETS, type GlbReport } from "./glb.js";
 import { MeshyClient, MeshyError, type TaskRecord, type TaskStore } from "./meshy.js";
+import { TokenFileStore } from "./livepeer/auth.js";
+import { SdkLivepeerTools, type LivepeerTools } from "./livepeer/mcp.js";
+import { LIVEPEER_DEFAULTS, LivepeerAssetProvider, type LivepeerSettings } from "./livepeer/provider.js";
+import { PgLivepeerStore, type LivepeerStore } from "./livepeer/store.js";
 
-export type AssetProviderId = "procedural" | "meshy";
+export type AssetProviderId = "procedural" | "meshy" | "livepeer";
+
+/** Whether generation can run right now (configured, signed in, budget left). Cheap: no provider calls. */
+export interface AssetAvailability {
+  textTo3D: boolean;
+  imageTo3D: boolean;
+  /** Why not (machine-readable). */
+  reason?: "notConfigured" | "signin" | "dailyCap" | "userCount";
+  /** Player-facing reason, lower-case start (used in replies: "<message>, so here's a simple version"). */
+  message?: string;
+  /** Typical wait, for "about N minutes". */
+  etaSeconds?: number;
+  /** Player-facing model name ("Tripo") when available. */
+  modelName?: string;
+}
 
 /** Reference picture for image-to-3D (bytes already type-checked by magic bytes at upload). */
 export interface GenerateModelImage {
@@ -29,8 +52,10 @@ export interface GenerateModelImage {
 export interface GenerateModelRequest {
   jobId: string;
   stepId: string;
+  /** Requesting player (per-user daily limits). */
+  userId?: string;
   prompt: string;
-  /** Image-to-3D instead of text-to-3D (Meshy only; other providers fail with `missingDependency`). */
+  /** Image-to-3D instead of text-to-3D (Meshy / Livepeer; procedural fails with `missingDependency`). */
   image?: GenerateModelImage;
   signal?: AbortSignal;
   deadlineAt: number;
@@ -41,13 +66,21 @@ export interface GeneratedModel {
   bytes: Uint8Array;
   report: GlbReport;
   taskId: string;
-  provider: "meshy";
+  provider: "meshy" | "livepeer";
   credits: number | null;
+  /** Settled USD cost when the provider reports it (Livepeer). */
+  costUsd?: number | null;
 }
 
 export interface AssetProvider {
   readonly id: AssetProviderId;
   readonly configured: boolean;
+  /** Can turn a reference picture into a model (image-to-3D). */
+  readonly supportsImage: boolean;
+  /** Player-facing name of the model doing the work ("Tripo", "Meshy"); never the gateway's name. */
+  readonly displayName: string;
+  /** Can a generation start now for this player (sign-in, budget)? No provider calls. */
+  availability(userId: string | null): Promise<AssetAvailability>;
   generateModel(req: GenerateModelRequest): Promise<GeneratedModel>;
   /** Best-effort cleanup of a cancelled job's provider tasks. */
   cancelJob(jobId: string): Promise<void>;
@@ -86,12 +119,17 @@ export class PgTaskStore implements TaskStore {
 class ProceduralAssetProvider implements AssetProvider {
   readonly id = "procedural" as const;
   readonly configured = false;
+  readonly supportsImage = false;
+  readonly displayName = "Procedural";
   constructor(private readonly why: string) {}
+  async availability(): Promise<AssetAvailability> {
+    return { textTo3D: false, imageTo3D: false, reason: "notConfigured", message: "no text-to-3D provider is configured" };
+  }
   async generateModel(req: GenerateModelRequest): Promise<GeneratedModel> {
     if (req.image) {
-      throw new ToolError("missingDependency", `Image-to-3D needs ASSET_PROVIDER=meshy with MESHY_API_KEY set (${this.why}).`, {
-        hint: "image-to-3D is unavailable on this server: use placePrefab or generateStructure, or tell the player it needs the Meshy asset provider",
-        details: { needs: "ASSET_PROVIDER=meshy", feature: "imageTo3D" },
+      throw new ToolError("missingDependency", `Image-to-3D needs ASSET_PROVIDER=meshy (MESHY_API_KEY) or ASSET_PROVIDER=livepeer (signed in) (${this.why}).`, {
+        hint: "image-to-3D is unavailable on this server: use placePrefab or generateStructure, or tell the player it needs a 3D asset provider",
+        details: { needs: "ASSET_PROVIDER=meshy|livepeer", feature: "imageTo3D" },
       });
     }
     throw new ToolError("providerNotConfigured", `text-to-3D is not available: ${this.why}`, {
@@ -115,7 +153,13 @@ export interface MeshyProviderOptions {
 class MeshyAssetProvider implements AssetProvider {
   readonly id = "meshy" as const;
   readonly configured = true;
+  readonly supportsImage = true;
+  readonly displayName = "Meshy";
   constructor(private readonly o: MeshyProviderOptions) {}
+
+  async availability(): Promise<AssetAvailability> {
+    return { textTo3D: true, imageTo3D: true };
+  }
 
   private client(jobId: string | null): MeshyClient {
     return new MeshyClient({
@@ -175,7 +219,36 @@ class MeshyAssetProvider implements AssetProvider {
   }
 }
 
-export function createAssetProvider(config: { assets: { provider: AssetProviderId; meshyApiKey: string | null } }, o: Omit<MeshyProviderOptions, "apiKey"> & { apiKey?: string }): AssetProvider {
+export interface LivepeerConfig {
+  mcpUrl: string;
+  clientId: string | null;
+  tokenFile: string;
+  settings: LivepeerSettings;
+}
+
+export interface CreateAssetProviderOptions extends Omit<MeshyProviderOptions, "apiKey"> {
+  apiKey?: string;
+  /** Test seams for ASSET_PROVIDER=livepeer. */
+  livepeer?: { tools?: LivepeerTools; store?: LivepeerStore; fetch?: typeof fetch; signIn?: () => import("./livepeer/auth.js").SignInState; pollBaseMs?: number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> };
+  log?: (msg: string, data?: Record<string, unknown>) => void;
+}
+
+export function createAssetProvider(config: { assets: { provider: AssetProviderId; meshyApiKey: string | null; livepeer?: LivepeerConfig | null } }, o: CreateAssetProviderOptions): AssetProvider {
+  if (config.assets.provider === "livepeer") {
+    const lp = config.assets.livepeer;
+    if (!lp?.clientId) return new ProceduralAssetProvider("ASSET_PROVIDER=livepeer but LIVEPEER_CLIENT_ID is not set (see docs/running.md)");
+    const tokens = new TokenFileStore(lp.tokenFile);
+    return new LivepeerAssetProvider({
+      settings: lp.settings ?? LIVEPEER_DEFAULTS,
+      tools: o.livepeer?.tools ?? new SdkLivepeerTools({ url: lp.mcpUrl, clientId: lp.clientId, store: tokens, ...(o.livepeer?.fetch ? { fetch: o.livepeer.fetch } : {}) }),
+      store: o.livepeer?.store ?? new PgLivepeerStore(o.db),
+      signIn: o.livepeer?.signIn ?? (() => tokens.state()),
+      ...(o.livepeer?.fetch ? { fetch: o.livepeer.fetch } : {}),
+      ...(o.livepeer?.pollBaseMs ? { pollBaseMs: o.livepeer.pollBaseMs } : {}),
+      ...(o.livepeer?.sleep ? { sleep: o.livepeer.sleep } : {}),
+      ...(o.log ? { log: o.log } : {}),
+    });
+  }
   if (config.assets.provider === "meshy") {
     const key = o.apiKey ?? config.assets.meshyApiKey;
     if (key) return new MeshyAssetProvider({ ...o, apiKey: key });

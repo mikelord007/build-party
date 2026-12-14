@@ -88,7 +88,8 @@ export function createAgentRuntime(a: { config: ServerConfig; db: Db; logger: Lo
     ai = { error: err };
     logger.warn("agent provider not configured: agent jobs are rejected", { provider: err.provider });
   }
-  const assets = o.assets ?? createAssetProvider(a.config, { db: a.db, ...(o.meshy ?? {}) });
+  const assets = o.assets ?? createAssetProvider(a.config, { db: a.db, ...(o.meshy ?? {}), log: (msg, data) => logger.info(msg, data ?? {}) });
+  if (assets.id === "livepeer") logger.info("asset provider: livepeer", { signedIn: null, note: "run pnpm livepeer:status to check the sign-in" });
   const bundlePath = o.bundlePath ?? DEFAULT_WORKER_BUNDLE;
   let workspaces: Workspaces;
   if (existsSync(bundlePath)) {

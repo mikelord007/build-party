@@ -28,6 +28,8 @@ export interface JobOptions {
   highCostConfirmed?: boolean;
   /** Reference image the player attached at submit (image-to-3D via generateModel referenceImage). */
   referenceImage?: ReferenceImageRef;
+  /** The player's Settings switch "Detailed 3D models" (ASSET_PROVIDER=livepeer only; default off). */
+  detailedModels?: boolean;
 }
 
 export interface PlanMeta {

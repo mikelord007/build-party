@@ -172,7 +172,10 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     const { world, role } = worldAccess(req);
     // `referenceImage` (JobSubmitRequest.referenceImage): a hash the caller uploaded to this world's
     // reference-images route; resolved (and refused with unknownReferenceImage) here, not by the schema.
-    const { referenceImage: rawRef, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+    // `detailedModels`: the player's "Detailed 3D models" Settings switch (boolean only; it can only
+    // narrow what the server allows: caps, model and sign-in stay server-side).
+    const { referenceImage: rawRef, detailedModels: rawDetailed, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+    if (rawDetailed !== undefined && typeof rawDetailed !== "boolean") throw new ApiError(400, "invalidRequest", "detailedModels must be true or false.");
     const body = JobSubmitRequest.parse({ ...rest, worldId: rest.worldId ?? world.id });
     if (body.worldId !== world.id) throw new ApiError(400, "invalidRequest", "worldId does not match the URL.");
     const referenceImage = rawRef === undefined || rawRef === null ? null : await resolveReferenceImage(db, { worldId: world.id, userId: a.user.id, hash: rawRef });
@@ -206,7 +209,7 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
         provider: orc.providerLabel,
         kind: "prompt",
         groupId: body.groupId ?? `grp_${body.jobId}`.slice(0, 64),
-        options: { ...(body.preview ? { preview: true } : {}), ...(body.confirmHighCost ? { highCostConfirmed: true } : {}), ...(referenceImage ? { referenceImage } : {}), role },
+        options: { ...(body.preview ? { preview: true } : {}), ...(body.confirmHighCost ? { highCostConfirmed: true } : {}), ...(referenceImage ? { referenceImage } : {}), ...(rawDetailed === true ? { detailedModels: true } : {}), role },
         idempotencyKey: body.jobId,
         publicLabel: "Agent is thinking",
         deadlineSec: Q.jobDeadlineSec,
@@ -380,6 +383,8 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     const u = await dailyUsage(db, { userId: a.user.id });
     res.json({
       provider: orc.providerLabel,
+      // Settings switch "Detailed 3D models (<model>)": null when this server has no such option.
+      detailedModels: await orc.detailedModels(a.user.id),
       today: { jobsBilled: Number(u.jobs), inputTokens: Number(u.inputTokens), outputTokens: Number(u.outputTokens), estimatedCostUsd: Number(u.estimatedCostMicros) / 1e6 },
       quotas: Q,
     });

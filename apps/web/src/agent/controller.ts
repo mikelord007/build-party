@@ -23,6 +23,7 @@ import { frameBuild } from "./frameResult";
 import { describeFailure, failureEstimate } from "./failureCopy";
 import type { HighCostEstimate } from "../branching/api";
 import { effectiveReducedMotion, settingsStore } from "../lib/settings";
+import { wantsDetailedModels } from "../lib/detailedModels";
 
 export interface PendingPrompt {
   id: string;
@@ -526,6 +527,7 @@ export class AgentController {
       ...(this.store.get().previewFirst ? { preview: true } : {}),
       ...(opts.groupId ? { groupId: opts.groupId } : {}),
       ...(opts.referenceImage ? { referenceImage: opts.referenceImage } : {}),
+      ...(this.store.get().usage?.detailedModels && wantsDetailedModels(this.me) ? { detailedModels: true } : {}),
     };
     this.selections.set(jobId, selection);
     this.requests.set(jobId, req);

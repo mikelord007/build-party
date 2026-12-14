@@ -79,6 +79,12 @@ const CATEGORY: Record<string, JobFailureCategory> = {
   rateLimited: "budget",
   agentUnavailable: "aiUnavailable",
   providerNotConfigured: "aiUnavailable",
+  // Detailed 3D models (generateModel without a fallback); copy never names the gateway.
+  providerNotSignedIn: "aiUnavailable",
+  providerUnavailable: "aiUnavailable",
+  providerBudget: "budget",
+  providerPriceTooHigh: "budget",
+  providerTimeout: "timeout",
   deadlineExceeded: "timeout",
   workerTimeout: "timeout",
   permissionDenied: "permission",

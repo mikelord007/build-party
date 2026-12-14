@@ -15,6 +15,8 @@
  *  2. NAME: a control-plane secret variable name (ARCHIL_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY,
  *     MESHY_API_KEY, SESSION_SECRET, DATABASE_URL and every secret-looking name in the env file).
  *     A name alone leaks nothing, but in a client bundle it means server config code was bundled.
+ *     Also the OAuth tokens in the Livepeer token file (LIVEPEER_TOKEN_FILE from the env file, default
+ *     .data/secrets/livepeer.json) when it exists: access_token and refresh_token (no known shape).
  *  3. SHAPE: key-shaped tokens whatever their source (sk-ant-..., sk-proj-..., sk-..., msy_...,
  *     AKIA..., PEM private keys, postgres://user:password@...).
  *
@@ -126,7 +128,27 @@ function loadSecrets(envFile: string): { needles: Needle[]; secretNames: string[
       for (const e of encodings(v)) needles.push({ name: label, bytes: Buffer.from(e, "utf8") });
     }
   }
+  for (const [label, v] of livepeerTokens(env)) {
+    if (v.length < MIN_SECRET_LEN) continue;
+    for (const e of encodings(v)) needles.push({ name: label, bytes: Buffer.from(e, "utf8") });
+  }
   return { needles, secretNames };
+}
+
+/** OAuth tokens from the Livepeer token file (ASSET_PROVIDER=livepeer), if present. */
+function livepeerTokens(env: Record<string, string | undefined>): Array<[string, string]> {
+  const dataDir = env["DATA_DIR"] ? path.resolve(ROOT, env["DATA_DIR"]) : path.join(ROOT, ".data");
+  const file = env["LIVEPEER_TOKEN_FILE"] ? path.resolve(ROOT, env["LIVEPEER_TOKEN_FILE"]) : path.join(dataDir, "secrets", "livepeer.json");
+  if (!existsSync(file)) return [];
+  try {
+    const t = (JSON.parse(readFileSync(file, "utf8")) as { tokens?: { access_token?: unknown; refresh_token?: unknown } }).tokens ?? {};
+    const out: Array<[string, string]> = [];
+    if (typeof t.access_token === "string") out.push(["livepeer.access_token", t.access_token]);
+    if (typeof t.refresh_token === "string") out.push(["livepeer.refresh_token", t.refresh_token]);
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function* walk(p: string): Generator<string> {

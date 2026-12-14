@@ -18,6 +18,8 @@
     "share": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/share.ts",
     "front-door:config": "node apps/server/node_modules/tsx/dist/cli.mjs scripts/front-door-config.ts",
     "e2e":"pnpm --filter @buildparty/web run e2e",
+    "livepeer:login": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/livepeer-login.ts",
+    "livepeer:status": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/livepeer-status.ts",
     "scan:secrets": "node apps/server/node_modules/tsx/dist/cli.mjs --conditions=@buildparty/source scripts/scan-secrets.ts"
   },
   "devDependencies": {

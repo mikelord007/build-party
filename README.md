@@ -36,6 +36,7 @@ Copy `.env.example` to `.env` (git-ignored). Every variable is documented there.
 | Claude agents | `AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, optional `AI_MODEL` (default `claude-opus-5-5`), `AI_FAST_MODEL`, `AI_EFFORT` | console.anthropic.com → API keys |
 | OpenAI agents (optional) | `AI_PROVIDER=openai`, `OPENAI_API_KEY`, `AI_MODEL` | platform.openai.com |
 | Meshy text-to-3D (optional) | `ASSET_PROVIDER=meshy`, `MESHY_API_KEY` | meshy.ai → API settings |
+| Livepeer Agent detailed 3D models, e.g. Tripo (optional; players opt in under Settings) | `ASSET_PROVIDER=livepeer`, `LIVEPEER_CLIENT_ID` (your hosted client metadata URL), then `pnpm livepeer:login`; caps `LIVEPEER_MAX_USD_PER_BUILD` (0.50), `LIVEPEER_DAILY_CAP_USD` (5) | No key: browser sign-in at agent.livepeer.org (OAuth); see docs/running.md "Detailed 3D models (Livepeer Agent)" |
 
 Keys stay on the server. They are never sent to the browser, to the model, or into sandboxes;
 `npx pnpm@10.34.10 run scan:secrets -- --build` checks the built bundle for them.
@@ -184,7 +185,7 @@ Results, evidence and what was not verified are recorded in
 |---|---|---|
 | Shared world, avatars, invites, presence, reconnect | yes | yes |
 | Agent builds | Fixture planner (scripted, labelled) | Claude: verified live. OpenAI: implemented, not run live (no key) |
-| 3D models | Procedural generator | Meshy: implemented, not run live (no key) |
+| 3D models | Procedural generator | Meshy: implemented, not run live (no key). Livepeer Agent: tool shapes from one live run, adapter tested against a fake; sign-in not run end to end |
 | World storage | Local disk | Archil: verified live |
 | Tool sandbox | Local child process, not an OS boundary | Archil sandbox: verified live |
 | Named saves | Local snapshot | Archil checkpoint: verified live |
