@@ -20,21 +20,44 @@ export interface Voice {
 
 const NOTE: Record<string, number> = { C4: 261.63, D4: 293.66, E4: 329.63, G4: 392.0, A4: 440.0, C5: 523.25, D5: 587.33, E5: 659.25, G5: 783.99, A5: 880.0, C6: 1046.5, E6: 1318.5 };
 
-export function noiseBuffer(ctx: BaseAudioContext, seconds = 2): AudioBuffer {
+/**
+ * Pink-ish noise (Paul Kellet's economy filter), deterministic seed, normalised to RMS 0.35 (as before, so SFX keep their level) with the
+ * DC removed. Long (10 s) and loop-safe: the last `fade` seconds are generated past the end and
+ * equal-power crossfaded into the head, so a looping source has no click or audible 2 s cycle.
+ * (The old 2 s buffer started from a zero filter state and ended mid-waveform: looping it clicked
+ * every 2 s, which together with the band-passed wind loop was the "static" in the world.)
+ */
+export function noiseBuffer(ctx: BaseAudioContext, seconds = 10, fade = 0.5): AudioBuffer {
   const len = Math.floor(ctx.sampleRate * seconds);
-  const b = ctx.createBuffer(1, len, ctx.sampleRate);
-  const d = b.getChannelData(0);
-  // Pink-ish noise (Paul Kellet's economy filter), deterministic seed.
+  const fl = Math.floor(ctx.sampleRate * fade);
+  const warm = 4096;
+  const raw = new Float32Array(len + fl + warm);
   let seed = 1234567;
   let b0 = 0, b1 = 0, b2 = 0;
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < raw.length; i++) {
     seed = (seed * 1103515245 + 12345) >>> 0;
     const w = (seed / 0xffffffff) * 2 - 1;
     b0 = 0.99765 * b0 + w * 0.099046;
     b1 = 0.963 * b1 + w * 0.2965164;
     b2 = 0.57 * b2 + w * 1.0526913;
-    d[i] = (b0 + b1 + b2 + w * 0.1848) * 0.18;
+    raw[i] = b0 + b1 + b2 + w * 0.1848;
   }
+  const src = raw.subarray(warm);
+  let mean = 0;
+  for (let i = 0; i < len; i++) mean += src[i] as number;
+  mean /= len;
+  const b = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (src[i] as number) - mean;
+  // Seamless loop: blend the tail continuation (samples len..len+fl) into the head.
+  for (let i = 0; i < fl; i++) {
+    const x = i / fl;
+    d[i] = ((src[i] as number) - mean) * Math.sin((x * Math.PI) / 2) + ((src[len + i] as number) - mean) * Math.cos((x * Math.PI) / 2);
+  }
+  let ss = 0;
+  for (let i = 0; i < len; i++) ss += (d[i] as number) ** 2;
+  const k = 0.35 / Math.max(1e-9, Math.sqrt(ss / len));
+  for (let i = 0; i < len; i++) d[i] = (d[i] as number) * k;
   return b;
 }
 

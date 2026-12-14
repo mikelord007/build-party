@@ -719,6 +719,37 @@ hr {
   text-shadow: var(--text-shadow-world);
   margin-bottom: var(--space-6);
 }
+/* Headline typewriter: the box reserves the longest word ("imagine?") so the centred line never
+   reflows or shifts as letters come and go; the word sits left-aligned inside it. */
+.typewriter {
+  display: inline-block;
+  min-width: 8.6ch;
+  text-align: left;
+  white-space: nowrap;
+}
+.typewriter__caret {
+  display: inline-block;
+  width: 3px;
+  height: 0.9em;
+  margin: 0 1px 0 2px;
+  vertical-align: -0.08em;
+  border-radius: 2px;
+  background: var(--bp-coral-500);
+  animation: bp-caret 1s steps(1) infinite;
+}
+@keyframes bp-caret {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .typewriter__caret {
+    animation: none;
+  }
+}
+html[data-reduced-motion="true"] .typewriter__caret {
+  animation: none;
+}
 .prompt-card {
   background: var(--surface-glass-strong);
   backdrop-filter: var(--glass-blur);
@@ -781,6 +812,25 @@ hr {
   backdrop-filter: var(--glass-blur);
   border-radius: var(--radius-pill);
   padding: var(--space-1) var(--space-3);
+}
+.examples__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+/* Shuffle chip: same look as the caps pill beside it, as a real button (no animation). */
+.examples__shuffle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+.examples__shuffle:hover {
+  background: var(--surface-glass-strong);
 }
 .examples ul {
   list-style: none;

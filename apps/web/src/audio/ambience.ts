@@ -1,7 +1,12 @@
 /**
- * Ambience and continuous voices (spec 10.9): wind (pink noise through a slowly swept band-pass),
- * water lapping near the lake, night crickets, sunset birds, and the engine hum of a kart whose
- * pitch follows speed. Loops start lazily, crossfade on changes and stop with the engine.
+ * Ambience and continuous voices (spec 10.9): a soft, heavily low-passed wind bed that slowly
+ * breathes, gentle water lapping only near water, sparse birds by day and sparse cricket chirps at
+ * night, and the engine hum of a kart whose pitch follows speed. All levels are deliberately low:
+ * ambience sits well under the music.
+ *
+ * Replaces the old bed that read as "static": a 2 s pink-noise loop (clicking at every loop point)
+ * through a 450 Hz band-pass, always on, plus a 4.5 kHz sine chopped by a square LFO for crickets
+ * (a continuous buzz, never actually silent between chirps).
  */
 import type { AudioEngine } from "./engine";
 
@@ -19,17 +24,21 @@ interface Loop {
   stop: () => void;
 }
 
+const isNight = (h: number) => h < 5.5 || h >= 20.5;
+const isDay = (h: number) => h >= 6 && h < 19.5;
+
 export class Ambience {
   private wind: Loop | null = null;
   private water: Loop | null = null;
-  private crickets: Loop | null = null;
   private engineHum: { osc: OscillatorNode; sub: OscillatorNode; gain: GainNode; filter: BiquadFilterNode } | null = null;
-  private birdTimer: ReturnType<typeof setTimeout> | null = null;
+  private critterTimer: ReturnType<typeof setTimeout> | null = null;
   private scene: AmbienceScene = { timeOfDay: 12, weather: "clear", water: 0, altitude: 0 };
+  private disposed = false;
 
   constructor(private readonly engine: AudioEngine) {}
 
-  private noiseLoop(filter: BiquadFilterType, freq: number, q: number): { gain: GainNode; filter: BiquadFilterNode; stop: () => void } | null {
+  /** Looping noise through two cascaded low-passes (24 dB/oct: no hiss), into a gain at 0. */
+  private noiseLoop(cutoff: number): { gain: GainNode; f1: BiquadFilterNode; f2: BiquadFilterNode; stop: () => void } | null {
     const c = this.engine.ctx;
     const buf = this.engine.noiseBuffer();
     const bus = this.engine.bus("ambience");
@@ -37,69 +46,74 @@ export class Ambience {
     const s = c.createBufferSource();
     s.buffer = buf;
     s.loop = true;
-    const f = c.createBiquadFilter();
-    f.type = filter;
-    f.frequency.value = freq;
-    f.Q.value = q;
+    const f1 = c.createBiquadFilter();
+    const f2 = c.createBiquadFilter();
+    for (const f of [f1, f2]) {
+      f.type = "lowpass";
+      f.frequency.value = cutoff;
+      f.Q.value = 0.5;
+    }
     const g = c.createGain();
     g.gain.value = 0;
-    s.connect(f).connect(g).connect(bus);
-    s.start();
-    return { gain: g, filter: f, stop: () => safeStop(s) };
+    s.connect(f1).connect(f2).connect(g).connect(bus);
+    s.start(c.currentTime, Math.random() * buf.duration);
+    const nodes: AudioNode[] = [s, f1, f2, g];
+    return {
+      gain: g,
+      f1,
+      f2,
+      stop: () => {
+        safeStop(s);
+        for (const n of nodes) n.disconnect();
+      },
+    };
+  }
+
+  private lfo(freq: number, depth: number, ...targets: AudioParam[]): { stop: () => void } {
+    const c = this.engine.ctx as AudioContext;
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.frequency.value = freq;
+    g.gain.value = depth;
+    o.connect(g);
+    for (const t of targets) g.connect(t);
+    o.start();
+    return {
+      stop: () => {
+        safeStop(o);
+        o.disconnect();
+        g.disconnect();
+      },
+    };
   }
 
   private ensureLoops(): void {
     const c = this.engine.ctx;
     if (!c) return;
     if (!this.wind) {
-      const w = this.noiseLoop("bandpass", 450, 0.9);
+      const w = this.noiseLoop(380);
       if (w) {
-        // 0.1 Hz sweep 200..800 Hz.
-        const lfo = c.createOscillator();
-        const depth = c.createGain();
-        lfo.frequency.value = 0.1;
-        depth.gain.value = 300;
-        lfo.connect(depth).connect(w.filter.frequency);
-        lfo.start();
-        this.wind = { gain: w.gain, stop: () => (w.stop(), safeStop(lfo)) };
+        // Two slow, incommensurate LFOs: the cutoff drifts 230..530 Hz and the level breathes.
+        const amp = c.createGain();
+        amp.gain.value = 0.75;
+        w.gain.disconnect();
+        w.gain.connect(amp).connect(this.engine.bus("ambience") as GainNode);
+        const l1 = this.lfo(0.047, 150, w.f1.frequency, w.f2.frequency);
+        const l2 = this.lfo(0.11, 0.25, amp.gain);
+        this.wind = { gain: w.gain, stop: () => (w.stop(), l1.stop(), l2.stop(), amp.disconnect()) };
       }
     }
     if (!this.water) {
-      const w = this.noiseLoop("lowpass", 500, 0.7);
+      const w = this.noiseLoop(320);
       if (w) {
-        const lfo = c.createOscillator();
-        const depth = c.createGain();
-        lfo.frequency.value = 0.35;
-        depth.gain.value = 0.5;
+        // Lapping: a slow swell (0.23 Hz) on a low, dark bed.
         const amp = c.createGain();
-        amp.gain.value = 0.5;
+        amp.gain.value = 0.6;
         w.gain.disconnect();
-        const bus = this.engine.bus("ambience") as GainNode;
-        w.gain.connect(amp).connect(bus);
-        lfo.connect(depth).connect(amp.gain);
-        lfo.start();
-        this.water = { gain: w.gain, stop: () => (w.stop(), safeStop(lfo)) };
-      }
-    }
-    if (!this.crickets) {
-      const bus = this.engine.bus("ambience");
-      if (bus) {
-        const o = c.createOscillator();
-        o.frequency.value = 4500;
-        const chirp = c.createGain();
-        chirp.gain.value = 0;
-        const lfo = c.createOscillator();
-        lfo.type = "square";
-        lfo.frequency.value = 7;
-        const depth = c.createGain();
-        depth.gain.value = 0.5;
-        lfo.connect(depth).connect(chirp.gain);
-        const g = c.createGain();
-        g.gain.value = 0;
-        o.connect(chirp).connect(g).connect(bus);
-        o.start();
-        lfo.start();
-        this.crickets = { gain: g, stop: () => (safeStop(o), safeStop(lfo)) };
+        w.gain.connect(amp).connect(this.engine.bus("ambience") as GainNode);
+        const l1 = this.lfo(0.23, 0.4, amp.gain);
+        const l2 = this.lfo(0.07, 120, w.f1.frequency);
+        this.water = { gain: w.gain, stop: () => (w.stop(), l1.stop(), l2.stop(), amp.disconnect()) };
       }
     }
   }
@@ -108,47 +122,81 @@ export class Ambience {
   update(scene: AmbienceScene): void {
     this.scene = scene;
     const c = this.engine.ctx;
-    if (!c) return;
+    if (!c || this.disposed) return;
     this.ensureLoops();
     const t = c.currentTime;
-    const h = scene.timeOfDay;
-    const night = h < 5.5 || h > 20.5 ? 1 : 0;
-    const sunset = h > 17 && h <= 20.5 ? 1 : 0;
     const snow = scene.weather === "snow";
-    const windLevel = (snow ? 0.1 : 0.06) + (scene.weather === "rain" ? 0.05 : 0) + scene.altitude * 0.25;
-    this.wind?.gain.gain.setTargetAtTime(windLevel, t, 0.8);
-    this.water?.gain.gain.setTargetAtTime(snow ? 0 : 0.12 * scene.water, t, 0.8);
-    this.crickets?.gain.gain.setTargetAtTime(night && !snow ? 0.012 : 0, t, 1.5);
-    if (sunset && !snow && !this.birdTimer) this.scheduleBird();
+    // Noise RMS is 0.35; after the 24 dB/oct low-pass roughly a third remains. These gains put the
+    // wind around -50 dBFS at default volumes (a breath, not a hiss), well under the music (~-19).
+    const windLevel = 0.07 + (snow ? 0.03 : 0) + (scene.weather === "rain" ? 0.03 : 0) + scene.altitude * 0.15;
+    this.wind?.gain.gain.setTargetAtTime(windLevel, t, 1.2);
+    this.water?.gain.gain.setTargetAtTime(snow ? 0 : 0.12 * scene.water, t, 1.2);
+    if (!this.critterTimer) this.scheduleCritters();
   }
 
-  private scheduleBird(): void {
-    this.birdTimer = setTimeout(
+  /** Sparse birds (day) / crickets (night), only in clear-ish weather. */
+  private scheduleCritters(): void {
+    if (this.disposed) return;
+    this.critterTimer = setTimeout(
       () => {
-        this.birdTimer = null;
+        this.critterTimer = null;
         const c = this.engine.ctx;
         const bus = this.engine.bus("ambience");
-        const h = this.scene.timeOfDay;
-        if (!c || !bus || !(h > 17 && h <= 20.5) || this.scene.weather === "snow") return;
-        const t = c.currentTime;
-        const n = 2 + Math.floor(Math.random() * 3);
-        for (let i = 0; i < n; i++) {
-          const o = c.createOscillator();
-          const g = c.createGain();
-          const f = 2200 + Math.random() * 1400;
-          o.frequency.setValueAtTime(f, t + i * 0.12);
-          o.frequency.exponentialRampToValueAtTime(f * 1.4, t + i * 0.12 + 0.08);
-          g.gain.setValueAtTime(0.0001, t + i * 0.12);
-          g.gain.linearRampToValueAtTime(0.03, t + i * 0.12 + 0.01);
-          g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.12 + 0.1);
-          o.connect(g).connect(bus);
-          o.start(t + i * 0.12);
-          o.stop(t + i * 0.12 + 0.12);
-        }
-        this.scheduleBird();
+        const s = this.scene;
+        if (!c || !bus || this.disposed) return;
+        const calmWeather = s.weather === "clear" || s.weather === "fog";
+        if (calmWeather && isDay(s.timeOfDay)) this.bird(c, bus);
+        else if (calmWeather && isNight(s.timeOfDay)) this.crickets(c, bus);
+        this.scheduleCritters();
       },
-      3000 + Math.random() * 5000,
+      5000 + Math.random() * 9000,
     );
+  }
+
+  private bird(c: AudioContext, bus: AudioNode): void {
+    const t = c.currentTime + 0.05;
+    const n = 2 + Math.floor(Math.random() * 3);
+    const base = 2400 + Math.random() * 900;
+    for (let i = 0; i < n; i++) {
+      const at = t + i * (0.13 + Math.random() * 0.05);
+      const o = c.createOscillator();
+      const g = c.createGain();
+      const f = base * (1 + (i % 2) * 0.12);
+      o.frequency.setValueAtTime(f, at);
+      o.frequency.exponentialRampToValueAtTime(f * 1.25, at + 0.07);
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.012, at + 0.015);
+      g.gain.setTargetAtTime(0, at + 0.03, 0.025);
+      o.connect(g).connect(bus);
+      o.start(at);
+      o.stop(at + 0.2);
+      o.onended = () => (o.disconnect(), g.disconnect());
+    }
+  }
+
+  private crickets(c: AudioContext, bus: AudioNode): void {
+    const t = c.currentTime + 0.05;
+    const groups = 2 + Math.floor(Math.random() * 3);
+    const f = 4000 + Math.random() * 400;
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0, t);
+    let end = t;
+    for (let k = 0; k < groups; k++) {
+      const gs = t + k * 0.45;
+      for (let i = 0; i < 3; i++) {
+        const p = gs + i * 0.05;
+        g.gain.setValueAtTime(0, p);
+        g.gain.linearRampToValueAtTime(0.004, p + 0.008);
+        g.gain.linearRampToValueAtTime(0, p + 0.035);
+        end = p + 0.04;
+      }
+    }
+    o.connect(g).connect(bus);
+    o.start(t);
+    o.stop(end + 0.05);
+    o.onended = () => (o.disconnect(), g.disconnect());
   }
 
   /** Kart engine: pitch by speed (null = engine off). */
@@ -196,10 +244,11 @@ export class Ambience {
   }
 
   dispose(): void {
-    if (this.birdTimer) clearTimeout(this.birdTimer);
-    this.birdTimer = null;
-    for (const l of [this.wind, this.water, this.crickets]) l?.stop();
-    this.wind = this.water = this.crickets = null;
+    this.disposed = true;
+    if (this.critterTimer) clearTimeout(this.critterTimer);
+    this.critterTimer = null;
+    for (const l of [this.wind, this.water]) l?.stop();
+    this.wind = this.water = null;
     if (this.engineHum) {
       safeStop(this.engineHum.osc);
       safeStop(this.engineHum.sub);

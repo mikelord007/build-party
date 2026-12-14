@@ -2,7 +2,8 @@
  * Connects the gameplay client to the audio engine: `game.event` sound cues and local cues
  * (footsteps, jump / land, coins, checkpoints, fanfare), countdown beeps from the round summary,
  * continuous voices (kart engine, dragon wing flaps, hoofbeats, wind when high up), ambience from the
- * environment, UI clicks on HUD buttons, and a quiet pentatonic music bed during rounds.
+ * environment, UI clicks on HUD buttons, and background music (src/audio/music: 20 generative tracks,
+ * picked per world entry by mood, percussion layer during rounds, ducked under round start / win cues).
  * Volumes follow the shared settings (mute / effects / ambience) plus the sound settings.
  */
 import { effectiveReducedMotion, settingsStore } from "../lib/settings";
@@ -11,19 +12,23 @@ import { DYN } from "../play/roomView";
 import { lookKind, modelOf } from "../play/mount";
 import { Ambience } from "./ambience";
 import { AudioEngine, audioCounters } from "./engine";
+import { MusicDirector } from "./music/player";
+import { moodsFor } from "./music/selection";
 import { soundStore } from "./settings";
 
-const PENTA = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25];
+/** Cues the music ducks under (~6 dB). */
+const DUCK = new Set(["go", "fanfare", "finish", "quest-complete"]);
 
 export class GameAudio {
   readonly engine = new AudioEngine();
   private readonly ambience = new Ambience(this.engine);
+  readonly music = new MusicDirector(this.engine);
+  private musicWaitFrom = 0;
   private readonly offs: (() => void)[] = [];
   private lastCount = -1;
   private flapAt = 0;
   private hoofAt = 0;
   private remoteFlap = new Map<string, number>();
-  private musicAt = 0;
   private waterLevel = 0;
   private waterAt = 0;
   private disposed = false;
@@ -32,12 +37,13 @@ export class GameAudio {
     const apply = () => {
       const s = settingsStore.get();
       const snd = soundStore.get();
-      this.engine.setLevels({ muted: s.muted, volume: snd.volume, effects: s.effects, ambience: s.ambience, music: snd.music, reduceSound: snd.reduceSound, reducedMotion: effectiveReducedMotion(s) });
+      this.engine.setLevels({ muted: s.muted, volume: snd.volume, effects: s.effects, ambience: snd.ambienceMuted ? 0 : s.ambience, music: snd.musicMuted ? 0 : snd.music, reduceSound: snd.reduceSound, reducedMotion: effectiveReducedMotion(s) });
     };
     apply();
     this.offs.push(settingsStore.subscribe(apply), soundStore.subscribe(apply), this.engine.onUnlock(apply));
     this.offs.push(
       client.onCue((c) => {
+        if (c.type === "sound" && DUCK.has(c.name)) this.music.duck(c.name === "fanfare" ? 2.6 : 1.6);
         if (c.type === "sound") this.engine.play(c.name, { position: c.position, volume: c.volume, bus: c.name === "click" || c.name === "select" ? "ui" : "effects" });
         else if (c.type === "step") this.engine.play("step", { surface: c.surface, volume: c.surface === "ice" ? 0.6 : 0.8 });
         else if (c.type === "burst" && c.kind === "checkpoint") void 0;
@@ -122,38 +128,28 @@ export class GameAudio {
       const we = world?.environment;
       this.ambience.update({ timeOfDay: env?.timeOfDay ?? we?.timeOfDay ?? 12, weather: env?.weather ?? we?.weather.kind ?? "clear", water: this.waterLevel, altitude: r?.kind === "flyer" && r.airborne ? 0.7 : 0 });
     }
-    // Music bed during an active round.
-    if (ps.round.stage === "active" && now - this.musicAt > 650) {
-      this.musicAt = now;
-      this.note(PENTA[Math.floor(Math.random() * PENTA.length)] as number);
+    // Music: starts once the world (environment) is known, or after 2 s without it; percussion layer
+    // while a round is active.
+    const we = world?.environment;
+    if (!this.music.started) {
+      if (!this.musicWaitFrom) this.musicWaitFrom = now;
+      if (we || now - this.musicWaitFrom > 2000) {
+        const env = ps.env;
+        this.music.start(moodsFor({ theme: we?.theme, timeOfDay: env?.timeOfDay ?? we?.timeOfDay, weather: env?.weather ?? we?.weather.kind }));
+      }
     }
-  }
-
-  private note(freq: number): void {
-    const ctx = this.engine.ctx;
-    const bus = this.engine.bus("music");
-    if (!ctx || !bus) return;
-    const t = ctx.currentTime;
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.type = "triangle";
-    o.frequency.value = freq / 2;
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.05, t + 0.05);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.2);
-    o.connect(g).connect(bus);
-    o.start(t);
-    o.stop(t + 1.25);
+    this.music.setIntensity(ps.round.stage === "active");
   }
 
   debug(): Record<string, unknown> {
-    return { ...this.engine.debug(), engineHum: this.ambience.engineOn, counters: { ...audioCounters } };
+    return { ...this.engine.debug(), engineHum: this.ambience.engineOn, music: this.music.debug(), counters: { ...audioCounters } };
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     for (const o of this.offs.splice(0)) o();
+    this.music.dispose();
     this.ambience.dispose();
     this.engine.dispose();
     const dbg = window.__bpDebug as unknown as Record<string, unknown> | undefined;

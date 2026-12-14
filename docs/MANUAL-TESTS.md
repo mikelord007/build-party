@@ -72,3 +72,14 @@ should happen. Use the live demo (https://build-party.vercel.app) or `npx pnpm@1
 
 - Meshy text-to-3D and image-to-3D, and the reference-picture control (needs `MESHY_API_KEY`).
 - OpenAI agents (needs `OPENAI_API_KEY`).
+
+## H. Home headline, ideas, music (added last; nothing here was run in a browser)
+
+45. Watch the Home headline → "play" holds, deletes, then build, explore, imagine and race type in with a blinking caret; the prompt card below never shifts (check phone and desktop widths). Switch tabs and back → typing resumes.
+46. Enter a world and stand still → no hiss or clicking, only faint wind; soft lapping near water; sparse crickets at night, occasional birds by day.
+47. After your first click, music fades in over about 2 seconds and sits behind footsteps and effects.
+48. Settings → "Now playing" shows a track name; "Next track" crossfades; the Music slider, "Mute music", "Mute ambience" and the global Mute each work and survive a reload.
+49. Leave and re-enter a world several times → a different track each time, never the same twice in a row.
+50. Start a round → drums fade in; the music dips under the "go" sound and the win fanfare.
+51. Leave it playing 4 minutes or more → it moves to a new track with no harsh notes, distortion or volume jumps.
+52. Use "Next track" to hear all 20 and note any that sound off, too loud or too quiet.

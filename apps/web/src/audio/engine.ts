@@ -46,7 +46,7 @@ export class AudioEngine {
   private analyser: AnalyserNode | null = null;
   private readonly buses = new Map<Bus, GainNode>();
   private noise: AudioBuffer | null = null;
-  private levels: AudioLevels = { muted: false, volume: 0.8, effects: 0.8, ambience: 0.5, music: 0.35, reduceSound: false, reducedMotion: false };
+  private levels: AudioLevels = { muted: false, volume: 0.8, effects: 0.8, ambience: 0.5, music: 0.5, reduceSound: false, reducedMotion: false };
   private listener: { position: [number, number, number]; yawDeg: number } = { position: [0, 0, 0], yawDeg: 0 };
   private readonly recent = new Map<string, number>();
   private uiTimes: number[] = [];
@@ -106,15 +106,18 @@ export class AudioEngine {
     audioCounters.created++;
     const master = ctx.createGain();
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -18;
-    comp.ratio.value = 3;
+    // Gentle glue compressor (soft knee) so the music bed does not pump under every SFX hit.
+    comp.threshold.value = -16;
+    comp.knee.value = 12;
+    comp.ratio.value = 2.5;
     comp.attack.value = 0.01;
-    comp.release.value = 0.2;
+    comp.release.value = 0.25;
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
     lp.frequency.value = 6000;
     const limit = ctx.createDynamicsCompressor();
     limit.threshold.value = -3;
+    limit.knee.value = 0;
     limit.ratio.value = 20;
     limit.attack.value = 0.002;
     limit.release.value = 0.1;
@@ -155,6 +158,12 @@ export class AudioEngine {
     this.buses.get("ui")?.gain.setTargetAtTime(Math.min(1, l.effects * 0.9 + 0.1), t, 0.03);
     this.buses.get("ambience")?.gain.setTargetAtTime(l.reduceSound ? 0 : l.ambience, t, 0.05);
     this.buses.get("music")?.gain.setTargetAtTime(l.reduceSound ? 0 : l.music, t, 0.05);
+  }
+
+  /** Music would be heard (not muted, not zero, not "Reduce sound"); the music director skips voices otherwise. */
+  musicAudible(): boolean {
+    const l = this.levels;
+    return !l.muted && l.volume > 0 && l.music > 0 && !l.reduceSound;
   }
 
   get muted(): boolean {
