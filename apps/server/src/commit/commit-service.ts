@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { type BlobKind, contentHash, IntegrityError, WorldDisk } from "@buildparty/archil";
+import { type BlobKind, checkBlob, contentHash, IntegrityError, WorldDisk } from "@buildparty/archil";
 import {
   type AppliedOperation,
   applyProposal,
@@ -618,6 +618,12 @@ export class CommitService {
         const hash = contentHash(a.bytes);
         if (a.expectedHash !== undefined && a.expectedHash !== hash) {
           return { status: "invalid", operationId: p.operationId, errors: [{ code: "typeMismatch", changeIndex: 0, field: "assets", message: `asset bytes hash to ${hash}, expected ${a.expectedHash}` }] };
+        }
+        // Format / size check BEFORE anything is written, so a bad asset cannot leave orphan blobs.
+        try {
+          checkBlob(a.kind, a.bytes, a.mime ? { mime: a.mime } : {});
+        } catch (err) {
+          return { status: "invalid", operationId: p.operationId, errors: [{ code: "typeMismatch", changeIndex: 0, field: "assets", message: `not a valid ${a.kind} blob: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) }] };
         }
         extra.push({ kind: a.kind, bytes: a.bytes, hash, mime: a.mime });
       }

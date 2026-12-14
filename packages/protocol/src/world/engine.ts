@@ -1,4 +1,4 @@
-import { canonicalJson, jsonEqual, utf8ByteLength } from "../canonical.js";
+import { CanonicalJsonError, canonicalJson, jsonEqual, utf8ByteLength } from "../canonical.js";
 import {
   type Actor,
   type AddEntityChange,
@@ -402,7 +402,7 @@ function setDocPath(
     }
   }
   const paths = which === "environment" ? ENVIRONMENT_PATHS : RULES_PATHS;
-  const p = paths[field];
+  const p = Object.prototype.hasOwnProperty.call(paths, field) ? paths[field] : undefined;
   if (!p) {
     ctx.errors.push({ code: "pathNotSettable", changeIndex: i, field });
     return;
@@ -679,12 +679,24 @@ function staticChecks(state: WorldState, proposal: Proposal, limits: Limits): Va
   if (proposal.changes.length > limits.maxChangesPerProposal) {
     errors.push({ code: "budgetExceeded", budget: "changes", limit: limits.maxChangesPerProposal, actual: proposal.changes.length });
   }
-  const bytes = utf8ByteLength(canonicalJson(proposal));
+  let bytes: number;
+  try {
+    bytes = utf8ByteLength(canonicalJson(proposal));
+  } catch (err) {
+    // NaN / ±Infinity (or a non-JSON value) reached the engine without passing the schema (trusted
+    // seams build proposals in code): a typed refusal, never a thrown commit.
+    if (!(err instanceof CanonicalJsonError)) throw err;
+    errors.push({ code: "schema", message: err.message, path: [] });
+    return errors;
+  }
   if (bytes > limits.maxProposalBytes) {
     errors.push({ code: "budgetExceeded", budget: "payloadBytes", limit: limits.maxProposalBytes, actual: bytes });
   }
   return errors;
 }
+
+/** Static checks found a proposal that is not canonical JSON: nothing else may look at it. */
+const unexecutable = (errors: readonly ValidationError[]) => errors.some((e) => e.code === "schema");
 
 function postChecks(exec: ExecResult, limits: Limits): ValidationError[] {
   const { ctx, state } = exec;
@@ -759,6 +771,7 @@ export function validateProposal(
 ): ValidationResult {
   const actor = "actor" in proposal ? proposal.actor : VALIDATOR_ACTOR;
   const errors = staticChecks(state, proposal, limits);
+  if (unexecutable(errors)) return { ok: false, errors };
   const exec = execute(state, proposal, actor, options);
   errors.push(...exec.ctx.errors, ...postChecks(exec, limits));
   return { ok: errors.length === 0, errors };
@@ -1128,6 +1141,7 @@ function conflictExplainsFailure(report: ConflictReport, options: EngineOptions)
 export function applyProposal(state: WorldState, proposal: AttributedProposal, options: EngineOptions = {}): ApplyResult {
   const limits = options.limits ?? DEFAULT_LIMITS;
   const errors = staticChecks(state, proposal, limits);
+  if (unexecutable(errors)) return { ok: false, kind: "invalid", errors };
   const { report, exec } = conflictPass(state, proposal, proposal.actor, options);
   // A change aimed at an entity someone deleted after baseRevision fails execution (missing
   // reference), but the useful answer is the conflict (with retarget candidates), not "invalid".

@@ -167,6 +167,10 @@ export class RoundEngine {
   unregisterCheckpoint(entityId: string): void {
     this.checkpoints.delete(entityId);
   }
+  /** Entity ids with a registered checkpoint. */
+  checkpointIds(): string[] {
+    return [...this.checkpoints.keys()];
+  }
   /** Ordered checkpoint ids and whether the course is a loop (crossing the last = lap). */
   sequence(): { ids: string[]; loop: boolean } {
     const order = this.rules.checkpointOrder.filter((id) => this.checkpoints.has(id));

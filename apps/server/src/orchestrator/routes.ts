@@ -25,7 +25,7 @@ import { ApiError } from "../http/errors.js";
 import { authorize, worldAccess } from "../worlds/authorize.js";
 import type { AgentOrchestrator, HubEvent } from "./orchestrator.js";
 import { addThreadMessage, type AgentJobState, getAgentState, listProgress, listThread, listWorkLabels, patchAgentState } from "./store.js";
-import { checkAgentAvailable, checkQuotas, createAgentJob, estimateCost, estimateJobCost, normalisePrompt, requireHighCostConfirmation } from "./submit.js";
+import { checkActiveQuotas, checkAgentAvailable, checkQuotas, createAgentJob, estimateCost, estimateJobCost, normalisePrompt, requireHighCostConfirmation, withQuotaLock } from "./submit.js";
 
 const CancelBody = z.strictObject({ reason: z.string().max(200).optional() });
 const DecisionBody = z.strictObject({ decision: z.enum(["apply", "adjust", "cancel"]), prompt: z.string().trim().min(1).max(2000).optional() });
@@ -253,7 +253,12 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     const { job, st } = await loadOwnJob(req);
     if (job.status !== "failed" && job.status !== "conflict") throw new ApiError(409, "conflict", `Only failed or conflicted jobs can be retried (this one is ${job.status}).`);
     const fromConflict = job.status === "conflict";
-    const r2 = await applyJobEvent(db, { jobId: job.jobId, event: { type: "retry" } });
+    // A retry makes the job active again and plans again: same concurrency / spend caps as a submit,
+    // checked under the quota lock so concurrent submits and retries cannot overshoot them.
+    const r2 = await withQuotaLock(db, async (c) => {
+      await checkActiveQuotas(c, ctx.config, { userId: job.creatorId, worldId: job.worldId });
+      return applyJobEvent(db, { jobId: job.jobId, event: { type: "retry" } });
+    });
     if (!r2.ok) throw new ApiError(409, "conflict", "This job cannot be retried.", { reason: r2.error.code });
     // A conflict retry rebuilds against the latest world; other retries resume from the checkpoint.
     // `{ confirmHighCost: true }` confirms a plan that stopped with highCostConfirmationRequired.
@@ -311,7 +316,8 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
         provider: orc.providerLabel,
         kind: "prompt",
         groupId: st.groupId,
-        options: { ...st.options, adjusts: job.jobId },
+        // A new prompt needs its own high-cost confirmation (the plan-time gate asks for it again).
+        options: { ...st.options, highCostConfirmed: false, adjusts: job.jobId },
         idempotencyKey: `adjust-${job.jobId}`,
         publicLabel: "Agent is thinking",
         deadlineSec: Q.jobDeadlineSec,

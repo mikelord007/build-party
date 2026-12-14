@@ -58,6 +58,7 @@ export function createBranchingRuntime(a: {
     bundlePath: worker.bundlePath,
     scratchRoot: worker.scratchRoot,
     namePrefix: worker.sandboxNamePrefix,
+    secretValues: a.config.secretValues,
     ...(o.beforeAlternativeRun ? { beforeRun: o.beforeAlternativeRun } : {}),
   });
   if (a.agents) registerAlternatives(a.agents.workspaces, alternatives);

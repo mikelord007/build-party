@@ -815,16 +815,57 @@ function reachabilityTargets(ctx: ExecCtx, stepIds: string[], structureId: strin
 }
 
 const simulate: Exec<"simulate"> = async (a, ctx) => {
-  const inputs: Record<string, Uint8Array> = {};
-  const entityFiles: string[] = [];
-  const instanceFiles: Array<{ path: string; radius: number; height: number }> = [];
-  const recipes: NonNullable<ToolArgs<"simulate">["scene"]>["recipes"] = [];
-  const stepIds = [...(a.subject && !a.subject.startsWith("entity:") && !a.subject.startsWith("tag:") ? [a.subject] : []), ...a.include];
+  const subjectStep = a.subject && !a.subject.startsWith("entity:") && !a.subject.startsWith("tag:") ? a.subject : null;
   let structureId: string | undefined = a.subject?.startsWith("entity:") ? a.subject.slice(7) : undefined;
   if (a.subject?.startsWith("tag:")) {
     structureId = ctx.view.findTagged(a.subject.slice(4)) ?? undefined;
     if (!structureId) throw new ToolError("tagNotFound", `nothing tagged ${a.subject.slice(4)} exists yet`, { retryable: true });
   }
+  const built = await simulateScene(a, ctx, [...(subjectStep ? [subjectStep] : []), ...a.include], structureId);
+  structureId = built.structureId;
+  const args = simulateArgs(a, ctx, built.scene, built.stepIds, structureId);
+  const { r } = await runWorker(ctx, "simulate", args, built.inputs, { inlineWorld: built.inline });
+  const res = r.result!;
+  const out = emptyOutput("simulate", `Checking ${a.test === "entranceUsable" ? "the entrance is clear" : a.test === "reachability" ? "everything can be reached" : a.test === "spawnSafe" ? "players can stand there safely" : a.test === "trackDriveable" ? "a kart can drive the track" : "the crossing works"}`, ctx.head.revision);
+  out.check = { test: a.test, pass: res.pass, reason: res.reason, metrics: res.metrics };
+  out.summary = `${a.test}: ${res.pass ? "pass" : "FAIL"} - ${res.reason}`.slice(0, 400);
+  out.worker = { jobId: r.jobId, ms: r.ms, outcome: r.outcome };
+  if (!res.pass && a.test === "entranceUsable" && a.include.length > 0) {
+    // "Is the entrance STILL clear" after this job's included steps (a forest, gate towers): when
+    // nothing of theirs blocks the approach and the approach fails the same way without them, the
+    // failure is not this job's doing (another builder's chests on the ramp, an earlier dragon...).
+    // Repairing the included steps cannot fix that, so report it as unchanged instead of failing.
+    const unchanged = await entranceUnchangedByJob(a, ctx, built, res, structureId);
+    if (unchanged) {
+      out.check = { test: a.test, pass: true, reason: unchanged.reason, metrics: { ...res.metrics, scope: "thisJob", unchangedByThisJob: true, worldPass: false } };
+      out.summary = `${a.test}: pass for this job's changes - ${unchanged.reason}`.slice(0, 400);
+      out.note = unchanged.note;
+      return out;
+    }
+  }
+  if (!res.pass) throw new ToolError(`check_${a.test}`, res.reason, { details: { metrics: res.metrics, details: (res as { details?: unknown }).details ?? null, subject: a.subject ?? null, include: a.include, inline: built.inline } });
+  return out;
+};
+
+type SimArgs = ActArgsOf<"simulate">;
+interface SimScene {
+  inputs: Record<string, Uint8Array>;
+  scene: ToolArgs<"simulate">["scene"];
+  inline: boolean;
+  stepIds: string[];
+  structureId: string | undefined;
+  /** Step id per scene instance file (instance colliders are named `inst<fileIndex>-<n>` by the worker). */
+  instanceOwners: string[];
+}
+
+/** Worker scene for a check over `stepIds` (their uncommitted builds) on top of the pinned world. */
+async function simulateScene(a: SimArgs, ctx: ExecCtx, stepIds: string[], structureId0: string | undefined): Promise<SimScene> {
+  let structureId = structureId0;
+  const inputs: Record<string, Uint8Array> = {};
+  const entityFiles: string[] = [];
+  const instanceFiles: Array<{ path: string; radius: number; height: number }> = [];
+  const instanceOwners: string[] = [];
+  const recipes: NonNullable<ToolArgs<"simulate">["scene"]>["recipes"] = [];
   for (const sid of stepIds) {
     const o = ctx.outputs.get(sid);
     if (!o) throw new ToolError("stepNotReady", `simulate needs step ${sid}; add it to dependsOn`);
@@ -844,6 +885,7 @@ const simulate: Exec<"simulate"> = async (a, ctx) => {
       const p = `in/${sid}-${k}.json`;
       inputs[p] = await ctx.disk.getBlob(hash);
       instanceFiles.push({ path: p, radius: 0.6, height: 4 });
+      instanceOwners.push(sid);
     }
   }
   let scene: ToolArgs<"simulate">["scene"] = { entityFiles, instanceFiles, recipes, includeWorld: true };
@@ -879,6 +921,11 @@ const simulate: Exec<"simulate"> = async (a, ctx) => {
     }
     scene = { entityFiles, instanceFiles, recipes, includeWorld: false, terrain: { descriptor: st.terrain.descriptor, edits } };
   }
+  return { inputs, scene, inline, stepIds, structureId, instanceOwners };
+}
+
+function simulateArgs(a: SimArgs, ctx: ExecCtx, scene: ToolArgs<"simulate">["scene"], stepIds: string[], structureId: string | undefined): ToolArgs<"simulate"> {
+  const recipes = scene?.recipes ?? [];
   let args: ToolArgs<"simulate">;
   switch (a.test) {
     case "entranceUsable":
@@ -904,15 +951,38 @@ const simulate: Exec<"simulate"> = async (a, ctx) => {
       args = { test: "bridgeClearance", scene, from: ctx.view.resolvePlace(a.from ?? "player").position, to: ctx.view.resolvePlace(a.to ?? "hit").position };
       break;
   }
-  const { r } = await runWorker(ctx, "simulate", args, inputs, { inlineWorld: inline });
-  const res = r.result!;
-  const out = emptyOutput("simulate", `Checking ${a.test === "entranceUsable" ? "the entrance is clear" : a.test === "reachability" ? "everything can be reached" : a.test === "spawnSafe" ? "players can stand there safely" : a.test === "trackDriveable" ? "a kart can drive the track" : "the crossing works"}`, ctx.head.revision);
-  out.check = { test: a.test, pass: res.pass, reason: res.reason, metrics: res.metrics };
-  out.summary = `${a.test}: ${res.pass ? "pass" : "FAIL"} - ${res.reason}`.slice(0, 400);
-  out.worker = { jobId: r.jobId, ms: r.ms, outcome: r.outcome };
-  if (!res.pass) throw new ToolError(`check_${a.test}`, res.reason, { details: { metrics: res.metrics, details: (res as { details?: unknown }).details ?? null, subject: a.subject ?? null, include: a.include, inline } });
-  return out;
-};
+  return args;
+}
+
+/**
+ * A failed entrance check that this job's included steps did not cause: none of the blockers is
+ * theirs (their entities or instances), and the same check WITHOUT them fails too (baseline run).
+ * Returns the player-facing reason / note, or null when the included steps are (or may be) at fault.
+ */
+async function entranceUnchangedByJob(a: SimArgs, ctx: ExecCtx, full: SimScene, res: { pass: boolean; reason: string; metrics: Record<string, unknown> }, structureId: string | undefined): Promise<{ reason: string; note: string } | null> {
+  const included = new Set(a.include);
+  const ownIds = new Set<string>();
+  for (const sid of a.include) for (const e of ctx.outputs.get(sid)?.adds ?? []) ownIds.add(e.id);
+  const blockers = (((res as { details?: { blockers?: unknown } }).details?.blockers ?? []) as Array<{ id?: string; name?: string }>).filter((b) => typeof b.id === "string");
+  const isOwn = (id: string) => {
+    const m = /^inst(\d+)-/.exec(id);
+    if (m) return included.has(full.instanceOwners[Number(m[1])] ?? "");
+    return ownIds.has(id);
+  };
+  if (blockers.some((b) => isOwn(b.id!))) return null;
+  if (Number(res.metrics["blockers"] ?? 0) > blockers.length) return null; // truncated list: cannot tell
+  const subjectStep = full.stepIds.filter((sid) => !included.has(sid));
+  const base = await simulateScene(a, ctx, subjectStep, structureId);
+  const { r } = await runWorker({ ...ctx, attempt: ctx.attempt + 200 }, "simulate", simulateArgs(a, ctx, base.scene, base.stepIds, base.structureId), base.inputs, { inlineWorld: base.inline });
+  if (r.result!.pass) return null;
+  const names = [...new Set(blockers.map((b) => b.name ?? b.id!))].slice(0, 4);
+  const what = a.include.map((sid) => ctx.outputs.get(sid)?.publicLabel ?? sid).join(", ");
+  const by = names.length ? `blocked by ${names.join(", ")}` : `not usable (${res.reason})`;
+  return {
+    reason: `not caused by this job: the approach is ${by} with or without ${what.toLowerCase() || "this job's changes"}`.slice(0, 300),
+    note: `The ${structureId && ctx.view.state.entities[structureId]?.tags.includes("castle") ? "castle " : ""}entrance is ${names.length ? `blocked by ${names.join(", ")}` : "hard to get through"}, but not by what I just added.`.slice(0, 300),
+  };
+}
 
 const renderPreview: Exec<"renderPreview"> = async (a, ctx) => {
   const inputs: Record<string, Uint8Array> = {};

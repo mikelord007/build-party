@@ -236,6 +236,15 @@ export function loadConfig(env: EnvMap, options: LoadConfigOptions = {}): { conf
 
   const secretValues = SECRET_ENV_VARS.map((k) => e[k as keyof ParsedEnv]).filter((v): v is string => typeof v === "string" && v.length >= 8);
   if (secretSource !== "env" && secret) secretValues.push(secret);
+  // The database password on its own (driver errors and pool logs can carry it without the full URL).
+  if (e.DATABASE_URL) {
+    try {
+      const pw = decodeURIComponent(new URL(e.DATABASE_URL).password);
+      if (pw.length >= 8) secretValues.push(pw);
+    } catch {
+      /* not a URL (e.g. a key=value DSN): the full value is registered above */
+    }
+  }
 
   const config: ServerConfig = {
     nodeEnv: e.NODE_ENV,

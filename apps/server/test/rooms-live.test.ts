@@ -72,6 +72,9 @@ describe("rooms: auth, live profiles, private agent focus", () => {
 
     // A valid, fresh ticket joins the same room, with identity from the ticket (another person).
     const other = await newGuest(s.baseUrl, "Cara");
+    // (The room re-checks access at join: the ticket's subject must be a member of the private world.)
+    const inv = await as(s.baseUrl, a.owner).post(`/api/worlds/${a.worldId}/invites`, { role: "player", expiresInSec: 3600, maxUses: 1 });
+    expect((await as(s.baseUrl, other).post("/api/invites/redeem", { token: inv.body.token })).status).toBe(200);
     const ok = await reserve(mintRoomTicket(key, { ...base, sub: other.userId, displayName: "Cara", role: "player" }, { ttlSec: 60 }).ticket);
     const room = await new Client(s.wsUrl).consumeSeatReservation(ok);
     expect(room.roomId).toBe(first.room.roomId);

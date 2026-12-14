@@ -166,6 +166,15 @@ export async function checkQuotas(q: Queryable, config: ServerConfig, a: { userI
   const d = day.rows[0]!;
   if (d.user >= Q.generationsPerUserPerDay) throw new QuotaError("dailyGenerationsUser", "You've reached today's limit of agent requests.", { limit: Q.generationsPerUserPerDay, used: d.user });
   if (d.world >= Q.generationsPerWorldPerDay) throw new QuotaError("dailyGenerationsWorld", "This world has reached today's limit of agent requests.", { limit: Q.generationsPerWorldPerDay, used: d.world });
+  await checkActiveQuotas(q, config, a);
+}
+
+/**
+ * Concurrency (per user / world / global) and daily spend caps. Also what a RETRY must pass: it
+ * re-activates a finished job (one more running) and plans again (more spend), so it may not skip them.
+ */
+export async function checkActiveQuotas(q: Queryable, config: ServerConfig, a: { userId: string; worldId: string }): Promise<void> {
+  const Q = config.quotas;
   const [mine, world, all] = await Promise.all([countActiveJobs(q, { userId: a.userId, excludeTemplateJobs: true }), countActiveJobs(q, { worldId: a.worldId, excludeTemplateJobs: true }), countActiveJobs(q, {})]);
   if (mine >= Q.jobConcurrencyPerUser) throw new QuotaError("concurrencyUser", "Your agent is already busy with other requests. Wait for one to finish.", { limit: Q.jobConcurrencyPerUser, active: mine });
   if (world >= Q.jobConcurrencyPerWorld) throw new QuotaError("concurrencyWorld", "Too many agent requests are running in this world right now.", { limit: Q.jobConcurrencyPerWorld, active: world });
@@ -175,6 +184,17 @@ export async function checkQuotas(q: Queryable, config: ServerConfig, a: { userI
   const spentAll = Number(g.estimatedCostMicros) / 1e6;
   if (spentUser >= Q.dailySpendCapPerUserUsd) throw new QuotaError("dailySpendUser", "You've reached today's agent budget.", { capUsd: Q.dailySpendCapPerUserUsd, spentUsd: Math.round(spentUser * 100) / 100 });
   if (spentAll >= Q.dailySpendCapGlobalUsd) throw new QuotaError("dailySpendGlobal", "The server reached today's agent budget.", { capUsd: Q.dailySpendCapGlobalUsd });
+}
+
+/**
+ * Run `fn` while holding the quota lock (the same one job inserts take), so a check made inside it
+ * and the state change `fn` commits cannot interleave with concurrent submits or retries.
+ */
+export async function withQuotaLock<T>(db: Db, fn: (c: Queryable) => Promise<T>): Promise<T> {
+  return db.tx(async (c) => {
+    await c.query(`SELECT pg_advisory_xact_lock($1)`, [QUOTA_LOCK_KEY]);
+    return fn(c);
+  });
 }
 
 export interface CreateJobInput {

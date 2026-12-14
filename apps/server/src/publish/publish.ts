@@ -134,6 +134,14 @@ export async function publishRelease(db: Db, s: WorldServices, limits: Branching
   const { manifest: draft, manifestHash } = await disk.readRevision(pinned.revisionId);
   if (manifestHash !== pinned.manifestHash) throw new ApiError(500, "integrityError", "The stored version does not match its recorded hash.");
   lap("pin", t0);
+  // Cover: must be a preview blob of THIS world's disk. Checked before the scrub writes anything, so
+  // a refused publish leaves no orphan release files behind.
+  let thumbnail: string | null = body.thumbnail ?? null;
+  if (!thumbnail) {
+    const th = await db.query<{ h: string | null }>(`SELECT thumbnail_hash AS h FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [world.id, branchId, pinned.revision]);
+    thumbnail = th.rows[0]?.h ?? null;
+  }
+  if (thumbnail && !(await disk.hasBlob(thumbnail, "preview"))) throw new ApiError(400, "invalidRequest", "Unknown thumbnail (upload it to a version first).");
 
   // 2. Scrub.
   const releaseId = createId("release");
@@ -147,12 +155,6 @@ export async function publishRelease(db: Db, s: WorldServices, limits: Branching
   const graphErrors = await verifyReleaseGraph(disk, scrubbed.manifest);
   if (graphErrors.length) throw new ApiError(409, "conflict", "This version is incomplete (some objects reference files it does not carry) and cannot be published.", { errors: graphErrors.slice(0, 10) });
   const rev = await disk.writeReleaseRevision(releaseId, scrubbed.manifest);
-  let thumbnail: string | null = body.thumbnail ?? null;
-  if (!thumbnail) {
-    const th = await db.query<{ h: string | null }>(`SELECT thumbnail_hash AS h FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [world.id, branchId, pinned.revision]);
-    thumbnail = th.rows[0]?.h ?? null;
-  }
-  if (thumbnail && !(await disk.hasBlob(thumbnail, "preview"))) throw new ApiError(400, "invalidRequest", "Unknown thumbnail (upload it to a version first).");
   const owner = await db.query<{ n: string }>(`SELECT display_name AS n FROM users WHERE id = $1`, [world.ownerId]);
   const ownerName = owner.rows[0]?.n ?? "Someone";
   const creators: ReleaseManifest["creators"] = [{ displayName: ownerName.slice(0, 40), role: "owner" }];

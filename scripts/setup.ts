@@ -1,9 +1,17 @@
 /**
  * Last step of `pnpm run setup` (after install + build): start the server once against DATA_DIR,
- * which creates the embedded database and runs migrations, then seed one example world owned by a
- * guest and print a one-time owner recovery link to claim it in your browser. Idempotent: the example
- * world id is remembered in <DATA_DIR>/example-world.json and not created twice.
- * (`pnpm setup` is a pnpm builtin; use `pnpm run setup`.)
+ * which creates the embedded database and runs migrations, then seed the example world "Dragon Keep"
+ * (src/world/seed-example.ts): built through the real agent job + commit path with the FIXTURE
+ * planner (deterministic rules, not an AI model) and curated prefabs, saved under a name and
+ * published as a public release so the Home gallery is not empty. Prints a one-time owner recovery
+ * link to claim the world in your browser.
+ *
+ * The seeding server always runs with AI_PROVIDER=fixture and ASSET_PROVIDER=procedural (no model or
+ * asset-generation calls, no spend), whatever `.env` says. Storage follows your configuration.
+ *
+ * Idempotent: the database is authoritative (an `example.seeded` audit entry / the labelled world),
+ * so a lost <DATA_DIR>/example-world.json marker never duplicates the world, save or release. The
+ * marker is still written for humans and tools. (`pnpm setup` is a pnpm builtin; use `pnpm run setup`.)
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -11,6 +19,7 @@ import path from "node:path";
 import { loadConfig } from "../apps/server/src/config/config.ts";
 import { loadDotEnv } from "../apps/server/src/config/dotenv.ts";
 import { startServer } from "../apps/server/src/server.ts";
+import { EXAMPLE_SEED_ID, EXAMPLE_TITLE, seedExampleWorld } from "../apps/server/src/world/seed-example.ts";
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -26,33 +35,40 @@ async function freePort(): Promise<number> {
 async function main(): Promise<void> {
   loadDotEnv();
   const port = await freePort();
-  const { config, diagnostics } = loadConfig({ ...process.env, PORT: String(port), HOST: "127.0.0.1" });
+  // Local fixture planner + procedural prefabs for the seed, regardless of .env provider settings.
+  // Request logs of the seeding jobs are noise here: warnings and errors only unless LOG_LEVEL is set.
+  const { config, diagnostics } = loadConfig({ ...process.env, PORT: String(port), HOST: "127.0.0.1", AI_PROVIDER: "fixture", ASSET_PROVIDER: "procedural", LOG_LEVEL: process.env.LOG_LEVEL ?? "warn" });
   const marker = path.join(config.dataDir, "example-world.json");
-  const running = await startServer(config, diagnostics, { agents: false });
+  const running = await startServer(config, diagnostics, { agents: {} });
   try {
-    if (existsSync(marker)) {
-      const prev = JSON.parse(readFileSync(marker, "utf8")) as { worldId: string };
-      process.stdout.write(`\nDatabase ready. Example world already seeded (${prev.worldId}).\n`);
+    if (!running.services) throw new Error("world storage is not available, cannot seed the example world");
+    const prev = existsSync(marker) ? (JSON.parse(readFileSync(marker, "utf8")) as { seed?: string; worldId?: string }) : null;
+    process.stdout.write(`\nDatabase ready. Example world "${EXAMPLE_TITLE}" (seeded in local mode with the fixture planner and curated prefabs, not by AI)...\n`);
+    const r = await seedExampleWorld({
+      baseUrl: `http://127.0.0.1:${running.port}`,
+      origin: config.appOrigin,
+      config,
+      db: running.db,
+      services: running.services,
+      log: (line) => process.stdout.write(`  ${line}\n`),
+    });
+    if (r.status === "alreadySeeded") {
+      process.stdout.write(`Example world already seeded (${r.worldId}${r.releaseId ? `, release ${r.releaseId}` : ""}). Nothing to do.\n`);
+      if (!prev || prev.worldId !== r.worldId) writeMarker(marker, r);
+      process.stdout.write(`Then run: pnpm dev\n`);
       return;
     }
-    const base = `http://127.0.0.1:${running.port}/api`;
-    const origin = config.appOrigin;
-    const g = await fetch(`${base}/session/guest`, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify({ displayName: "Example Owner" }) });
-    if (!g.ok) throw new Error(`guest session failed (${g.status})`);
-    const cookie = (g.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
-    const headers = { "Content-Type": "application/json", Origin: origin, Cookie: cookie };
-    const w = await fetch(`${base}/worlds`, { method: "POST", headers, body: JSON.stringify({ title: "Example Island", description: "Seeded by pnpm run setup" }) });
-    if (!w.ok) throw new Error(`creating the example world failed (${w.status})`);
-    const world = (await w.json()) as { worldId: string };
-    const rl = await fetch(`${base}/me/recovery-links`, { method: "POST", headers, body: "{}" });
-    const link = rl.ok ? ((await rl.json()) as { url: string; expiresAt: string }) : null;
-    writeFileSync(marker, JSON.stringify({ worldId: world.worldId, createdAt: new Date().toISOString() }, null, 2));
-    process.stdout.write(`\nDatabase ready. Seeded "Example Island" (${world.worldId}).\n`);
-    if (link) process.stdout.write(`Claim it as its owner (one-time link, expires ${link.expiresAt}):\n  ${link.url}\n`);
+    writeMarker(marker, r);
+    process.stdout.write(`Seeded "${EXAMPLE_TITLE}" (${r.worldId}): named save ${r.saveId}, public release ${r.releaseId}.\n`);
+    if (r.recoveryLink) process.stdout.write(`Claim it as its owner (one-time link, expires ${r.recoveryLink.expiresAt}):\n  ${r.recoveryLink.url}\n`);
     process.stdout.write(`Then run: pnpm dev\n`);
   } finally {
     await running.close();
   }
+}
+
+function writeMarker(file: string, r: { worldId: string; saveId: string | null; releaseId: string | null }): void {
+  writeFileSync(file, JSON.stringify({ seed: EXAMPLE_SEED_ID, worldId: r.worldId, saveId: r.saveId, releaseId: r.releaseId, writtenAt: new Date().toISOString() }, null, 2));
 }
 
 main().catch((err) => {

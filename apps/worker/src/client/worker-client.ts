@@ -129,8 +129,9 @@ export class WorkerClient {
 export async function runTool<T extends ToolName>(o: RunToolOptions<T>): Promise<RunToolResult<T>> {
   const t0 = performance.now();
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(o.jobId)) throw new Error("jobId must match the protocol Id pattern");
-  const contract = TOOL_CONTRACTS[o.tool];
-  if (!contract) throw new Error(`unknown tool ${String(o.tool)}`);
+  // Own properties only: "constructor" / "__proto__" / "toString" are not tools.
+  const contract = Object.hasOwn(TOOL_CONTRACTS, o.tool) ? TOOL_CONTRACTS[o.tool] : undefined;
+  if (!contract) throw new Error(`unknown tool ${String(o.tool).slice(0, 40)}`);
   for (const p of Object.keys(o.inputs ?? {})) checkRel(p);
   const input: JobInputInit = {
     schemaVersion: 1,

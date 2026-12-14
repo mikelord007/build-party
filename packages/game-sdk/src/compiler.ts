@@ -102,6 +102,20 @@ function valueVT(v: ParamValue): VT {
   return typeof v === "number" ? "number" : typeof v === "boolean" ? "boolean" : typeof v === "string" ? "string" : "vec3";
 }
 
+/** Raw JSON nesting cap for a behaviour document (the semantic action/predicate cap is `maxDepth`). */
+const MAX_DOC_JSON_DEPTH = 128;
+
+function jsonNestingExceeds(value: unknown, max: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [v, d] = stack.pop() as [unknown, number];
+    if (v === null || typeof v !== "object") continue;
+    if (d + 1 > max) return true;
+    for (const child of Array.isArray(v) ? v : Object.values(v as Record<string, unknown>)) if (child !== null && typeof child === "object") stack.push([child, d + 1]);
+  }
+  return false;
+}
+
 /** Validate and compile a behaviour document (JSON value or parsed object). */
 export function compileBehaviour(input: unknown, opts: { limits?: Partial<CompileLimits> } = {}): CompileResult {
   const L: CompileLimits = { ...DEFAULT_LIMITS, ...opts.limits };
@@ -113,7 +127,16 @@ export function compileBehaviour(input: unknown, opts: { limits?: Partial<Compil
     if (typeof o.sdkVersion === "string" && /^\d+\.\d+\.\d+$/.test(o.sdkVersion) && Number(o.sdkVersion.split(".")[0]) !== SDK_MAJOR)
       return { ok: false, diagnostics: [diag("unsupportedSdkVersion", "sdkVersion", `sdkVersion ${o.sdkVersion} is not supported by SDK major ${SDK_MAJOR}`, `use ${SDK_MAJOR}.x.y`)] };
   }
-  const parsed = BehaviourDoc.safeParse(input);
+  // Iterative nesting guard BEFORE the recursive schema walk: a hostile document (deep `not` chains,
+  // nested `seq`s) would otherwise overflow the stack instead of producing diagnostics.
+  if (jsonNestingExceeds(input, MAX_DOC_JSON_DEPTH))
+    return { ok: false, diagnostics: [diag("budgetDepth", "", `document nests deeper than ${MAX_DOC_JSON_DEPTH} levels`, "flatten nested actions / predicates")] };
+  let parsed: ReturnType<typeof BehaviourDoc.safeParse>;
+  try {
+    parsed = BehaviourDoc.safeParse(input);
+  } catch {
+    return { ok: false, diagnostics: [diag("schema", "", "document could not be validated")] };
+  }
   if (!parsed.success) {
     for (const issue of parsed.error.issues.slice(0, 32)) pre.push(diag("schema", pathOf(issue.path as (string | number)[]), issue.message));
     return { ok: false, diagnostics: pre };

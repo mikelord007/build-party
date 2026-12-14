@@ -43,6 +43,11 @@ export interface WorkspaceOptions {
   /** Name prefix of Archil sandboxes (tests use `bp-test-`). */
   namePrefix?: string;
   archilImage?: string | null;
+  /**
+   * Live server secret values (config.secretValues). The sandbox providers refuse any env map that
+   * carries one, by value as well as by name (without this only names were checked).
+   */
+  secretValues?: readonly string[];
 }
 
 interface Live {
@@ -89,9 +94,9 @@ export class Workspaces {
     this.mode = o.storage.provider === "archil" ? "archil" : "local";
     if (this.mode === "archil") {
       const client = (o.storage.storage as ArchilStorageProvider).client;
-      this.provider = new ArchilSandboxProvider({ client });
+      this.provider = new ArchilSandboxProvider({ client, secretValues: [...(o.secretValues ?? [])] });
     } else {
-      this.provider = new LocalSandboxProvider({ scratchRoot: o.scratchRoot, runners: { worker: o.bundlePath } });
+      this.provider = new LocalSandboxProvider({ scratchRoot: o.scratchRoot, runners: { worker: o.bundlePath }, secretValues: o.secretValues ?? [] });
     }
     const idle = o.idleStopMs ?? 600_000;
     this.timer = setInterval(() => void this.stopIdle(idle).catch(() => undefined), Math.min(60_000, Math.max(1000, idle / 2)));

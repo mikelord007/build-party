@@ -97,7 +97,8 @@ export function parseBehaviourPath(path: string): { key: string; member: "enable
  * (e.g. `id`, `parent` (use `move`), `behaviours` (use attach/detach), bookkeeping fields).
  */
 export function resolveEntityPath(path: string): SettablePath | null {
-  const fixed = ENTITY_PATHS[path];
+  // Own keys only: `toString`, `constructor`, `hasOwnProperty`... are inherited, not settable paths.
+  const fixed = Object.prototype.hasOwnProperty.call(ENTITY_PATHS, path) ? ENTITY_PATHS[path] : undefined;
   if (fixed) return fixed;
   if (ANCHOR_PATH.test(path)) return { group: "anchors", schema: Anchor, removable: true };
   if (PREFAB_PARAM_PATH.test(path)) return { group: "geometry", schema: ParamValue, removable: true };
@@ -163,7 +164,7 @@ export const SETTABLE_ENTITY_PATHS: readonly string[] = Object.freeze(Object.key
 export function fieldGroupOf(field: string): FieldGroup | null {
   const head = field.split(".")[0] ?? "";
   if ((FIELD_GROUPS as readonly string[]).includes(head)) return head as FieldGroup;
-  const mapped = (ENTITY_FIELD_GROUP as Record<string, FieldGroup | undefined>)[head];
+  const mapped = Object.prototype.hasOwnProperty.call(ENTITY_FIELD_GROUP, head) ? (ENTITY_FIELD_GROUP as Record<string, FieldGroup | undefined>)[head] : undefined;
   if (mapped) return mapped;
   if (["id", "author", "createdAt", "updatedAt", "version", "fieldVersions", "lastEdits"].includes(head)) return null;
   if (!field.includes(".") && NAME_KEY_PATTERN.test(field)) return "anchors";
@@ -174,7 +175,7 @@ export function fieldGroupOf(field: string): FieldGroup | null {
 export function normaliseReadField(field: string): string {
   const head = field.split(".")[0] ?? "";
   const known =
-    (FIELD_GROUPS as readonly string[]).includes(head) || (ENTITY_FIELD_GROUP as Record<string, unknown>)[head] !== undefined;
+    (FIELD_GROUPS as readonly string[]).includes(head) || Object.prototype.hasOwnProperty.call(ENTITY_FIELD_GROUP, head);
   return known ? field : `anchors.${field}`;
 }
 

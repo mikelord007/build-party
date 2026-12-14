@@ -82,6 +82,8 @@ interface Instance {
   once: Set<string>;
   groups: Map<string, Set<string>>;
   spawned: Set<string>;
+  /** Entity ids this instance registered as round checkpoints (unregistered when it is dropped). */
+  checkpoints: Set<string>;
   suspended: boolean;
   overBudgetTicks: number;
   threadOverflowReported: boolean;
@@ -213,6 +215,7 @@ export class Runtime {
       once: new Set(),
       groups: new Map(),
       spawned: new Set(),
+      checkpoints: new Set(),
       suspended: false,
       overBudgetTicks: 0,
       threadOverflowReported: false,
@@ -233,6 +236,14 @@ export class Runtime {
     this.spawnedWorld -= inst.spawned.size;
     inst.spawned.clear();
     this.instances.delete(inst.key);
+    // Checkpoints it registered go with it (a deleted race track's finish line must not stay
+    // "the line" for the next course), unless another live instance registered the same entity.
+    for (const id of inst.checkpoints) {
+      let shared = false;
+      for (const other of this.instances.values()) if (other.checkpoints.has(id)) shared = true;
+      if (!shared) this.round.unregisterCheckpoint(id);
+    }
+    inst.checkpoints.clear();
     // Events addressed to the dropped instance (its start, timers) must not reach a new
     // instance that reuses the key.
     this.queue = this.queue.filter((e) => e.instance !== inst.key);
@@ -1061,6 +1072,7 @@ export class Runtime {
         eachT(a.target, (id) => {
           const p = H.entityPosition(id) ?? [0, 0, 0];
           this.round.registerCheckpoint({ entityId: id, index, finish: a.finish ?? H.entityTags(id).includes("finish"), position: p });
+          inst.checkpoints.add(id);
         });
         return true;
       }

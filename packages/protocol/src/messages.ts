@@ -474,10 +474,39 @@ export function parseClientMessage(type: string, payload: unknown): MessageParse
 export function parseClientMessage(type: string, payload: unknown): MessageParseResult<unknown> {
   if (!isClientType(type)) return { ok: false, error: "unknownType" };
   const limit = CLIENT_MESSAGE_MAX_BYTES[type];
+  // Iterative depth guard BEFORE any recursive walk (JSON.stringify, Zod): a deeply nested
+  // `before` / `value` would otherwise overflow the stack inside the parser.
+  if (nestingDepthExceeds(payload, CLIENT_MESSAGE_MAX_DEPTH)) return invalidIssue(payload, `message nests deeper than ${CLIENT_MESSAGE_MAX_DEPTH} levels`);
   const bytes = encodedSize(payload);
   if (bytes > limit) return { ok: false, error: "tooLarge", bytes, limit };
-  const r = (ClientMessages[type] as z.ZodType).safeParse(payload);
-  return r.success ? { ok: true, payload: r.data } : { ok: false, error: "invalid", issues: r.error.issues };
+  try {
+    const r = (ClientMessages[type] as z.ZodType).safeParse(payload);
+    return r.success ? { ok: true, payload: r.data } : { ok: false, error: "invalid", issues: r.error.issues };
+  } catch {
+    // A schema refinement must never take the caller down: hostile input is just invalid.
+    return invalidIssue(payload, "message could not be validated");
+  }
+}
+
+/** Max nesting of arrays / objects in a client message (real messages stay well under 16). */
+export const CLIENT_MESSAGE_MAX_DEPTH = 32;
+
+function invalidIssue(payload: unknown, message: string): MessageParseResult<unknown> {
+  return { ok: false, error: "invalid", issues: [{ code: "custom", message, path: [], input: payload } as unknown as z.core.$ZodIssue] };
+}
+
+/** True when `value` nests arrays / objects deeper than `max` (iterative: never recurses). */
+export function nestingDepthExceeds(value: unknown, max: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [v, d] = stack.pop() as [unknown, number];
+    if (v === null || typeof v !== "object" || ArrayBuffer.isView(v)) continue;
+    if (d + 1 > max) return true;
+    for (const child of Array.isArray(v) ? v : Object.values(v as Record<string, unknown>)) {
+      if (child !== null && typeof child === "object") stack.push([child, d + 1]);
+    }
+  }
+  return false;
 }
 
 /** Strictly parse a server message (clients validate what they receive, too). */

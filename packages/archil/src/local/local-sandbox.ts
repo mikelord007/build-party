@@ -42,6 +42,8 @@ export interface LocalSandboxOptions {
   log?: OperationLog;
   /** Upper bound for any exec timeout (ms). Default 10 min. */
   maxExecTimeoutMs?: number;
+  /** Live server secret values: an env map carrying one (under any name) is refused. */
+  secretValues?: readonly string[];
 }
 
 const DEFAULT_ENV_ALLOW = ["PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "TZ", "WINDIR", "COMSPEC", "PATHEXT"];
@@ -110,7 +112,7 @@ export class LocalSandboxProvider implements SandboxProvider {
     if (!runner || !this.runners.has(runner)) throw new ForbiddenError(`local sandbox can only run allow-listed runners (${[...this.runners.keys()].join(", ") || "none configured"})`, { provider: "local" });
     if (spec.mounts && spec.mounts.length > 0) throw new UnsupportedError("local sandboxes do not support disk mounts; upload inputs instead", { provider: "local" });
     const env = validateEnv(spec.env);
-    assertNoSecrets(env);
+    assertNoSecrets(env, this.opts.secretValues);
     const id = `local-sbx-${randomBytes(8).toString("hex")}`;
     return this.run("create", id, o, async () => {
       const scratch = join(this.scratchRoot, id);
@@ -163,7 +165,7 @@ export class LocalSandboxProvider implements SandboxProvider {
     if (!(o.timeoutMs > 0) || !(o.maxOutputBytes > 0)) throw new InvalidError("timeoutMs and maxOutputBytes are required");
     const timeoutMs = Math.min(o.timeoutMs, this.opts.maxExecTimeoutMs ?? 600_000);
     const execEnv = validateEnv(o.env);
-    assertNoSecrets(execEnv);
+    assertNoSecrets(execEnv, this.opts.secretValues);
     const cwd = o.cwd ? await this.hostPath(s, o.cwd) : join(s.scratch, "work");
     await fs.mkdir(cwd, { recursive: true });
 

@@ -55,6 +55,9 @@ const DEFAULT_MIME: Record<string, string> = {
 
 const HASH = /^(?:sha256:)?([0-9a-f]{64})$/;
 
+/** Media types a browser renders as a document or runs as script (HTML, XML/SVG, JavaScript...). */
+const SCRIPTABLE_MIME = /html|xml|svg|javascript|ecmascript|^text\/(?!plain\b)|multipart/i;
+
 interface Allowed {
   kind: AssetKind;
   mime: string;
@@ -146,7 +149,11 @@ export function assetRoutes(ctx: AppContext): Router {
     res.setHeader("ETag", etag);
     res.setHeader("Cache-Control", `${publicCache ? "public" : "private"}, max-age=31536000, immutable`);
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Content-Type", allowed.mime);
+    // User content must never run as a page on the app origin: types a browser would execute or
+    // render as a document are served as opaque bytes, and the response is a sandboxed, script-less
+    // document if opened directly (the CSP does not affect fetch/img/GLB loading by the web app).
+    res.setHeader("Content-Type", SCRIPTABLE_MIME.test(allowed.mime) ? "application/octet-stream" : allowed.mime);
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
     res.setHeader("Vary", "Cookie, Authorization");
     if (req.headers["if-none-match"] === etag) {
       res.status(304).end();

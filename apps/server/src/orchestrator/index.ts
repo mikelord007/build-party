@@ -98,6 +98,7 @@ export function createAgentRuntime(a: { config: ServerConfig; db: Db; logger: Lo
       bundlePath,
       scratchRoot: o.scratchRoot ?? path.join(a.config.dataDir, "sandboxes"),
       logger,
+      secretValues: a.config.secretValues,
       ...(o.sandboxNamePrefix ? { namePrefix: o.sandboxNamePrefix } : {}),
       ...(o.sandboxIdleStopMs ? { idleStopMs: o.sandboxIdleStopMs } : {}),
     });

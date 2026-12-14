@@ -43,6 +43,7 @@ import type { WorldDisk } from "@buildparty/archil";
 import { SdkGameplay, seedFromString } from "../gameplay/sdk-gameplay.js";
 import { type Client, Room, ServerError } from "@colyseus/core";
 import { verifyRoomTicket, type ServerRoomTicketClaims } from "../auth/room-ticket.js";
+import { resolveReleaseAccess, resolveWorldAccess } from "../worlds/authorize.js";
 import type { OpResult, StoredCommitResult } from "../commit/commit-service.js";
 import { LeaseUnavailableError } from "../commit/lease.js";
 import type { BranchEvent, BranchHost } from "../commit/registry.js";
@@ -320,7 +321,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     return { revision: head.revision, revisionId: head.revisionId, manifestHash: head.manifestHash, state: svc.state, terrainHeights: svc.heightsHash, assets };
   }
 
-  override onJoin(client: Client): void {
+  override async onJoin(client: Client): Promise<void> {
     const claims = client.auth as ServerRoomTicketClaims | undefined;
     // Defence in depth: Colyseus skips the static onAuth when a seat is reserved without an auth
     // context; such a seat must never become a player.
@@ -330,6 +331,12 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       existing.client = client;
       return;
     }
+    // The seat was reserved when the ticket was minted; access may have changed since (removed,
+    // demoted, release unpublished). Re-check NOW so a stale reservation never seats a removed
+    // member, and the seat gets the CURRENT role (not the one frozen in the ticket).
+    const current = await this.currentRole(claims);
+    if (!current) throw new ServerError(4403, "room ticket rejected: no longer allowed in this world");
+    if (this.closing) throw new ServerError(4001, "room is closing");
     // Multi-seat (same user in another tab): the new seat takes over the user's single player
     // identity where the previous seat left it (position, mount); the previous seat goes passive.
     const prev = this.activeSeatOf(claims.sub);
@@ -339,7 +346,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       sessionId: client.sessionId,
       claims,
       userId: claims.sub,
-      role: claims.role,
+      role: current,
       char: prev ? { ...prev.char } : createCharacterState(spawn, 0),
       validator: new InputValidator({ tickDt: 1 / this.rt.config.tickHz, maxLead: this.rt.config.maxInputLeadSec }),
       queue: [],
@@ -376,6 +383,20 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         seat.client.send("round.hostLock", this.hostLockMessage());
       }
     }, 50);
+  }
+
+  /**
+   * The joiner's access right now (null = none): draft rooms use world membership / visibility,
+   * release rooms the release's play access (always `player`). Same rules as the REST ticket routes.
+   */
+  private async currentRole(claims: ServerRoomTicketClaims): Promise<Role | null> {
+    if (this.opts.target === "release") {
+      const r = this.opts.releaseId ? await resolveReleaseAccess(this.rt.db, this.opts.releaseId, claims.sub) : null;
+      return r ? r.role : null;
+    }
+    if (claims.branchId !== this.opts.branchId) return null;
+    const a = await resolveWorldAccess(this.rt.db, this.opts.worldId, claims.sub);
+    return a ? a.role : null;
   }
 
   private newPlayerState(seat: Seat): InstanceType<typeof PlayerState> {
@@ -587,9 +608,9 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       if (seat.char.position[1] < this.physics.killPlaneY) seat.char = respawnCharacter(this.physics, seat.char);
       this.physics.setCharacter(seat.sessionId, seat.char);
     }
-    // Triggers: gameplay subjects are users (one primary seat each).
+    // Triggers: gameplay subjects are users (one primary seat each) whose role may play.
     const subjects = [...this.seats.values()]
-      .filter((s) => s.connected && this.primarySeat(s.userId) === s)
+      .filter((s) => s.connected && can(s.role, "play") && this.primarySeat(s.userId) === s)
       .map((s) => ({ id: s.userId, position: s.char.position, shape: { kind: "capsule" as const, radius: DEFAULT_CHARACTER_PARAMS.radius, halfHeight: DEFAULT_CHARACTER_PARAMS.halfHeight } }));
     for (const ev of this.triggers.update(this.physics, subjects)) this.gameplay.onTrigger(ev);
     this.gameplay.tick(dt, world);
@@ -1153,6 +1174,11 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     // Only the user's playing seat interacts; reach / cooldown / ownership are validated by gameplay
     // (targets may be authored entities or round-scoped runtime objects such as replacement chests).
     if (this.primarySeat(seat.userId) !== seat) return;
+    // Observe-only roles (spectators) never claim pickups / chests / mounts (role checked NOW).
+    if (!can(seat.role, "play")) {
+      seat.client.send("server.notice", { code: "refused", message: "Spectators can watch but not interact." });
+      return;
+    }
     const c = seat.char.position;
     const eye: [number, number, number] = [c[0], c[1] + DEFAULT_CHARACTER_PARAMS.halfHeight * 2 + DEFAULT_CHARACTER_PARAMS.radius, c[2]];
     this.gameplay.interact(seat.userId, msg.targetId, eye);

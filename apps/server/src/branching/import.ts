@@ -14,7 +14,7 @@
  * - The world is never replaced behind a live session: the import is an add-only proposal.
  */
 import { createHash } from "node:crypto";
-import { blobKindsForAsset, type BlobKind, type WorldDisk } from "@buildparty/archil";
+import { blobKindsForAsset, type BlobKind, IntegrityError, NotFoundError, type WorldDisk } from "@buildparty/archil";
 import { type AttributedProposal, type Change, type Entity, type EntityContent, type ImportBody, type ImportDto, type Role, type RevisionManifest, type WorldState } from "@buildparty/protocol";
 import { buildTerrain, heightAt } from "@buildparty/simulation";
 import type { CommitAsset } from "../commit/commit-service.js";
@@ -200,7 +200,7 @@ async function plan(s: WorldServices, limits: BranchingLimits, importId: string,
     bytes += hit.size;
     if (bytes > limits.importMaxBytes) throw new ApiError(413, "payloadTooLarge", `Selection too large (> ${limits.importMaxBytes} bytes of assets).`);
     blobs.push({ hash, kind: hit.kind, copied: !present, bytes: hit.size });
-    if (!present) assets.push({ kind: hit.kind, bytes: await source.disk.getBlob(hash, hit.kind), expectedHash: hash, ...(node ? { mime: node.mime } : {}) });
+    if (!present) assets.push({ kind: hit.kind, bytes: await readSourceBlob(source.disk, hash, hit.kind), expectedHash: hash, ...(node ? { mime: node.mime } : {}) });
   }
 
   // Placement: rotate roots about the selection centre, translate to the target, ground snap.
@@ -260,6 +260,17 @@ async function plan(s: WorldServices, limits: BranchingLimits, importId: string,
     placement: { position: [tx, groundY, tz], yawDeg: yaw, groundY, clear: overlaps.length === 0, overlaps },
     bytes,
   };
+}
+
+/** Hash-verified read of a source dependency; a corrupt stored blob is a typed refusal, not a 500 "internal". */
+async function readSourceBlob(disk: WorldDisk, hash: string, kind: BlobKind): Promise<Uint8Array> {
+  try {
+    return await disk.getBlob(hash, kind);
+  } catch (err) {
+    if (err instanceof IntegrityError) throw new ApiError(500, "integrityError", "A dependency of the selection is corrupt in its source and was not copied.", { hash });
+    if (err instanceof NotFoundError) throw new ApiError(409, "conflict", "A dependency of the selection is missing from its source.", { hash });
+    throw err;
+  }
 }
 
 function isAncestor(ents: Record<string, Entity>, anc: string, id: string): boolean {
@@ -439,7 +450,7 @@ export async function applyImport(db: Db, s: WorldServices, limits: BranchingLim
   const targetDisk = s.storage.open(input.world.storageDiskId);
   for (const b of input.row.detail.blobs) {
     if (await targetDisk.hasBlob(b.hash, b.kind as BlobKind)) continue;
-    assets.push({ kind: b.kind as BlobKind, bytes: await source.disk.getBlob(b.hash, b.kind as BlobKind), expectedHash: b.hash });
+    assets.push({ kind: b.kind as BlobKind, bytes: await readSourceBlob(source.disk, b.hash, b.kind as BlobKind), expectedHash: b.hash });
   }
   void limits;
   await applyPlanned(db, s, input.world, input.row.branchId, { userId: input.userId, role: input.role }, input.row.id, input.row.detail.adds, assets, source);

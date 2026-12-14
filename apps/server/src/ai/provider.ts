@@ -354,7 +354,11 @@ export function parseFinalOutput<P>(provider: ProviderId, schema: z.ZodType<P>, 
   return parsed.data;
 }
 
-/** Render the volatile context + messages into the last user turn text. */
+/**
+ * Render the volatile context + messages into the last user turn text. The context carries
+ * player-written world content (entity names, notes), so any delimiter tag inside it is neutralised:
+ * content can never close the block early and pose as instructions outside it.
+ */
 export function renderUserTurn(context: string | undefined, text: string): string {
-  return context ? `<world_context>\n${context}\n</world_context>\n\n${text}` : text;
+  return context ? `<world_context>\n${context.replace(/<(\/?\s*world_context)/gi, "&lt;$1")}\n</world_context>\n\n${text}` : text;
 }

@@ -302,6 +302,7 @@ export class GameSession implements GameHost {
     for (const id of [...this.movers.keys()]) if (!this.hasEntity(id)) this.movers.delete(id);
     for (const id of [...this.actors.keys()]) if (!this.hasEntity(id)) this.actors.delete(id);
     for (const id of [...this.live.keys()]) if (!this.hasEntity(id)) this.live.delete(id);
+    for (const id of this.round.checkpointIds()) if (!this.hasEntity(id)) this.round.unregisterCheckpoint(id);
     this.desired = this.bindAll();
     const changed = this.applyInstances(false);
     return { rules, behaviours: changed };
@@ -1347,6 +1348,7 @@ export class GameSession implements GameHost {
   onTrigger(ev: TriggerEvent): void {
     const p = this.playersById.get(ev.subjectId);
     if (!p) return;
+    if (p.role === "spectator" && ev.type === "enter") return; // observers never reach checkpoints / zones
     if (this.removed.has(ev.triggerId) || p.hidden.has(ev.triggerId)) {
       if (ev.type === "enter") return;
     }
@@ -1375,7 +1377,8 @@ export class GameSession implements GameHost {
    */
   interact(userId: string, targetId: string): { ok: boolean; reason?: "cooldown" | "notAllowed" | "missing" } {
     const p = this.playersById.get(userId);
-    if (!p || !p.connected) return { ok: false, reason: "notAllowed" };
+    // Spectators observe only: they never claim pickups or trigger interact rules.
+    if (!p || !p.connected || p.role === "spectator") return { ok: false, reason: "notAllowed" };
     if (!this.hasEntity(targetId) || this.isHiddenFor(targetId, userId)) return { ok: false, reason: "missing" };
     if (this.tick - p.lastInteractTick < Math.round(this.tickHz * 0.25)) {
       this.pushEvent({ type: "refused", targetId, reason: "cooldown", userId });
@@ -1424,6 +1427,10 @@ export class GameSession implements GameHost {
     for (const pid of this.order) {
       const p = this.playersById.get(pid) as SessionPlayer;
       if (!p.connected || p.mountedOn) continue;
+      if (p.role === "spectator") {
+        p.touching = new Set();
+        continue;
+      }
       const P = DEFAULT_CHARACTER_PARAMS;
       const hits = this.physics.overlapShape({ kind: "capsule", radius: P.radius + 0.08, halfHeight: P.halfHeight }, [p.position[0], p.position[1] + P.halfHeight + P.radius - 0.06, p.position[2]], [0, 0, 0, 1]);
       const now = new Set(hits.filter((h) => !this.removed.has(h)));
@@ -1439,7 +1446,7 @@ export class GameSession implements GameHost {
     if (!ids.length) return;
     for (const pid of this.order) {
       const p = this.playersById.get(pid) as SessionPlayer;
-      if (!p.connected) continue;
+      if (!p.connected || p.role === "spectator") continue;
       for (const id of ids) {
         const e = this.entity(id);
         if (!e || e.collision.mode === "trigger") continue;

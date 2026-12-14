@@ -10,8 +10,46 @@ then run on the pinned Node 22.24).
 | Production-style, one process, one port | `npx pnpm@10.34.10 --filter @buildparty/web run build` then `npx pnpm@10.34.10 start` |
 | Multi-browser e2e (real server, temp data dir, fixture agent) | `npx pnpm@10.34.10 --filter @buildparty/web run build` then `npx pnpm@10.34.10 e2e` |
 
-`setup` prints a one-time owner recovery link for the seeded "Example Island" world; it is
-idempotent (a marker in the data dir stops it seeding twice).
+### The seeded example world: "Dragon Keep"
+
+`setup` ends by seeding one playable example world, so Home and the public gallery are not empty
+on first run, and prints a one-time owner recovery link to claim it in your browser.
+
+**What is seeded.** An island (terrain seed 7) with: a castle on the hilltop facing the village,
+with a graded approach ramp and a working drawbridge (interact to raise / lower it); a dragon
+circling the castle that you can ride (walk up / interact to mount, interact again to dismount);
+a treasure-hunt round (5 chests around the island, 100 coins each, first to 3 chests wins, 5 min
+rounds; the owner or a builder starts the round); a pine forest around the castle; and the
+island's natural lake. Plus a named save "Dragon Keep (seeded example)" and a **public** release
+"Dragon Keep" (remix allowed) that appears in the Home gallery.
+
+**How it is built.** `apps/server/src/world/seed-example.ts` (`seedExampleWorld`) drives a running
+server over its normal HTTP API, like a player would: a guest owner creates the world, then submits
+five agent jobs (`build a castle on that hill`, `hide five chests around the island…`, `have a
+dragon circle the castle`, `make the dragon friendly so I can ride it`, `plant a pine forest around
+the castle`). The **fixture planner** (deterministic rules, not a model) plans them; the real worker
+tools, curated procgen prefabs, checks (castle `entranceUsable` twice, chest `reachability`) and the
+commit service do the rest. Then it creates the named save and publishes the release through the
+save / release routes. Nothing is written to world tables directly. `setup` always runs the seeding
+server with `AI_PROVIDER=fixture` and `ASSET_PROVIDER=procedural` (no model or Meshy calls, no
+spend), whatever `.env` says; `STORAGE_PROVIDER` follows your configuration.
+
+**Provenance.** The world description starts with "Seeded example world" and says it was built in
+local mode with the fixture planner, not an AI model; the release description and the save label say
+the same. Every job is recorded with `provider: fixture`, and an `example.seeded` audit entry
+records the seed id, version, planner, save and release ids.
+
+**Idempotency.** The database is authoritative: a live world with an `example.seeded` audit entry
+(or, if the audit trail was pruned, a live "Dragon Keep" world whose description carries the seed
+label and that has a release) means "already seeded", and nothing is created. So re-running `setup`,
+or losing `<DATA_DIR>/example-world.json` (a marker with the world / save / release ids, still
+written for convenience), never duplicates the world, save or release. A seed interrupted before
+publishing is left untouched (its owner never got a link) and a fresh one is built.
+
+**Re-seeding.** Delete the world in the app (soft delete) and run `setup` again, or start from a
+fresh database by removing the data dir (`.data/` by default, or your `DATA_DIR`; this deletes all
+local worlds). An earlier "Example Island" marker from older versions is ignored; the example is
+seeded once into such a data dir.
 
 ## Development: `pnpm dev`
 

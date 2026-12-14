@@ -39,6 +39,8 @@ export interface AlternativesOptions {
   bundlePath: string;
   scratchRoot: string;
   namePrefix: string;
+  /** Live server secret values: sandbox env maps carrying one are refused (by value, not only by name). */
+  secretValues?: readonly string[];
   /** Test seam: hold every variant run until this resolves. */
   beforeRun?: () => Promise<void>;
 }
@@ -157,6 +159,11 @@ export class AlternativesService {
     });
     const fanout: SetRow["fanout"] = { mode: this.mode === "archil" ? "archil-fork" : "local-parallel", templateId: null, sandboxes: 0, totalMs: null, timings: {} };
     await db.tx(async (c) => {
+      // Re-check the daily cap atomically with the insert (per-user lock): concurrent starts all pass
+      // the early check above while the base is pinned, so only this one is authoritative.
+      await c.query(`SELECT pg_advisory_xact_lock(hashtext('bp-alternatives:' || $1))`, [input.userId]);
+      const n = await countToday(c, `SELECT count(*)::int AS n FROM alternative_sets WHERE created_by = $1 AND created_at > now() - interval '1 day'`, [input.userId]);
+      if (n >= limits.alternativesPerDay) throw capExceeded("alternative sets", limits.alternativesPerDay);
       await c.query(
         `INSERT INTO alternative_sets (id, world_id, branch_id, created_by, kind, status, base_revision, base_revision_id, base_manifest_hash, target, provider, fanout, variants)
          VALUES ($1, $2, $3, $4, $5, 'running', $6, $7, $8, $9, $10, $11, $12)`,
@@ -234,7 +241,7 @@ export class AlternativesService {
     };
     const n = row.variants.length;
     if (this.mode === "archil") {
-      const provider = new ArchilSandboxProvider({ client: (this.o.services.storage.storage as ArchilStorageProvider).client });
+      const provider = new ArchilSandboxProvider({ client: (this.o.services.storage.storage as ArchilStorageProvider).client, secretValues: [...(this.o.secretValues ?? [])] });
       let template: string | null = null;
       const forks: string[] = [];
       try {
@@ -284,7 +291,7 @@ export class AlternativesService {
         timings.cleanupMs = Math.round(performance.now() - tc);
       }
     } else {
-      const provider = new LocalSandboxProvider({ scratchRoot: this.o.scratchRoot, runners: { worker: this.o.bundlePath } });
+      const provider = new LocalSandboxProvider({ scratchRoot: this.o.scratchRoot, runners: { worker: this.o.bundlePath }, secretValues: this.o.secretValues ?? [] });
       const ids: string[] = [];
       try {
         const tt = performance.now();
