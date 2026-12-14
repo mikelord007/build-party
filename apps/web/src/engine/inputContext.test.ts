@@ -170,4 +170,28 @@ describe("InputController interact latch", () => {
     ic.dispose();
     canvas.remove();
   });
+  it("a right-press while the pointer is locked does not try pointer capture (it throws InvalidStateError)", async () => {
+    const { InputController } = await import("./input");
+    const canvas = document.createElement("canvas");
+    document.body.appendChild(canvas);
+    let captures = 0;
+    canvas.setPointerCapture = () => {
+      captures++;
+      throw new DOMException("locked", "InvalidStateError");
+    };
+    const noop = () => {};
+    const ic = new InputController(canvas, { command: noop, look: noop, zoom: noop, click: noop, dragStart: noop, dragMove: noop, dragEnd: noop, hover: noop, pointerLockChange: noop, keysCleared: noop, altWheel: noop });
+    ic.setMode("play");
+    Object.defineProperty(document, "pointerLockElement", { configurable: true, get: () => canvas });
+    document.dispatchEvent(new Event("pointerlockchange"));
+    const down = new MouseEvent("pointerdown", { button: 2, clientX: 10, clientY: 10 });
+    Object.defineProperty(down, "pointerId", { value: 1 });
+    Object.defineProperty(down, "pointerType", { value: "mouse" });
+    expect(() => canvas.dispatchEvent(down)).not.toThrow();
+    expect(captures).toBe(0);
+    Object.defineProperty(document, "pointerLockElement", { configurable: true, get: () => null });
+    document.exitPointerLock = () => {};
+    ic.dispose();
+    canvas.remove();
+  });
 });

@@ -176,6 +176,20 @@ describe("relative placement", () => {
     expect(at("leftOf")).toEqual([-5, 0, 0]);
   });
 
+  it("a viewer standing on the target ('in front of me') uses their own facing", () => {
+    // QA 2026-12-15: "build a tractor" -> place {at: "player", relation: "inFrontOf"} put it 12 m behind the player.
+    const me: [number, number, number] = [-20, 3.8, 26];
+    const viewer = { position: me, yawDeg: 0 }; // facing +Z
+    const at = (relation: "behind" | "inFrontOf" | "leftOf" | "rightOf") => relativePosition({ relation, target: me, distance: 12, viewer }).map((v) => Math.round(v * 1e6) / 1e6 + 0);
+    expect(at("inFrontOf")).toEqual([-20, 3.8, 38]);
+    expect(at("behind")).toEqual([-20, 3.8, 14]);
+    expect(at("rightOf")).toEqual([-32, 3.8, 26]); // facing +Z, right is -X
+    expect(at("leftOf")).toEqual([-8, 3.8, 26]);
+    const east = relativePosition({ relation: "inFrontOf", target: [0, 0, 0], distance: 5, viewer: { position: [0, 0, 0], yawDeg: 90 } });
+    expect(east[0]).toBeCloseTo(5);
+    expect(east[2]).toBeCloseTo(0);
+  });
+
   it("resolves relative to the object's own facing and snaps to terrain", () => {
     const rot = quatFromYawDeg(90); // facing +X
     const front = relativePosition({ relation: "inFrontOf", target: [10, 0, 0], distance: 4, targetRotation: rot, frame: "object" });

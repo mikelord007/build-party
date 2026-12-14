@@ -396,13 +396,18 @@ export function relativePosition(opts: RelativePlacementOptions): MutableVec3 {
   const frame = opts.frame ?? (opts.viewer ? "viewer" : "object");
   let fx: number;
   let fz: number;
+  let viewerFrame = frame === "viewer" && opts.viewer !== undefined;
   if (frame === "viewer" && opts.viewer) {
     fx = opts.target[0] - opts.viewer.position[0];
     fz = opts.target[2] - opts.viewer.position[2];
     if (fx * fx + fz * fz < 1e-12) {
+      // The viewer stands on the target ("in front of me"): relations are in the viewer's own
+      // facing frame (in front = along their facing), not "between the viewer and the target",
+      // which degenerates to behind them.
       const d = directionFromYawDeg(opts.viewer.yawDeg ?? 0);
       fx = d[0];
       fz = d[2];
+      viewerFrame = false;
     }
   } else {
     const d = quatRotate(opts.targetRotation ?? [0, 0, 0, 1], [0, 0, 1]);
@@ -417,7 +422,6 @@ export function relativePosition(opts: RelativePlacementOptions): MutableVec3 {
   const rz = fx;
   let dx = 0;
   let dz = 0;
-  const viewerFrame = frame === "viewer" && opts.viewer !== undefined;
   switch (opts.relation) {
     case "behind":
       [dx, dz] = viewerFrame ? [fx, fz] : [-fx, -fz];

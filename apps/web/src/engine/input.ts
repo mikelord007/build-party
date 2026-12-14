@@ -221,6 +221,8 @@ export class InputController {
       return;
     }
     if (e.button === 2 || (e.button === 0 && this.mode === "play")) {
+      // Pointer locked: the mouse already looks, and setPointerCapture throws InvalidStateError.
+      if (this.locked) return;
       this.lookDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
       this.canvas.setPointerCapture?.(e.pointerId);
       this.canvas.style.cursor = "none";

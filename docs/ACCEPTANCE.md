@@ -158,7 +158,7 @@ Gaps:
 - `ai-live-gameplay.test.ts` (real Claude gameplay prompts) has no run on record.
 - All play ran with local storage.
 
-Browser QA pass 2026-12-15: <to be filled by lead>
+Browser QA pass 2026-12-15 (headless Chromium, software rendering, live demo with real Claude and Archil storage): a tractor built by the real planner was mounted with E, driven 9.6–11.9 m with W, steered with A/D and exited with E, with and without pointer lock. The pass found and fixed two bugs: keys went to the Build/Play button after a mouse click (so E and WASD never reached the game), and "in front of me" builds landed 12 m behind the player. Mouse-look direction and camera-relative walking passed. Fixes were verified against a patched build, not re-verified after redeploy.
 
 ### 7. Durable storage: pass
 
@@ -266,7 +266,7 @@ Gaps:
 - Log scanning ran in-test only; no real `.data/logs` scan is recorded.
 - The provider paths (Archil, Anthropic, OpenAI, Meshy) used fake clients in these tests.
 
-Browser QA pass 2026-12-15: <to be filled by lead>
+Browser QA pass 2026-12-15: with the API returning an ngrok-style 404 and the room socket refused, the client showed the outage banner (never an access-denied message) and reconnected by itself about 12 s after unblocking. No security checks were re-run in this pass.
 
 ### 13. Performance: partial
 

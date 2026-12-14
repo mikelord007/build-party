@@ -120,6 +120,10 @@ function proposalFor(ctx: WorldCtx, changes: ClientProposal["changes"], label: s
 
 // ============================================================================================ root
 
+/** Keys forwarded to the world when focus is on <body> (movement and interact; never Tab / Enter). */
+const WORLD_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyE", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+/** The subset forwarded from a focused HUD button (keys a button has no use for). */
+const BUTTON_PASS_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyE"]);
 const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Hud({ ctx }: { ctx: WorldCtx }) {
@@ -208,6 +212,19 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
     // Global shortcuts (rule 3): handled on document, check the input context first.
     const onKey = (e: KeyboardEvent) => {
       const c = focusManager().context;
+      // Nothing focused (a closed popover or removed button left focus on <body>), or a plain HUD
+      // button kept focus after a click (W/A/S/D/E mean nothing to a button): walking / E keys go to
+      // the world instead of vanishing. Fields, menus and dialogs keep their keys; a focused button
+      // keeps Space / Enter / arrows.
+      const a = document.activeElement;
+      const onBody = a === document.body;
+      const onButton = a instanceof HTMLButtonElement && !a.closest('[role="menu"], [role="dialog"], [aria-modal="true"], .sheet') && BUTTON_PASS_KEYS.has(e.code);
+      if (canvas && (onBody || onButton) && !focusManager().dialogOpen && !e.ctrlKey && !e.metaKey && !e.altKey && WORLD_KEYS.has(e.code)) {
+        e.preventDefault();
+        canvas.focus({ preventScroll: true });
+        canvas.dispatchEvent(new KeyboardEvent("keydown", { code: e.code, key: e.key, repeat: e.repeat, shiftKey: e.shiftKey, bubbles: true, cancelable: true }));
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === ".") {
         e.preventDefault();
         set((s) => ({ ...s, promptCollapsed: !s.promptCollapsed }));
@@ -695,12 +712,31 @@ function NetSaved({ ctx, onOpen }: { ctx: WorldCtx; onOpen: () => void }) {
 }
 
 function ModeSwitch({ mode, onChange, canBuild }: { mode: "build" | "play"; onChange: (m: "build" | "play") => void; canBuild: boolean }) {
+  // A mouse / touch switch hands the keyboard back to the world. Otherwise focus stays on the
+  // clicked radio: the "[E] Drive the tractor" prompt shows but E and WASD go to the button (and an
+  // arrow key flips the mode back). Keyboard users (Space / arrows on the radio) keep their focus.
+  const byPointer = useRef(false);
+  const change = (m: "build" | "play") => {
+    onChange(m);
+    if (!byPointer.current) return;
+    byPointer.current = false;
+    document.querySelector<HTMLElement>("[data-testid=world-canvas]")?.focus({ preventScroll: true });
+  };
   return (
-    <div className="hud-group hud-mode glass" data-mode={mode}>
+    <div
+      className="hud-group hud-mode glass"
+      data-mode={mode}
+      onPointerDownCapture={() => {
+        byPointer.current = true;
+      }}
+      onKeyDownCapture={() => {
+        byPointer.current = false;
+      }}
+    >
       <Segmented
         label="Mode"
         value={mode}
-        onChange={onChange}
+        onChange={change}
         testId="mode-switch"
         options={[
           { value: "build", label: "Build", disabled: !canBuild },
