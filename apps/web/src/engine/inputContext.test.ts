@@ -149,3 +149,25 @@ describe("FocusManager (single owner of the input context)", () => {
     expect(calls).toBe(0);
   });
 });
+
+describe("InputController interact latch", () => {
+  it("a quick E tap between two movement samples still reads as one interact", async () => {
+    const { InputController } = await import("./input");
+    const canvas = document.createElement("canvas");
+    document.body.appendChild(canvas);
+    const noop = () => {};
+    const ic = new InputController(canvas, { command: noop, look: noop, zoom: noop, click: noop, dragStart: noop, dragMove: noop, dragEnd: noop, hover: noop, pointerLockChange: noop, keysCleared: noop, altWheel: noop });
+    ic.mode = "play";
+    expect(ic.movement().interact).toBe(false);
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyE", key: "e" }));
+    canvas.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyE", key: "e" }));
+    expect(ic.movement().interact).toBe(true);
+    expect(ic.movement().interact).toBe(false);
+    ic.touchButton("interact", true);
+    ic.touchButton("interact", false);
+    expect(ic.movement().interact).toBe(true);
+    expect(ic.movement().interact).toBe(false);
+    ic.dispose();
+    canvas.remove();
+  });
+});

@@ -92,6 +92,7 @@ export class InputController {
     this.pressed.clear();
     this.touchJump = false;
     this.touchInteract = false;
+    this.interactLatch = false;
     this.touchFlyUp = false;
     this.touchFlyDown = false;
     this.h.keysCleared();
@@ -121,8 +122,18 @@ export class InputController {
     if (which === "jump") this.touchJump = down;
     else if (which === "flyUp") this.touchFlyUp = down;
     else if (which === "flyDown") this.touchFlyDown = down;
-    else this.touchInteract = down;
+    else {
+      this.touchInteract = down;
+      if (down) this.interactLatch = true;
+    }
   }
+
+  /**
+   * Set by an E keydown / interact-button press and cleared by the next `movement()` sample, so a
+   * tap that starts and ends between two input samples (a quick press at a low frame rate) still
+   * reads as one `interact` edge instead of vanishing.
+   */
+  private interactLatch = false;
 
   /** Held on-screen flight buttons (touch has no Space / C keys). */
   private touchFlyUp = false;
@@ -142,8 +153,14 @@ export class InputController {
       sprint: k.sprint || this.touchRun,
       flyUp: k.flyUp || (this.touchJump && this.flying) || this.touchFlyUp,
       flyDown: k.flyDown || this.touchFlyDown,
-      interact: k.interact || this.touchInteract,
+      interact: k.interact || this.touchInteract || this.takeInteractLatch(),
     };
+  }
+
+  private takeInteractLatch(): boolean {
+    const was = this.interactLatch;
+    this.interactLatch = false;
+    return was;
   }
 
   private onKeyDown(e: KeyboardEvent): void {
@@ -159,6 +176,7 @@ export class InputController {
     }
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
       this.pressed.down(e.code);
+      if (e.code === "KeyE" && !e.repeat) this.interactLatch = true;
       if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
     }
   }

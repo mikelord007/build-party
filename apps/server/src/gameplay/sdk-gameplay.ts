@@ -28,6 +28,8 @@ export interface SdkGameplayOptions {
   loadBehaviour: (ref: string) => Promise<Uint8Array | null>;
   library?: BehaviourLibrary;
   onError?: (err: unknown) => void;
+  /** Info-level log sink (refused interactions and their reason). */
+  log?: (msg: string, fields: Record<string, unknown>) => void;
 }
 
 const MAX_EVENTS_PER_MESSAGE = 256;
@@ -155,7 +157,11 @@ export class SdkGameplay implements GameplayHost {
 
   interact(userId: string, targetId: string, eye: readonly number[]): InteractOutcome {
     const S = this.session;
-    if (!S.hasEntity(targetId) || !S.player(userId)) return { ok: false, reason: "missing" };
+    if (!S.hasEntity(targetId) || !S.player(userId)) {
+      // Not silent: the player saw a prompt for something the session cannot act on.
+      this.refuse(userId, targetId, "notAllowed", !S.player(userId) ? "noPlayer" : "noEntity");
+      return { ok: false, reason: "missing" };
+    }
     if (S.isHiddenFor(targetId, userId)) {
       this.refuse(userId, targetId, "alreadyClaimed");
       return { ok: false, reason: "alreadyClaimed" };
@@ -168,7 +174,12 @@ export class SdkGameplay implements GameplayHost {
     }
     const r = S.interact(userId, targetId);
     if (r.ok) return { ok: true };
-    return { ok: false, reason: r.reason === "cooldown" ? "cooldown" : r.reason === "missing" ? "missing" : "notAllowed" };
+    const reason = r.reason === "cooldown" ? "cooldown" : r.reason === "missing" ? "missing" : "notAllowed";
+    // No rule reacted (or the role may not act): tell the player instead of failing silently.
+    // (The session already emitted its own `refused` cooldown event, so that one is only logged.)
+    if (reason === "cooldown") this.o.log?.("interact refused", { userId, targetId, reason });
+    else this.refuse(userId, targetId, "notAllowed", r.reason);
+    return { ok: false, reason };
   }
 
   /** Reach to the closest point of the target's live bounds, with no foreign solid in between. */
@@ -199,7 +210,8 @@ export class SdkGameplay implements GameplayHost {
     return root(a) === root(b);
   }
 
-  private refuse(userId: string, targetId: string, reason: "outOfReach" | "alreadyClaimed"): void {
+  private refuse(userId: string, targetId: string, reason: "outOfReach" | "alreadyClaimed" | "notAllowed", detail?: string): void {
+    this.o.log?.("interact refused", { userId, targetId, reason, ...(detail && detail !== reason ? { detail } : {}) });
     this.o.api.sendToUser(userId, "game.event", { tick: this.session.tick, events: [{ type: "refused", targetId, reason, userId }] });
   }
 

@@ -260,6 +260,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         return disk.getBlob(ref, "behaviour").catch(() => null);
       },
       onError: (err) => this.rt.logger.warn("behaviour load failed", { err, roomId: this.roomId }),
+      log: (msg, fields) => this.rt.logger.info(msg, { ...fields, roomId: this.roomId }),
       api: {
         now: () => Date.now(),
         broadcast: (type, payload) => this.broadcast(type, payload),
@@ -1173,7 +1174,12 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   private onInteract(seat: Seat, msg: { targetId: string; action: string; seq: number }): void {
     // Only the user's playing seat interacts; reach / cooldown / ownership are validated by gameplay
     // (targets may be authored entities or round-scoped runtime objects such as replacement chests).
-    if (this.primarySeat(seat.userId) !== seat) return;
+    if (this.primarySeat(seat.userId) !== seat) {
+      // A second tab / stale connection of the same user: its E press is ignored, so say so.
+      this.rt.logger.info("interact refused", { userId: seat.userId, targetId: msg.targetId, reason: "notPrimarySeat", roomId: this.roomId });
+      seat.client.send("server.notice", { code: "refused", message: "You're playing in another tab or window." });
+      return;
+    }
     // Observe-only roles (spectators) never claim pickups / chests / mounts (role checked NOW).
     if (!can(seat.role, "play")) {
       seat.client.send("server.notice", { code: "refused", message: "Spectators can watch but not interact." });

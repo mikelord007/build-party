@@ -602,13 +602,21 @@ export class GameplayClient {
   /** E / Use: act on the current prompt. Returns the prompt text, or null when nothing is in reach. */
   interact(): string | null {
     const t = this.target;
-    if (!t || this.state.get().passive) return null;
+    if (!t) return null;
+    if (this.state.get().passive) {
+      // Another tab of mine controls the player: say so instead of ignoring E.
+      toast("You're playing in another tab or window.");
+      return null;
+    }
     if (t.prompt.disabled) {
       toast(t.prompt.text);
       this.emit({ type: "sound", name: "error", position: null, volume: 0.5 });
       return t.prompt.text;
     }
-    this.sendInteract(t.it.id, t.prompt.action);
+    if (!this.sendInteract(t.it.id, t.prompt.action)) {
+      toast("Not connected right now. Try again in a moment.");
+      this.emit({ type: "sound", name: "error", position: null, volume: 0.5 });
+    }
     return t.prompt.text;
   }
 
