@@ -18,7 +18,7 @@ import type { WorldCreateStep } from "@buildparty/protocol";
 const HomeLook = lazy(() => import("./HomeLook"));
 
 /** Headline words, typed in turn; "play" first so the page reads right before any animation. */
-const HEADLINE_WORDS = ["play", "build", "explore", "imagine", "race"] as const;
+const HEADLINE_WORDS = ["play?", "build?", "explore?", "imagine?", "race?"] as const;
 
 // Review P2-10: each icon matches its idea (by setting, else by game mode; see ideas.ts).
 const IDEA_ICONS: Record<IdeaIcon, (typeof Icon)[keyof typeof Icon]> = {
@@ -230,7 +230,7 @@ export function Home() {
               What do you want to{" "}
               <span className="typewriter">
                 {headWord}
-                {!reducedMotion && <span className="typewriter__caret" />}?
+                {!reducedMotion && <span className="typewriter__caret" />}
               </span>
             </span>
           </h1>
@@ -295,7 +295,7 @@ export function Home() {
                   <li key={ex.text}>
                     <button type="button" className="example" aria-pressed={on} onClick={() => useExample(ex.text)} data-testid="home-idea" data-mode={ex.mode}>
                       <I size={20} />
-                      <span className="example__text">{ex.text}</span>
+                      <span className="example__text" title={ex.text}>{ex.text}</span>
                       <span className="example__hint">{on ? "In the box" : "Use this"}</span>
                     </button>
                   </li>

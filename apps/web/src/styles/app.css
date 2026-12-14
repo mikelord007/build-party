@@ -719,13 +719,14 @@ hr {
   text-shadow: var(--text-shadow-world);
   margin-bottom: var(--space-6);
 }
-/* Headline typewriter: the box reserves the longest word ("imagine?") so the centred line never
-   reflows or shifts as letters come and go; the word sits left-aligned inside it. */
+/* Headline typewriter: the typed word (with its question mark) sits on its own centred line of
+   fixed height, so nothing below moves as letters come and go. */
 .typewriter {
-  display: inline-block;
-  min-width: 8.6ch;
-  text-align: left;
+  display: block;
+  text-align: center;
   white-space: nowrap;
+  min-height: 1.15em;
+  line-height: 1.15;
 }
 .typewriter__caret {
   display: inline-block;
@@ -3629,4 +3630,24 @@ button.account {
   display: grid;
   gap: var(--space-2);
   max-width: 68ch;
+}
+
+/* Idea cards share one height: a single line on wide screens (ellipsis as a safety net; picks are
+   kept short enough to fit), exactly two lines' worth of space on narrow ones. */
+.example__text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 720px) {
+  .example__text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    min-height: calc(2 * 1.4em);
+    line-height: 1.4;
+  }
 }

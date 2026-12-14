@@ -31,6 +31,8 @@ export type Rng = () => number;
 /** Prompts are kept to the voice and length of a line a person would type. */
 export const IDEA_MIN_LENGTH = 60;
 export const IDEA_MAX_LENGTH = 110;
+/** Ideas shown on Home are kept short enough to sit on one line of a card. */
+export const IDEA_PICK_MAX_LENGTH = 88;
 
 interface Setting {
   id: string;
@@ -391,7 +393,7 @@ export function pickIdeas(count = 4, rng: Rng = cryptoRng, exclude: ReadonlySet<
     const fits = SETTINGS.filter((s) => m.ok(s) && !settings.has(s.id));
     const fresh = fits.filter((s) => !themes.has(s.theme));
     for (const s of shuffled(fresh.length ? fresh : fits, rng)) {
-      const options = PATTERNS.map((p) => p(s, m).map((t) => make(t, s, m)).filter((i) => fitsLength(i.text) && !exclude.has(i.text) && !out.some((o) => o.text === i.text))).filter((l) => l.length > 0);
+      const options = PATTERNS.map((p) => p(s, m).map((t) => make(t, s, m)).filter((i) => fitsLength(i.text) && i.text.length <= IDEA_PICK_MAX_LENGTH && !exclude.has(i.text) && !out.some((o) => o.text === i.text))).filter((l) => l.length > 0);
       if (!options.length) continue;
       const idea = pickOne(pickOne(options, rng), rng);
       // Keep the four icons apart too: a repeated setting icon falls back to the mode's own.
