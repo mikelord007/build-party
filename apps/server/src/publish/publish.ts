@@ -122,17 +122,17 @@ export async function publishRelease(db: Db, s: WorldServices, limits: Branching
   if (body.revision === undefined) {
     pinned = await withHost(s, world.id, branchId, async (h) => {
       const head = h.service.head;
-      if (!head.revisionId || !head.manifestHash) throw new ApiError(409, "conflict", "This world has no committed revision yet.");
+      if (!head.revisionId || !head.manifestHash) throw new ApiError(409, "conflict", "This world has no saved version yet.");
       return { revision: head.revision, revisionId: head.revisionId, manifestHash: head.manifestHash };
     });
   } else {
     const r = await db.query<{ id: string; h: string }>(`SELECT id, manifest_hash AS h FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [world.id, branchId, body.revision]);
-    if (!r.rows[0]) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+    if (!r.rows[0]) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
     pinned = { revision: body.revision, revisionId: r.rows[0].id, manifestHash: r.rows[0].h };
   }
   const disk = s.storage.open(world.storageDiskId);
   const { manifest: draft, manifestHash } = await disk.readRevision(pinned.revisionId);
-  if (manifestHash !== pinned.manifestHash) throw new ApiError(500, "integrityError", "Stored revision does not match its recorded hash.");
+  if (manifestHash !== pinned.manifestHash) throw new ApiError(500, "integrityError", "The stored version does not match its recorded hash.");
   lap("pin", t0);
 
   // 2. Scrub.
@@ -152,7 +152,7 @@ export async function publishRelease(db: Db, s: WorldServices, limits: Branching
     const th = await db.query<{ h: string | null }>(`SELECT thumbnail_hash AS h FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [world.id, branchId, pinned.revision]);
     thumbnail = th.rows[0]?.h ?? null;
   }
-  if (thumbnail && !(await disk.hasBlob(thumbnail, "preview"))) throw new ApiError(400, "invalidRequest", "Unknown thumbnail (upload it to a revision first).");
+  if (thumbnail && !(await disk.hasBlob(thumbnail, "preview"))) throw new ApiError(400, "invalidRequest", "Unknown thumbnail (upload it to a version first).");
   const owner = await db.query<{ n: string }>(`SELECT display_name AS n FROM users WHERE id = $1`, [world.ownerId]);
   const ownerName = owner.rows[0]?.n ?? "Someone";
   const creators: ReleaseManifest["creators"] = [{ displayName: ownerName.slice(0, 40), role: "owner" }];

@@ -86,6 +86,27 @@ describe("permission matrix on real routes", () => {
     expect((await as(s.baseUrl, t.builder).get(`/api/worlds/${t.worldId}`)).status).toBe(404);
   });
 
+  it("restoring a past revision is owner-only (restoreOwnerOnly); builders keep save/visit", async () => {
+    expect(roleCan("owner", "restoreRevision")).toBe(true);
+    for (const role of ["builder", "player", "spectator"] as const) expect(roleCan(role, "restoreRevision")).toBe(false);
+    // Builders can still edit (and therefore save / fork) and observe (visit history).
+    expect(roleCan("builder", "edit")).toBe(true);
+    expect(roleCan("builder", "observe")).toBe(true);
+    const path = `/api/worlds/${w.worldId}/branches/main/revisions/1/restore`;
+    for (const who of ["builder", "player", "spectator"] as const) {
+      const r = await as(s.baseUrl, w[who]).post(path, {});
+      expect(r.status, who).toBe(403);
+      expect(r.body.error.code, who).toBe("restoreOwnerOnly");
+    }
+    expect((await as(s.baseUrl, w.stranger).post(path, {})).status).toBe(404);
+    // The owner passes authorization (this API-only server keeps no history, hence revisionNotFound).
+    const own = await as(s.baseUrl, w.owner).post(path, {});
+    expect(own.status).toBe(404);
+    expect(own.body.error.code).toBe("revisionNotFound");
+    // Builders can still read history.
+    expect((await as(s.baseUrl, w.builder).get(`/api/worlds/${w.worldId}/branches/main/revisions`)).status).toBe(200);
+  });
+
   it("members can leave; owners cannot", async () => {
     const t = await worldWithRoles(s.baseUrl);
     expect((await as(s.baseUrl, t.player).post(`/api/worlds/${t.worldId}/leave`)).status).toBe(204);

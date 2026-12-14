@@ -63,10 +63,10 @@ async function resolveSource(db: Db, s: WorldServices, userId: string, src: Impo
   const branchId = src.branchId ?? access.world.defaultBranchId;
   const r = await db.query<{ id: string; manifestHash: string }>(`SELECT id, manifest_hash AS "manifestHash" FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [src.worldId, branchId, src.revision]);
   const row = r.rows[0];
-  if (!row) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+  if (!row) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
   const disk = s.storage.open(access.world.storageDiskId);
   const { manifest, manifestHash } = await disk.readRevision(row.id);
-  if (manifestHash !== row.manifestHash) throw new ApiError(500, "integrityError", "Stored revision does not match its recorded hash.");
+  if (manifestHash !== row.manifestHash) throw new ApiError(500, "integrityError", "The stored version does not match its recorded hash.");
   const { state } = await loadWorldState(disk, manifest);
   const owner = await db.query<{ n: string }>(`SELECT display_name AS n FROM users WHERE id = $1`, [access.world.ownerId]);
   return { worldId: src.worldId, branchId, revision: src.revision, revisionId: row.id, releaseId: null, title: access.world.title, creatorName: owner.rows[0]?.n ?? null, disk, manifest, state };
@@ -384,7 +384,7 @@ export async function startImport(db: Db, s: WorldServices, limits: BranchingLim
   return (await getImport(db, input.world.id, importId))!;
 }
 
-async function applyPlanned(db: Db, s: WorldServices, world: WorldRow, branchId: string, actor: { userId: string; role: Role }, importId: string, adds: EntityContent[], assets: CommitAsset[], source: { worldId: string; title: string; creatorName: string | null }): Promise<void> {
+async function applyPlanned(db: Db, s: WorldServices, world: WorldRow, branchId: string, actor: { userId: string; role: Role }, importId: string, adds: EntityContent[], assets: CommitAsset[], source: Pick<SourceView, "worldId" | "branchId" | "revision" | "releaseId" | "title" | "creatorName">): Promise<void> {
   const root = adds.find((a) => a.parent === null);
   const r = await commitAdds(s, world, branchId, actor, {
     importId,
@@ -395,7 +395,40 @@ async function applyPlanned(db: Db, s: WorldServices, world: WorldRow, branchId:
     requireClear: true,
   });
   if (r.overlaps.length) throw new ApiError(409, "conflict", "The target area is not clear.", { overlaps: r.overlaps, importId });
-  await db.query(`UPDATE imports SET status = 'applied', applied_revision = $2, operation_id = $3, updated_at = now() WHERE id = $1`, [importId, r.revision, r.operationId]);
+  await db.tx(async (c) => {
+    await c.query(`UPDATE imports SET status = 'applied', applied_revision = $2, operation_id = $3, updated_at = now() WHERE id = $1`, [importId, r.revision, r.operationId]);
+    // Per-entity attribution (GET /api/worlds/:worldId/imports): every entity this import added.
+    await c.query(
+      `INSERT INTO entity_imports (world_id, branch_id, entity_id, import_id, source_world_id, source_branch_id, source_revision, source_release_id, source_title, imported_by, applied_revision)
+       SELECT $1, $2, e, $4, $5, $6, $7, $8, $9, $10, $11 FROM unnest($3::text[]) AS e
+       ON CONFLICT DO NOTHING`,
+      [world.id, branchId, adds.map((a) => a.id), importId, source.worldId, source.branchId, source.revision, source.releaseId, source.title.slice(0, 80), actor.userId, r.revision],
+    );
+  });
+}
+
+export interface EntityImportRow {
+  entityId: string;
+  importId: string;
+  sourceWorldId: string;
+  sourceReleaseId: string | null;
+  sourceTitle: string;
+  sourceRevision: number;
+  importedBy: string | null;
+  importedByName: string | null;
+  at: Date;
+}
+
+/** Per-entity import attribution of a branch, newest first. */
+export async function listEntityImports(db: Db, worldId: string, branchId: string, limit = 2000): Promise<EntityImportRow[]> {
+  const r = await db.query<EntityImportRow>(
+    `SELECT ei.entity_id AS "entityId", ei.import_id AS "importId", ei.source_world_id AS "sourceWorldId", ei.source_release_id AS "sourceReleaseId",
+            ei.source_title AS "sourceTitle", ei.source_revision AS "sourceRevision", ei.imported_by AS "importedBy", u.display_name AS "importedByName", ei.created_at AS at
+     FROM entity_imports ei LEFT JOIN users u ON u.id = ei.imported_by
+     WHERE ei.world_id = $1 AND ei.branch_id = $2 ORDER BY ei.created_at DESC, ei.entity_id LIMIT $3`,
+    [worldId, branchId, limit],
+  );
+  return r.rows;
 }
 
 /** Apply a previewed import (recomputes dependency bytes from the source; re-checks the area). */
@@ -439,6 +472,9 @@ export async function revertImport(db: Db, s: WorldServices, input: { world: Wor
     const [r] = await host.commit([proposal]);
     if (!r || (r.status !== "committed" && r.status !== "duplicate")) throw new ApiError(409, "conflict", "The imported objects could not be removed.", { status: r?.status });
   });
-  await db.query(`UPDATE imports SET status = 'reverted', revert_operation_id = $2, updated_at = now() WHERE id = $1`, [input.row.id, operationId]);
+  await db.tx(async (c) => {
+    await c.query(`UPDATE imports SET status = 'reverted', revert_operation_id = $2, updated_at = now() WHERE id = $1`, [input.row.id, operationId]);
+    await c.query(`DELETE FROM entity_imports WHERE import_id = $1`, [input.row.id]);
+  });
   return (await getImport(db, input.world.id, input.row.id))!;
 }

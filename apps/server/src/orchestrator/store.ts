@@ -4,7 +4,7 @@
  * (chat_messages scope private_agent), agent_memory, and the agent-aware job claim.
  */
 import { randomBytes } from "node:crypto";
-import type { JobRecord } from "@buildparty/protocol";
+import type { DisplacedAvatar, JobRecord, JobResultBounds } from "@buildparty/protocol";
 import type { Db, Queryable } from "../db/db.js";
 import type { LeasedJob } from "../db/repos/jobs.js";
 import type { Plan } from "./plan.js";
@@ -39,7 +39,12 @@ export interface PlanMeta {
   requestIds: string[];
   fastPath: boolean;
   contextTokens: number;
-  repairs: Array<{ stepId: string; code: string; action: string; reason: string; ms: number }>;
+  /**
+   * Repair turns. `target` = the step the repair re-ran; `outcome`: `pending` until the re-run
+   * finishes, `succeeded` when it did, `failed` for aborts and for every repair of a failed job,
+   * `skipped` when the step was skipped. Older rows have neither field.
+   */
+  repairs: Array<{ stepId: string; code: string; action: string; reason: string; ms: number; target?: string; outcome?: "pending" | "succeeded" | "failed" | "skipped" }>;
   /** Repair turns, kept apart from the planning numbers above. */
   repairTurns?: { count: number; models: string[]; latencyMs: number; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; requests: number } };
 }
@@ -74,7 +79,8 @@ export interface AgentJobState {
   checkpoint: Checkpoint;
   clarification: { question: string; askedAt: number; answer: string | null; answeredAt: number | null; candidates?: Array<{ id: string; label: string; position: [number, number, number] }> } | null;
   preview: { operationIds: string[]; ghostIds: string[]; rootIds: string[]; affected: Array<{ id: string; name: string }>; bounds: { min: number[]; max: number[] } | null } | null;
-  result: { roots: string[]; inverse: unknown[]; summary: string; notes: string[]; revision: number | null } | null;
+  /** `bounds`: world bounds of the result (P0-02 framing); absent on older rows. */
+  result: { roots: string[]; inverse: unknown[]; summary: string; notes: string[]; revision: number | null; bounds?: JobResultBounds | null; displaced?: DisplacedAvatar[] } | null;
   publicLabel: string;
   waitingOn: string | null;
   resumable: boolean;

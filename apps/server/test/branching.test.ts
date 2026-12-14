@@ -13,6 +13,7 @@ import { verifyRevisionGraph } from "../src/commit/graph.js";
 import { parseDiskLocator } from "../src/storage/disk-storage.js";
 import { loadReleaseContent } from "../src/publish/loader.js";
 import { loadWorldState, worldStateHash } from "../src/world/codec.js";
+import { ReleaseStateResponse, WorldImportsResponse } from "@buildparty/protocol";
 import { type Guest } from "./helpers.js";
 import { as, box, newGuest, proposal, startWorldServer, type WorldTestServer, wrapRoom } from "./world-helpers.js";
 
@@ -126,6 +127,12 @@ describe("branching (local provider)", () => {
     expect((await fetch(`${s.baseUrl}${url}`, { headers: { authorization: `Bearer ${stranger.token}` } })).status).toBe(404);
     const hist = await as(s.baseUrl, owner).get(`/api/worlds/${worldId}/branches/main/revisions`);
     expect(hist.body.revisions[0].thumbnail.url).toBe(url);
+    // Additive: how each revision was made (these commits are manual => human).
+    expect(hist.body.revisions[0]).toMatchObject({ via: "human", author: { userId: owner.userId, via: "human" } });
+    // World summaries carry the newest thumbnail and live occupancy.
+    const mine = await as(s.baseUrl, owner).get("/api/worlds");
+    const summary = mine.body.worlds.find((w: { worldId: string }) => w.worldId === worldId);
+    expect(summary).toMatchObject({ thumbnail: { url }, currentPlayers: 0 });
   });
 
   it("fork: storage branch, verified base, parent byte-identical after child edits", async () => {
@@ -212,6 +219,16 @@ describe("branching (local provider)", () => {
     const { manifest } = await host.service.disk.readRevision(host.service.head.revisionId!);
     await s.world.services.registry.release(host);
     expect(manifest.attribution.some((a) => a.worldId === forkId && a.authorName === "Ana")).toBe(true);
+    // Per-entity attribution, persisted at import time.
+    const attr = await as(s.baseUrl, owner).get(`/api/worlds/${worldId}/imports`);
+    expect(attr.status).toBe(200);
+    expect(attr.body.branchId).toBe("main");
+    expect(attr.body.imports.map((x: { entityId: string }) => x.entityId).sort()).toEqual(Object.values(imp.idMap as Record<string, string>).sort());
+    for (const x of attr.body.imports) {
+      expect(x).toMatchObject({ importId: imp.importId, sourceWorldId: forkId, sourceReleaseId: null, sourceTitle: "Castle Island (fork)", sourceRevision: src.head.revision, importedBy: { userId: owner.userId, displayName: "Ana" } });
+      expect(Number.isNaN(Date.parse(x.at))).toBe(false);
+    }
+    expect((await as(s.baseUrl, stranger).get(`/api/worlds/${worldId}/imports`)).status).toBe(404);
     // Stranger cannot import from a private world (404).
     expect((await as(s.baseUrl, stranger).post(`/api/worlds/${worldId}/import`, { source: { worldId: forkId, revision: child.head.revision }, entityIds: ["tower"], target: { position: [0, 0, 0] } })).status).toBe(404);
     // Revert removes it again.
@@ -220,9 +237,11 @@ describe("branching (local provider)", () => {
     const reverted = await stateOf(s, worldId);
     expect(reverted.state.entities[imp.idMap.tower]).toBeUndefined();
     expect(Object.keys(reverted.state.entities).sort()).toEqual(Object.keys(parentBefore.state.entities).sort());
+    expect((await as(s.baseUrl, owner).get(`/api/worlds/${worldId}/imports`)).body.imports).toEqual([]);
   });
 
   let releaseId: string;
+  let remixWorldId: string;
 
   it("publish refuses private text copied into the world, then pins a scrubbed release", async () => {
     // A private note copied into an object name: the byte scan refuses the publication.
@@ -263,6 +282,33 @@ describe("branching (local provider)", () => {
     expect(st.state.entities.tower).toBeDefined();
   });
 
+  it("asset gateway serves blobs of a past revision with ?revision=N (same access as the world)", async () => {
+    const disk = s.world.services.storage.open(await diskOf(s, worldId));
+    const head = await stateOf(s, worldId);
+    const headManifest = (await disk.readRevision(head.head.revisionId!)).manifest;
+    const headHashes = new Set(headManifest.snapshots.entities.map((c) => c.hash));
+    const revs = await s.db.query<{ number: number; id: string }>(`SELECT number, id FROM revisions WHERE world_id = $1 AND branch_id = 'main' ORDER BY number`, [worldId]);
+    let found: { n: number; hash: string } | null = null;
+    for (const r of revs.rows) {
+      const m = (await disk.readRevision(r.id)).manifest;
+      const h = m.snapshots.entities.map((c) => c.hash).find((x) => !headHashes.has(x));
+      if (h) {
+        found = { n: r.number, hash: h };
+        break;
+      }
+    }
+    expect(found).not.toBeNull();
+    const url = `${s.baseUrl}/api/assets/${worldId}/main/snapshot/${found!.hash}`;
+    const auth = (g: Guest) => ({ headers: { authorization: `Bearer ${g.token}` } });
+    expect((await fetch(url, auth(owner))).status).toBe(404); // not in the head
+    const ok = await fetch(`${url}?revision=${found!.n}`, auth(owner));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("cache-control")).toContain("private");
+    expect((await fetch(`${url}?revision=${found!.n}`, auth(stranger))).status).toBe(404);
+    expect((await fetch(`${url}?revision=9999`, auth(owner))).status).toBe(404);
+    expect((await fetch(`${url}?revision=abc`, auth(owner))).status).toBe(404);
+  });
+
   it("stranger: plays (separate parties), remixes into a NEW disk, sees redacted lineage, cannot edit or read private data", async () => {
     // Private data: 404 everywhere.
     for (const p of [`/api/worlds/${worldId}`, `/api/worlds/${worldId}/saves`, `/api/worlds/${worldId}/lineage`, `/api/worlds/${worldId}/behind/branching`, `/api/worlds/${worldId}/branches/main/revisions`, `/api/worlds/${forkId}/lineage`]) {
@@ -274,6 +320,19 @@ describe("branching (local provider)", () => {
     const g = await as(s.baseUrl, stranger).get("/api/gallery?limit=10");
     expect(g.status).toBe(200);
     expect(g.body.cards.map((c: { releaseId: string }) => c.releaseId)).toContain(releaseId);
+    expect(g.body.cards.find((c: { releaseId: string }) => c.releaseId === releaseId)).toMatchObject({ remixCount: 0, remixedFrom: null, remixAllowed: true });
+    // Signed out: the gallery still works (public releases only).
+    const anon = await as(s.baseUrl, null).get("/api/gallery?limit=10");
+    expect(anon.status).toBe(200);
+    expect(anon.body.cards.map((c: { releaseId: string }) => c.releaseId)).toContain(releaseId);
+    // Read-only release state (scrubbed), with remixAllowed.
+    const rs = await as(s.baseUrl, stranger).get(`/api/releases/${releaseId}/state`);
+    expect(rs.status).toBe(200);
+    expect(ReleaseStateResponse.safeParse(rs.body).success).toBe(true);
+    expect(rs.body).toMatchObject({ releaseId, readOnly: true, remixAllowed: true, canImport: true, scrubbed: true });
+    expect(rs.body.state.entities.tower.name).toMatch(/^Tower of anon-/);
+    expect(rs.body.state.entities["draft-later"]).toBeUndefined();
+    expect((await as(s.baseUrl, null).get(`/api/releases/${releaseId}/state`)).status).toBe(401);
     // Play: two separate parties; play role; edits rejected.
     const t1 = await as(s.baseUrl, stranger).post(`/api/releases/${releaseId}/room-ticket`, { partyId: "party-one" });
     const t2 = await as(s.baseUrl, owner).post(`/api/releases/${releaseId}/room-ticket`, { partyId: "party-two" });
@@ -319,6 +378,17 @@ describe("branching (local provider)", () => {
     // Remixer can edit their copy; the source is unchanged.
     await commit(s, rm.body.worldId, stranger.userId, [{ op: "delete", id: "tower", cascade: true }]);
     expect((await stateOf(s, worldId)).state.entities.tower).toBeDefined();
+    // Gallery card counts the remix.
+    const g2 = await as(s.baseUrl, stranger).get("/api/gallery?limit=10");
+    expect(g2.body.cards.find((c: { releaseId: string }) => c.releaseId === releaseId).remixCount).toBe(1);
+    // Import from the release into the remix: attribution hides the private source world id.
+    const ir = await as(s.baseUrl, stranger).post(`/api/worlds/${rm.body.worldId}/import`, { source: { releaseId }, entityIds: ["tower"], target: { position: [-30, 0, -30] } });
+    expect(ir.status).toBe(201);
+    remixWorldId = rm.body.worldId;
+    const ia = await as(s.baseUrl, stranger).get(`/api/worlds/${rm.body.worldId}/imports`);
+    expect(WorldImportsResponse.safeParse(ia.body).success).toBe(true);
+    expect(ia.body.imports.length).toBe(2);
+    expect(ia.body.imports[0]).toMatchObject({ sourceWorldId: null, sourceReleaseId: releaseId, sourceTitle: "Castle Island", importedBy: { userId: stranger.userId } });
     // Lineage from the remixer's side: the private source is shown only through its public release.
     const lin = await as(s.baseUrl, stranger).get(`/api/worlds/${rm.body.worldId}/lineage`);
     expect(lin.status).toBe(200);
@@ -326,17 +396,23 @@ describe("branching (local provider)", () => {
     expect(root.worldId).toBeNull();
     expect(root.redacted).toBe(false);
     expect(root.releases.map((x: { releaseId: string }) => x.releaseId)).toContain(releaseId);
+    expect(root.releases.find((x: { releaseId: string }) => x.releaseId === releaseId).remixAllowed).toBe(true);
+    expect(Number.isNaN(Date.parse(root.createdAt))).toBe(false);
     // The owner's private forks are redacted placeholders (no id, no title).
     const forks = root.children.filter((c: { redacted: boolean }) => c.redacted);
     expect(forks.length).toBeGreaterThanOrEqual(1);
     for (const f of forks) {
-      expect(f).toMatchObject({ worldId: null, title: "Private world", creatorName: null });
+      expect(f).toMatchObject({ worldId: null, title: "Private world", creatorName: null, createdAt: null });
       expect(f.from.revisionId).toBeNull();
       expect(f.from.checkpointId).toBeNull();
     }
     const mine = root.children.find((c: { worldId: string | null }) => c.worldId === rm.body.worldId);
     expect(mine).toMatchObject({ kind: "remix", current: true });
     expect(mine.from.releaseId).toBe(releaseId);
+    expect(typeof mine.createdAt).toBe("string");
+    // The remix's own card in "remixed from" terms (signed in: source shown through its release only).
+    const relCard = await as(s.baseUrl, owner).get(`/api/releases/${releaseId}`);
+    expect(relCard.body.release.remixCount).toBe(1);
     const serialized = JSON.stringify(lin.body);
     expect(serialized.includes(forkId)).toBe(false);
     expect(serialized.includes("Castle Island (fork)")).toBe(false);
@@ -355,6 +431,10 @@ describe("branching (local provider)", () => {
     expect((await as(s.baseUrl, other).get(`/api/releases/${releaseId}`)).status).toBe(404);
     expect((await as(s.baseUrl, other).post(`/api/releases/${releaseId}/room-ticket`, {})).status).toBe(404);
     expect((await as(s.baseUrl, other).get("/api/gallery")).body.cards.map((c: { releaseId: string }) => c.releaseId)).not.toContain(releaseId);
+    // Import attribution: the source is no longer a public release and the stranger cannot open the source world => title hidden.
+    const ia = await as(s.baseUrl, stranger).get(`/api/worlds/${remixWorldId}/imports`);
+    expect(ia.body.imports.length).toBe(2);
+    for (const x of ia.body.imports) expect(x).toMatchObject({ sourceWorldId: null, sourceReleaseId: releaseId, sourceTitle: null });
   });
 
   it("behind the world: branch provenance, ancestry, saves", async () => {
@@ -365,5 +445,25 @@ describe("branching (local provider)", () => {
     expect(r.body.ancestry[0]).toMatchObject({ kind: "fork", worldId, sourceCheckpointId: saveId, redacted: false });
     const b = await as(s.baseUrl, owner).get(`/api/worlds/${worldId}/behind`);
     expect(b.body.branching.url).toContain("/behind/branching");
+    expect(b.body.storage.modeLabel).toBe("Saved on this server's disk (local dev mode)");
+  });
+
+  it("revision via: agent operations read as via=agent", async () => {
+    const host = await s.world.services.registry.acquire(worldId, "main");
+    try {
+      await host.service.drain();
+      const p = { ...proposal(worldId, host.service.head.revision, [{ op: "add", entity: box("agent-made", [30, 10, 30]) }], { label: "agent edit" }), actor: { userId: owner.userId, role: "owner", via: "agent" } };
+      const [r] = await host.commit([p as never]);
+      expect(r?.status).toBe("committed");
+    } finally {
+      await s.world.services.registry.release(host);
+    }
+    const hist = await as(s.baseUrl, owner).get(`/api/worlds/${worldId}/branches/main/revisions?limit=2`);
+    expect(hist.body.revisions[0]).toMatchObject({ label: "agent edit", via: "agent", author: { via: "agent" } });
+    expect(hist.body.revisions[1].via).toBe("human");
+    // Human-readable labels say "version" (JSON field names unchanged).
+    const all = await as(s.baseUrl, owner).get(`/api/worlds/${forkId}/branches/main/revisions?limit=100`);
+    expect(all.body.revisions.some((r: { label: string }) => /^Forked from ".*" at version \d+$/.test(r.label))).toBe(true);
+    await commit(s, worldId, owner.userId, [{ op: "delete", id: "agent-made" }]);
   });
 });

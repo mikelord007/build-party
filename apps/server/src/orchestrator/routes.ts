@@ -32,9 +32,42 @@ const DecisionBody = z.strictObject({ decision: z.enum(["apply", "adjust", "canc
 const AnswerBody = z.strictObject({ answer: z.string().trim().min(1).max(2000) });
 const ListQuery = z.strictObject({ mine: z.enum(["0", "1"]).optional(), limit: z.coerce.number().int().min(1).max(100).optional(), branchId: Id.optional() });
 
+/** Alternatives set a job's `requestAlternatives` step started, if any. */
+export function alternativesSetOf(st: AgentJobState | null): string | null {
+  for (const c of Object.values(st?.checkpoint?.steps ?? {})) {
+    const chk = c.output.check;
+    const id = chk?.test === "alternatives" && chk.reason === "started" ? chk.metrics["setId"] : undefined;
+    if (typeof id === "string") return id;
+  }
+  return null;
+}
+
+/** Current status of alternatives sets by id (absent ids: unknown). */
+export async function alternativeSetStatuses(db: AppContext["db"], ids: string[]): Promise<Map<string, string>> {
+  const want = [...new Set(ids)];
+  if (want.length === 0) return new Map();
+  const r = await db.query<{ id: string; status: string }>(`SELECT id, status FROM alternative_sets WHERE id = ANY($1)`, [want]).catch(() => ({ rows: [] as Array<{ id: string; status: string }> }));
+  return new Map(r.rows.map((x) => [x.id, x.status]));
+}
+
+/**
+ * Additive choice state (review P1-14): a job that applied its build but still has an open set of
+ * alternatives is `awaitingChoice` until one is chosen or the set is discarded / failed. `status`
+ * stays "applied" (old parsers keep working).
+ */
+function choiceView(job: JobRecord, st: AgentJobState | null, sets?: ReadonlyMap<string, string>) {
+  const setId = alternativesSetOf(st);
+  if (!setId) return { awaitingChoice: false, alternatives: null };
+  const status = sets?.get(setId) ?? null;
+  const open = status === null ? true : status === "running" || status === "ready";
+  return { awaitingChoice: job.status === "applied" && open, alternatives: { setId, status } };
+}
+
 /** What anyone in the world may see about a job: never the prompt, selection or model-written text. */
-export function publicJobView(job: JobRecord, st: AgentJobState | null) {
+export function publicJobView(job: JobRecord, st: AgentJobState | null, sets?: ReadonlyMap<string, string>) {
   return {
+    // The set id is the creator's business (sets are creator-only); everyone may see the state.
+    awaitingChoice: choiceView(job, st, sets).awaitingChoice,
     jobId: job.jobId,
     creatorId: job.creatorId,
     worldId: job.worldId,
@@ -51,10 +84,11 @@ export function publicJobView(job: JobRecord, st: AgentJobState | null) {
 }
 
 /** The creator's own view: everything except hidden reasoning (which is never stored). */
-export function ownJobView(job: JobRecord, st: AgentJobState | null) {
+export function ownJobView(job: JobRecord, st: AgentJobState | null, sets?: ReadonlyMap<string, string>) {
   const meta = st?.planMeta ?? null;
   return {
-    ...publicJobView(job, st),
+    ...publicJobView(job, st, sets),
+    alternatives: choiceView(job, st, sets).alternatives,
     prompt: job.prompt,
     selection: job.selection,
     baseRevision: job.baseRevision,
@@ -78,7 +112,7 @@ export function ownJobView(job: JobRecord, st: AgentJobState | null) {
       : null,
     clarification: st?.clarification ? { question: st.clarification.question, answer: st.clarification.answer, candidates: st.clarification.candidates ?? [] } : null,
     preview: st?.preview ?? null,
-    result: st?.result ? { roots: st.result.roots, notes: st.result.notes, summary: st.result.summary, revision: st.result.revision, firstVisibleMs: (st.result as unknown as { firstVisibleMs?: number }).firstVisibleMs ?? null } : null,
+    result: st?.result ? { roots: st.result.roots, notes: st.result.notes, summary: st.result.summary, revision: st.result.revision, firstVisibleMs: (st.result as unknown as { firstVisibleMs?: number }).firstVisibleMs ?? null, bounds: st.result.bounds ?? null, displaced: st.result.displaced ?? [] } : null,
     planner: meta
       ? { source: meta.source, provider: meta.provider, model: meta.model, latencyMs: meta.latencyMs, firstTokenMs: meta.firstTokenMs, toolRounds: meta.toolRounds, toolCalls: meta.toolCalls.length, usage: meta.usage, fastPath: meta.fastPath, contextTokens: meta.contextTokens, repairs: meta.repairs, repairTurns: meta.repairTurns ?? null }
       : null,
@@ -165,7 +199,8 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
       const s = await getAgentState(db, id);
       if (s) states.set(id, s);
     }
-    res.json({ jobs: rows.rows.map(({ record }) => (record.creatorId === a.user.id ? ownJobView(record, states.get(record.jobId) ?? null) : publicJobView(record, states.get(record.jobId) ?? null))) });
+    const sets = await alternativeSetStatuses(db, [...states.values()].map((x) => alternativesSetOf(x)).filter((x): x is string => !!x));
+    res.json({ jobs: rows.rows.map(({ record }) => (record.creatorId === a.user.id ? ownJobView(record, states.get(record.jobId) ?? null, sets) : publicJobView(record, states.get(record.jobId) ?? null, sets))) });
   });
 
   r.get("/worlds/:worldId/jobs/:jobId", requireAuth, authorize(db, "observe"), async (req, res) => {
@@ -175,13 +210,15 @@ export function agentRoutes(ctx: AppContext, orc: AgentOrchestrator): Router {
     const job = Id.safeParse(jobId).success ? await getJob(db, jobId) : null;
     if (!job || job.worldId !== world.id) throw new ApiError(404, "notFound", "That job does not exist.");
     const st = await getAgentState(db, jobId);
+    const setId = alternativesSetOf(st);
+    const sets = await alternativeSetStatuses(db, setId ? [setId] : []);
     if (job.creatorId !== a.user.id) {
-      res.json({ job: publicJobView(job, st) });
+      res.json({ job: publicJobView(job, st, sets) });
       return;
     }
     // Work step labels survive a refresh: persisted when a step's label changes.
     const workLabels = (await listWorkLabels(db, jobId)).map(({ stepId, label, at }) => ({ stepId, label, at }));
-    res.json({ job: { ...ownJobView(job, st), workLabels } });
+    res.json({ job: { ...ownJobView(job, st, sets), workLabels } });
   });
 
   r.get("/worlds/:worldId/jobs/:jobId/events", requireAuth, authorize(db, "observe"), async (req, res) => {

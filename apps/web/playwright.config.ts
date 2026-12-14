@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
@@ -8,7 +8,22 @@ import { freePortSync } from "./e2e/harness";
 // ephemeral port with a temp data dir, started by global setup. The env carries the port to workers.
 // Build the app first (pnpm --filter @buildparty/web run build); run through pnpm so the pinned Node is used.
 if (!process.env["BP_E2E_PORT"]) process.env["BP_E2E_PORT"] = String(freePortSync());
-if (!process.env["BP_E2E_DATA"]) process.env["BP_E2E_DATA"] = mkdtempSync(path.join(os.tmpdir(), "bp-e2e-"));
+if (!process.env["BP_E2E_DATA"]) {
+  // Created here (in the runner process; workers inherit the env var and never get here), so deleted
+  // here once the run is over: the exit hook runs after global teardown has stopped the server and its
+  // PostgreSQL. BP_E2E_KEEP_DATA=1 keeps it (server.log lives there). A dir passed in is never deleted.
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "bp-e2e-"));
+  process.env["BP_E2E_DATA"] = dataDir;
+  if (process.env["BP_E2E_KEEP_DATA"] !== "1") {
+    process.once("exit", () => {
+      try {
+        rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      } catch {
+        /* still locked: the stale temp sweep removes it later */
+      }
+    });
+  }
+}
 const baseURL = `http://127.0.0.1:${process.env["BP_E2E_PORT"]}`;
 
 // Several pages render at once in the multi-browser tests: keep background pages from being throttled.

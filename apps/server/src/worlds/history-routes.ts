@@ -30,10 +30,13 @@ interface RevisionRow {
   thumbnailHash: string | null;
   createdAt: Date;
   operationIds: string[];
+  via: "agent" | "human";
 }
 
 const REVISION_COLS = `r.number, r.id, r.manifest_hash AS "manifestHash", r.label, r.author_id AS "authorId", u.display_name AS "authorName",
-  u.avatar_colour AS "authorColour", r.thumbnail_hash AS "thumbnailHash", r.created_at AS "createdAt", r.operation_ids AS "operationIds"`;
+  u.avatar_colour AS "authorColour", r.thumbnail_hash AS "thumbnailHash", r.created_at AS "createdAt", r.operation_ids AS "operationIds",
+  COALESCE((SELECT CASE WHEN bool_or(o.result->'operation'->'actor'->>'via' = 'agent') THEN 'agent' END FROM operations o
+            WHERE o.world_id = r.world_id AND o.branch_id = r.branch_id AND o.revision_number = r.number), 'human') AS via`;
 
 function revisionDto(r: RevisionRow, worldId: string, branchId: string) {
   return {
@@ -41,7 +44,9 @@ function revisionDto(r: RevisionRow, worldId: string, branchId: string) {
     revisionId: r.id,
     manifestHash: r.manifestHash,
     label: r.label,
-    author: r.authorId ? { userId: r.authorId, displayName: r.authorName ?? "Someone", colour: r.authorColour } : null,
+    author: r.authorId ? { userId: r.authorId, displayName: r.authorName ?? "Someone", colour: r.authorColour, via: r.via } : null,
+    // Additive: also at the top level so author-less revisions (system) still say how they were made.
+    via: r.via,
     // --- branching: revision thumbnails (uploaded or rendered) are served by the branching routes.
     thumbnail: r.thumbnailHash ? { hash: r.thumbnailHash, url: `/api/worlds/${worldId}/branches/${branchId}/revisions/${r.number}/thumbnail` } : null,
     operationIds: r.operationIds,
@@ -68,10 +73,10 @@ export async function readRevisionState(
     [worldId, branchId, revision],
   );
   const row = r.rows[0];
-  if (!row) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+  if (!row) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
   const disk = s.storage.open(diskId);
   const { manifest, manifestHash } = await disk.readRevision(row.id);
-  if (manifestHash !== row.manifestHash) throw new ApiError(500, "integrityError", "Stored revision does not match its recorded hash.");
+  if (manifestHash !== row.manifestHash) throw new ApiError(500, "integrityError", "The stored version does not match its recorded hash.");
   const { state } = await loadWorldState(disk, manifest);
   return { row, state, manifest };
 }
@@ -81,7 +86,7 @@ export async function readRevisionState(
  *
  *   GET  /api/worlds/:worldId/branches/:branchId/revisions[?before=&limit=]
  *   GET  /api/worlds/:worldId/branches/:branchId/revisions/:revision
- *   POST /api/worlds/:worldId/branches/:branchId/revisions/:revision/restore  { operationId? }
+ *   POST /api/worlds/:worldId/branches/:branchId/revisions/:revision/restore  { operationId? }   owner only (403 restoreOwnerOnly)
  *   GET  /api/worlds/:worldId/behind[?branchId=]
  */
 const ACTIVE_JOB = new Set(["queued", "planning", "generating", "validating", "preview", "committing"]);
@@ -98,7 +103,7 @@ async function behindExtras(ctx: AppContext, world: Parameters<typeof behindBran
   const storage = {
     provider,
     mode: provider === "archil" ? ("archil" as const) : provider === "local" ? ("local" as const) : ("none" as const),
-    modeLabel: provider === "archil" ? "Archil cloud disk" : provider === "local" ? "Local dev mode (disk on this server, not Archil)" : "No world storage (API-only mode)",
+    modeLabel: provider === "archil" ? "Archil cloud disk" : provider === "local" ? "Saved on this server's disk (local dev mode)" : "No world storage (API-only mode)",
   };
   // Branch ancestry inside the world: this branch, the branch it was cut from, ... (exact revisions).
   const branchAncestry: Array<{ branchId: string; name: string; sourceBranchId: string | null; sourceRevision: number | null; sourceCheckpointId: string | null; headRevision: number; createdAt: string }> = [];
@@ -210,7 +215,7 @@ export function historyRoutes(ctx: AppContext): Router {
     const { world } = worldAccess(req);
     const branch = await branchOf(world.id, String(req.params.branchId));
     const n = z.coerce.number().int().min(1).safeParse(req.params.revision);
-    if (!n.success) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+    if (!n.success) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
     const { row, state, manifest } = await readRevisionState(ctx, world.id, world.storageDiskId, branch.id, n.data);
     res.json({
       ...revisionDto(row, world.id, branch.id),
@@ -221,13 +226,13 @@ export function historyRoutes(ctx: AppContext): Router {
     });
   });
 
-  r.post("/worlds/:worldId/branches/:branchId/revisions/:revision/restore", requireAuth, authorize(db, "edit"), async (req, res) => {
+  r.post("/worlds/:worldId/branches/:branchId/revisions/:revision/restore", requireAuth, authorize(db, "restoreRevision"), async (req, res) => {
     const a = auth(req);
     const { world, role } = worldAccess(req);
     const branch = await branchOf(world.id, String(req.params.branchId));
     const body = RestoreRequest.parse(req.body ?? {});
     const n = z.coerce.number().int().min(1).safeParse(req.params.revision);
-    if (!n.success) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+    if (!n.success) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
     const s = services(ctx);
     const { state: target } = await readRevisionState(ctx, world.id, world.storageDiskId, branch.id, n.data);
     let host;
@@ -254,7 +259,7 @@ export function historyRoutes(ctx: AppContext): Router {
         worldId: world.id,
         branchId: branch.id,
         baseRevision: current.revision,
-        label: `Restored revision ${n.data}`,
+        label: `Restored version ${n.data}`,
         reads: [],
         changes: c,
         ...(chunks.length > 1 ? { groupId } : {}),

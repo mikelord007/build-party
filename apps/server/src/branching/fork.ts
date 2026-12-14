@@ -201,7 +201,7 @@ export async function forkWorld(
         sourceCheckpointId: save!.id,
         storageMode: "branch",
       },
-      label: `Forked from "${source.title}" at revision ${save!.revision}`,
+      label: `Forked from "${source.title}" at version ${save!.revision}`,
       timings: t,
     }),
   );

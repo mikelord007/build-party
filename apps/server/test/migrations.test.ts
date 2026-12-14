@@ -17,9 +17,9 @@ describe("migrations", () => {
     expect(applied).toEqual(loadMigrations().map((m) => m.label));
     const tables = await t.db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY($1)`,
-      [["users", "sessions", "worlds", "world_branches", "memberships", "invites", "revisions", "operations", "outbox", "jobs", "usage_ledger", "audit_log", "releases", "lineage", "agent_memory", "chat_messages", "provider_tasks", "sandboxes", "checkpoints", "recovery_links", "user_credentials", "job_events"]],
+      [["users", "sessions", "worlds", "world_branches", "memberships", "invites", "revisions", "operations", "outbox", "jobs", "usage_ledger", "audit_log", "releases", "lineage", "agent_memory", "chat_messages", "provider_tasks", "sandboxes", "checkpoints", "recovery_links", "user_credentials", "job_events", "entity_imports"]],
     );
-    expect(tables.rows[0]!.n).toBe(22);
+    expect(tables.rows[0]!.n).toBe(23);
   });
 
   it("are idempotent", async () => {

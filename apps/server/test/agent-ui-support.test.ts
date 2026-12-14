@@ -60,7 +60,7 @@ describe("agent UI support (template jobs held, no orchestrator loop)", () => {
     expect(r.status).toBe(200);
     expect(r.body.ai).toEqual({ configured: true, provider: "fixture", mode: "fixture", label: expect.stringMatching(/fixture/i) });
     expect(r.body.provenance.ai).toMatchObject({ configured: true, mode: "fixture", fixture: true });
-    expect(r.body.provenance.storage).toMatchObject({ provider: "local", mode: "local", modeLabel: expect.stringMatching(/local dev mode.*not Archil/i) });
+    expect(r.body.provenance.storage).toMatchObject({ provider: "local", mode: "local", modeLabel: "Saved on this server's disk (local dev mode)" });
     expect(JSON.stringify(r.body)).not.toMatch(/sk-ant|apiKey|API_KEY/);
   });
 
@@ -158,7 +158,7 @@ describe("agent UI support (running fixture agent)", () => {
     // Behind the world: storage mode label, ancestry, saves, agent jobs with sandbox + artifact hashes.
     const b = await as(s.baseUrl, owner).get(`/api/worlds/${worldId}/behind`);
     expect(b.status).toBe(200);
-    expect(b.body.storage).toEqual({ provider: "local", mode: "local", modeLabel: expect.stringMatching(/local dev mode.*not Archil/i) });
+    expect(b.body.storage).toEqual({ provider: "local", mode: "local", modeLabel: "Saved on this server's disk (local dev mode)" });
     expect(b.body.branchAncestry[0]).toMatchObject({ branchId: "main", sourceBranchId: null });
     expect(Array.isArray(b.body.worldAncestry)).toBe(true);
     expect(Array.isArray(b.body.saves)).toBe(true);

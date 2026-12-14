@@ -23,13 +23,15 @@ export async function resolveWorldAccess(q: Queryable, worldId: string, userId: 
 }
 
 /** Extra server-side actions that are owner-only (beyond the protocol action list). */
-export type ServerAction = Action | "deleteWorld" | "transferOwnership" | "changeVisibility";
+export type ServerAction = Action | "deleteWorld" | "transferOwnership" | "changeVisibility" | "restoreRevision";
 
 export function roleCan(role: Role, action: ServerAction): boolean {
   switch (action) {
     case "deleteWorld":
     case "transferOwnership":
     case "changeVisibility":
+    // docs/design/experience.md §roles: only the owner restores versions (builders save and visit).
+    case "restoreRevision":
       return role === "owner";
     default:
       return can(role, action);
@@ -49,6 +51,9 @@ export function authorize(q: Queryable, action: ServerAction): RequestHandler {
       const access = await resolveWorldAccess(q, worldId, req.auth.user.id);
       if (!access) throw new ApiError(404, "worldNotFound", "This world does not exist or you do not have access to it.");
       if (!roleCan(access.role, action)) {
+        if (action === "restoreRevision") {
+          throw new ApiError(403, "restoreOwnerOnly", "Only the world owner can restore a past version. You can still visit it, save it or fork it.", { action, role: access.role });
+        }
         throw new ApiError(403, "forbidden", `Your role (${access.role}) cannot do that here.`, { action, role: access.role });
       }
       req.worldAccess = access;

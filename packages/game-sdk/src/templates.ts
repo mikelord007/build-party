@@ -36,7 +36,7 @@ export type TemplateId = (typeof TEMPLATE_IDS)[number];
 
 /** Parameter documentation per template (name: type = default — meaning). */
 export const TEMPLATE_PARAMS: Record<TemplateId, string[]> = {
-  drawbridge: ["bridge: entity — the hinged deck (procgen castle part `<castle>-drawbridge`)", "raiseTag: tag = '' — raise automatically while an entity with this tag is near (e.g. dragon)", "raiseRadius: number = 25", "durationS: number = 2.5", "closedDeg: number = -82"],
+  drawbridge: ["bridge: entity — the hinged deck, or a castle / standalone `drawbridge` prefab (its hinged deck part is used)", "raiseTag: tag = '' — raise automatically while an entity with this tag is near (e.g. dragon)", "raiseRadius: number = 25", "durationS: number = 2.5", "closedDeg: number = -82"],
   patrolCircle: ["entity: entity — the creature / NPC", "radius: number = 20", "altitude: number = 12 — above the centre", "speed: number = 8", "centre: vec3 = entity position"],
   friendlyMount: ["entity: entity", "kind: 'dragon' | 'horse' | 'kart' = dragon", "patrolRadius: number = 0 — >0 also circles when unridden", "altitude: number = 12"],
   grantFlight: ["entity: entity — shrine / lever that toggles flight for everyone", "durationS: number = 0 — 0 = until toggled off"],
@@ -94,6 +94,23 @@ function partWithTag(state: WorldState, root: string, tag: string): string | nul
   return null;
 }
 
+/**
+ * The hinged deck of a drawbridge: the entity itself or the first part under it tagged
+ * `drawbridge` that actually swings (tagged `hinged` / `kinematic`, or carrying the built-in
+ * `drawbridge` hook). The standalone library prefab's ROOT is a static frame also tagged
+ * `drawbridge`; the castle's root has no such tag. Falls back to any `drawbridge`-tagged part.
+ */
+function drawbridgeDeck(state: WorldState, root: string): string | null {
+  const stack = [root];
+  for (let g = 0; stack.length && g < 4096; g++) {
+    const id = stack.shift() as string;
+    const e = getEntity(state, id);
+    if (e && e.tags.includes("drawbridge") && (e.tags.includes("hinged") || e.tags.includes("kinematic") || e.behaviours.some((b) => b.key === "drawbridge"))) return id;
+    stack.push(...[...childrenOf(state, id)].sort());
+  }
+  return partWithTag(state, root, "drawbridge");
+}
+
 function need(state: WorldState, id: string | null | undefined, what: string, ds: Diagnostic[]): id is string {
   if (!id || !getEntity(state, id)) {
     ds.push(diag("unknownEntity", what, `entity "${id ?? ""}" does not exist`));
@@ -112,7 +129,7 @@ export function expandTemplate(id: TemplateId, params: P, state: WorldState): { 
   switch (id) {
     case "drawbridge": {
       let bridge = str(params, "bridge", "");
-      if (bridge && getEntity(state, bridge) && !getEntity(state, bridge)?.tags.includes("drawbridge")) bridge = partWithTag(state, bridge, "drawbridge") ?? bridge;
+      if (bridge && getEntity(state, bridge)) bridge = drawbridgeDeck(state, bridge) ?? bridge;
       if (!need(state, bridge, "bridge", ds)) break;
       const base = builtinDoc("drawbridge");
       const raiseTag = str(params, "raiseTag", "");

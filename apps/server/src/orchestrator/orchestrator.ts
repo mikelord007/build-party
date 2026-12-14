@@ -14,9 +14,12 @@ import {
   can,
   type JobEvent,
   type JobRecord,
+  type DisplacedAvatar,
+  type JobResultBounds,
   type JobStep,
   type Role,
   type WorldState,
+  jobResultBounds,
   worldBounds,
 } from "@buildparty/protocol";
 import { type AgentProviderBundle } from "../ai/factory.js";
@@ -35,6 +38,7 @@ import type { Logger } from "../log/logger.js";
 import type { WorldServices } from "../services.js";
 import type { BehaviourCompiler } from "./behaviour.js";
 import { buildContext, PLANNER_SYSTEM, REPAIR_SYSTEM } from "./context.js";
+import { doneLine, jobErrorFor, previewLine, stripIdsAndCoords, uniqueLines } from "./failure-copy.js";
 import { fixturePlanner, fixtureRepair } from "./fixture-planner.js";
 import { ACT_TOOLS, parseActArgs, Plan, type PlanStep, Repair, repairSchemaFor, STEP_ID_RE } from "./plan.js";
 import {
@@ -55,7 +59,8 @@ import {
   tagInProduction,
 } from "./store.js";
 import { needsHighCostConfirmation, planCostEstimate, spendCapCrossed } from "./submit.js";
-import { ACT_TOOL_DEFS, type ExecCtx, readTools, type StepOutput } from "./tools.js";
+import { ACT_TOOL_DEFS, type ExecCtx, readTools, solidBoxesOf, type StepOutput } from "./tools.js";
+import { findSafeSpawn, obstaclesFromWorld } from "@buildparty/simulation";
 import { type StepAnchorInfo, WorldView } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
 
@@ -88,6 +93,19 @@ export interface OrchestratorOptions {
   hooks?: OrchestratorHooks;
   /** Max repair turns per job / per step. */
   repairs?: { perJob: number; perStep: number };
+  /** Live avatars of a branch (room state); new builds keep clear of them. */
+  avatarPositions?: (worldId: string, branchId: string) => ReadonlyArray<LiveAvatar>;
+  /**
+   * Called after a job committed when avatars ended up inside its solid parts anyway (e.g. they
+   * walked in while it was being built): the room moves each to the given safe position.
+   */
+  onAvatarsDisplaced?: (worldId: string, branchId: string, displaced: DisplacedAvatar[], jobId: string) => void;
+}
+
+/** A live avatar position from the room (user id + world position). */
+export interface LiveAvatar {
+  userId: string;
+  position: readonly number[];
 }
 
 /** Thrown to stop a run without touching the job (crash simulation, lease lost, cancelled). */
@@ -104,6 +122,8 @@ export class JobFailure extends Error {
     message: string,
     readonly retryable: boolean,
     readonly details?: unknown,
+    /** Plan step that failed, when one did. */
+    readonly stepId?: string,
   ) {
     super(message);
   }
@@ -150,6 +170,16 @@ const AGENT_UNAVAILABLE_KINDS: ReadonlySet<string> = new Set(["not_configured", 
 const MAX_PERSISTED_WORK_LABELS = 200;
 
 const NON_REPAIRABLE = new Set(["cancelled", "agentUnavailable", "highCostConfirmationRequired", "dailySpendUser", "dailySpendGlobal","providerNotConfigured","permissionDenied", "deadlineExceeded", "dependencyMissing", "worldUnavailable", "nothingToUndo", "noSelection", "noHitPoint"]);
+
+/**
+ * Close every repair still pending (or, on a failed job, every repair) with `outcome`; returns the
+ * repair list as published to the client. A failed job never reports a repair as a success.
+ */
+export function settleRepairs(repairs: PlanMeta["repairs"] | undefined, outcome: "failed"): PlanMeta["repairs"] {
+  if (!repairs) return [];
+  for (const r of repairs) r.outcome = outcome;
+  return repairs.map((r) => ({ ...r }));
+}
 
 const sha = (s: string, n = 16) => createHash("sha256").update(s).digest("hex").slice(0, n);
 export const opIdFor = (jobId: string, stepId: string, phase: string, rebase = 0) => `op-${sha(`${jobId}|${stepId}|${phase}`, 24)}${rebase ? `-r${rebase}` : ""}`;
@@ -323,9 +353,9 @@ export class AgentOrchestrator {
     }
   }
 
-  private async statusChanged(run: Run): Promise<void> {
-    this.pushStatus(run.job, run.st.publicLabel);
-    await this.publish(run.job, "status", { status: run.job.status, progress: run.job.progress, steps: run.job.steps, error: run.job.error ?? null, operationIds: run.job.operationIds, fence: run.job.fence });
+  private async statusChanged(run: Run, extra?: Record<string, unknown>): Promise<void> {
+    this.pushStatus(run.job, run.st?.publicLabel ?? "Agent is working");
+    await this.publish(run.job, "status", { status: run.job.status, progress: run.job.progress, steps: run.job.steps, error: run.job.error ?? null, operationIds: run.job.operationIds, fence: run.job.fence, ...(extra ?? {}) });
   }
 
   // -------------------------------------------------------------------------------------------
@@ -390,7 +420,7 @@ export class AgentOrchestrator {
     }
     if (why === "shutdown") {
       // Hand the job back: fenced fail + retry, so another orchestrator resumes from the checkpoint.
-      const f = await applyJobEvent(this.o.db, { jobId: run.job.jobId, event: { type: "fail", fence: run.job.fence, error: { code: "workerLost", message: "The server restarted; resuming.", retryable: true } }, lease: run.leased }).catch(() => null);
+      const f = await applyJobEvent(this.o.db, { jobId: run.job.jobId, event: { type: "fail", fence: run.job.fence, error: jobErrorFor({ code: "workerLost", message: "The server restarted; resuming.", retryable: true }) }, lease: run.leased }).catch(() => null);
       if (f?.ok) {
         const r = await applyJobEvent(this.o.db, { jobId: run.job.jobId, event: { type: "retry" } }).catch(() => null);
         if (r?.ok) run.job = r.job;
@@ -409,16 +439,22 @@ export class AgentOrchestrator {
             : new JobFailure("internal", "Something went wrong while running this job.", true);
     if (!(err instanceof JobFailure) && !(err instanceof ToolError)) this.o.logger.error("agent job crashed", { err, jobId: run.job.jobId });
     else this.o.logger.warn("agent job failed", { jobId: run.job.jobId, code: failure.code });
+    // P0-01: a short human message without coordinates / ids; the raw text goes to details.technical.
+    const error = jobErrorFor({ code: failure.code, message: failure.message, retryable: failure.retryable, details: failure.details, ...(failure.stepId ? { stepId: failure.stepId } : {}) });
     const r = await applyJobEvent(this.o.db, {
       jobId: run.job.jobId,
-      event: { type: "fail", fence: run.job.fence, error: { code: failure.code.slice(0, 60), message: failure.message.slice(0, 500), retryable: failure.retryable } },
+      event: { type: "fail", fence: run.job.fence, error },
       lease: run.leased,
     }).catch(() => null);
     if (r?.ok) {
       run.job = r.job;
       await this.billUsage(run).catch(() => undefined);
-      await addThreadMessage(this.o.db, { worldId: run.job.worldId, branchId: run.job.branchId, ownerId: run.job.creatorId, authorKind: "agent", body: `I couldn't finish that: ${failure.message}${failure.retryable ? " You can retry." : ""}`, jobId: run.job.jobId }).catch(() => undefined);
-      await this.statusChanged(run);
+      // A failed job fixed nothing: no repair of it may read as a success.
+      const repairs = settleRepairs(run.st?.planMeta?.repairs, "failed");
+      if (run.st?.planMeta && repairs.length) await patchAgentState(this.o.db, run.job.jobId, { planMeta: run.st.planMeta }).catch(() => undefined);
+      // The reason is shown once, on the job card (error.message); the transcript line stays short.
+      await addThreadMessage(this.o.db, { worldId: run.job.worldId, branchId: run.job.branchId, ownerId: run.job.creatorId, authorKind: "agent", body: "I couldn't finish that.", jobId: run.job.jobId }).catch(() => undefined);
+      await this.statusChanged(run, repairs.length ? { repairs } : undefined);
     }
   }
 
@@ -492,7 +528,15 @@ export class AgentOrchestrator {
   private view(run: Run, outputs?: ReadonlyMap<string, StepOutput>): WorldView {
     const steps = new Map<string, StepAnchorInfo>();
     for (const [id, o] of outputs ?? []) if (o.anchor) steps.set(id, o.anchor);
-    return new WorldView(run.host!.service.state, run.job.selection, steps);
+    return new WorldView(run.host!.service.state, run.job.selection, steps, this.liveAvatars(run).map((a) => a.position));
+  }
+
+  private liveAvatars(run: Run): LiveAvatar[] {
+    try {
+      return [...(this.o.avatarPositions?.(run.job.worldId, run.job.branchId) ?? [])].filter((a) => a && typeof a.userId === "string" && Array.isArray(a.position) && a.position.length >= 3 && a.position.every(Number.isFinite));
+    } catch {
+      return [];
+    }
   }
 
   // ---------------------------------------------------------------------------------- planning
@@ -566,8 +610,9 @@ export class AgentOrchestrator {
         const candidates = clarificationCandidates(view, plan, job);
         const clarification = { question: plan.clarification, askedAt: Date.now(), answer: null, answeredAt: null, candidates };
         await patchAgentState(db, job.jobId, { clarification, planMeta: meta, publicLabel: "Waiting for an answer" }, job.fence);
-        await addThreadMessage(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: plan.clarification, jobId: job.jobId });
-        await this.publish(job, "clarification", { question: plan.clarification, candidates });
+        const question = stripIdsAndCoords(plan.clarification) || "What would you like me to build or change?";
+        await addThreadMessage(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: question, jobId: job.jobId });
+        await this.publish(job, "clarification", { question, candidates });
         run.st = { ...st, clarification };
         this.pushStatus(job, "Waiting for an answer");
         await this.park(run, "clarification");
@@ -575,8 +620,10 @@ export class AgentOrchestrator {
       const publicLabel = publicLabelFor(plan);
       await patchAgentState(db, job.jobId, { plan, planMeta: meta, produces: plan.produces.map((t) => t.toLowerCase().slice(0, 32)), publicLabel, waitingOn: null }, job.fence);
       st = run.st = { ...st, plan, planMeta: meta, publicLabel, produces: plan.produces };
-      await addThreadMessage(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: plan.reply + (meta.source === "fixture" ? " [fixture planner: deterministic rules, not an AI model]" : ""), jobId: job.jobId });
-      await this.publish(job, "plan", { reply: plan.reply, intent: plan.intent, steps: plan.steps.map((s) => ({ id: s.id, tool: s.tool, label: s.label, dependsOn: s.dependsOn, waitFor: s.waitFor })), successConditions: plan.successConditions, provider: meta.provider, model: meta.model, latencyMs: meta.latencyMs, fastPath: meta.fastPath });
+      // Model-written text reaches the player: never with coordinates or entity ids.
+      const reply = stripIdsAndCoords(plan.reply) || "On it.";
+      await addThreadMessage(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: reply + (meta.source === "fixture" ? " [fixture planner: deterministic rules, not an AI model]" : ""), jobId: job.jobId });
+      await this.publish(job, "plan", { reply, intent: plan.intent, steps: plan.steps.map((s) => ({ id: s.id, tool: s.tool, label: s.label, dependsOn: s.dependsOn, waitFor: s.waitFor })), successConditions: plan.successConditions, provider: meta.provider, model: meta.model, latencyMs: meta.latencyMs, fastPath: meta.fastPath });
     }
     const plan = st.plan!;
     // High-cost gate after planning: the plan, not the prompt, decides how much it fans out.
@@ -699,7 +746,12 @@ export class AgentOrchestrator {
         const ok = await saveStepCheckpoint(db, run.job.jobId, run.job.fence, r.id, { status: "done", attempt: cp.attempts[r.id] ?? 0, output: r.out, argsJson: cp.args[r.id] ?? step.argsJson, at: Date.now() });
         if (!ok) throw new Stop("leaseLost");
         await this.progress(run, r.id, "done", Math.min(0.95, (outputs.size + skipped.size) / total));
-        if (r.out.anchor?.bounds || r.out.rootIds.length) await this.publish(run.job, "focus", { stepId: r.id, entityIds: r.out.rootIds.slice(0, 32), bounds: r.out.anchor?.bounds ?? null });
+        for (const rp of run.st.planMeta?.repairs ?? []) {
+          if (rp.outcome !== "pending" || (rp.target ?? rp.stepId) !== r.id) continue;
+          rp.outcome = "succeeded";
+          await this.publish(run.job, "repairOutcome", { stepId: rp.stepId, target: rp.target ?? rp.stepId, outcome: "succeeded" });
+        }
+        if (r.out.anchor?.bounds || r.out.rootIds.length) await this.publish(run.job, "focus", { stepId: r.id, entityIds: r.out.rootIds.slice(0, 32), bounds: r.out.frame ?? r.out.anchor?.bounds ?? null });
         await this.publish(run.job, "step", { stepId: r.id, status: "done", summary: r.out.summary, note: r.out.note ?? null, check: r.out.check });
         continue;
       }
@@ -710,25 +762,28 @@ export class AgentOrchestrator {
       if (!te) throw err;
       await this.progress(run, r.id, "failed").catch(() => undefined);
       const det = te.details === undefined ? null : JSON.stringify(te.details);
-      await this.publish(run.job, "step", { stepId: r.id, status: "failed", code: te.code, message: te.message.slice(0, 300), details: det && det.length <= 2000 ? te.details : null });
+      const human = jobErrorFor({ code: te.code, message: te.message, retryable: te.retryable, details: te.details, stepId: r.id });
+      // `message` is player-facing (no coordinates / ids); `technical` + `details` are for Behind the world.
+      await this.publish(run.job, "step", { stepId: r.id, status: "failed", code: te.code, category: human.category, message: human.message, technical: te.message.slice(0, 300), details: det && det.length <= 2000 ? te.details : null });
       const attempts = (cp.attempts[r.id] ?? 0) + 1;
       cp.attempts[r.id] = attempts;
       if (NON_REPAIRABLE.has(te.code) || cp.repairsUsed >= perJob || attempts > perStep) {
         if (step.tool === "simulate" && te.code.startsWith("check_")) {
           // A check that still fails after the repairs: keep the result, say so truthfully.
-          run.notes.push(`I couldn't confirm "${step.label}": ${te.message}.`);
+          run.notes.push(`I couldn't confirm this check: ${step.label.charAt(0).toLowerCase()}${step.label.slice(1).replace(/\.$/, "")}.`);
           skipped.add(r.id);
           await this.progress(run, r.id, "skipped");
           continue;
         }
-        throw new JobFailure(te.code, te.message, te.retryable, te.details);
+        throw new JobFailure(te.code, te.message, te.retryable, te.details, r.id);
       }
       const t0 = Date.now();
       const repair = await this.repairTurn(run, plan, step, cp.args[r.id] ?? step.argsJson, te, attempts);
       cp.repairsUsed += 1;
-      run.st.planMeta?.repairs.push({ stepId: r.id, code: te.code, action: repair.action, reason: repair.reason, ms: Date.now() - t0 });
-      await this.publish(run.job, "repair", { stepId: r.id, code: te.code, action: repair.action, target: repair.stepId, reason: repair.reason });
-      if (repair.action === "abort") throw new JobFailure(te.code, `${te.message} (${repair.reason})`.slice(0, 480), te.retryable, te.details);
+      const outcome = repair.action === "retry" ? "pending" : repair.action === "abort" ? "failed" : "skipped";
+      run.st.planMeta?.repairs.push({ stepId: r.id, code: te.code, action: repair.action, reason: repair.reason, ms: Date.now() - t0, target: byId.has(repair.stepId) ? repair.stepId : r.id, outcome });
+      await this.publish(run.job, "repair", { stepId: r.id, code: te.code, action: repair.action, target: repair.stepId, reason: repair.reason, outcome });
+      if (repair.action === "abort") throw new JobFailure(te.code, `${te.message} (${repair.reason})`.slice(0, 480), te.retryable, te.details, r.id);
       if (repair.action === "skip") {
         skipped.add(r.id);
         for (const d of dependents(r.id)) pending.delete(d), skipped.add(d);
@@ -965,7 +1020,10 @@ export class AgentOrchestrator {
     const st = run.host!.service.state;
     const affectedIds = new Set<string>([...rootIds, ...(run.st.plan?.affectedEntityIds ?? []), ...outputs.flatMap((o) => (o.changes.length ? o.rootIds : []))]);
     const affected = [...affectedIds].filter((id) => st.entities[id]).map((id) => ({ id, name: st.entities[id]!.name }));
-    const boxes = [...affectedIds].filter((id) => st.entities[id]).map((id) => worldBounds(st, id));
+    const present = [...affectedIds].filter((id) => st.entities[id]);
+    // Frame the solid parts (not an approach path / moat); whole boxes for things with none.
+    const solid = solidBoxesOf(st, present);
+    const boxes = solid.length ? solid : present.map((id) => worldBounds(st, id));
     const bounds = boxes.length ? { min: [Math.min(...boxes.map((b) => b.min[0])), Math.min(...boxes.map((b) => b.min[1])), Math.min(...boxes.map((b) => b.min[2]))], max: [Math.max(...boxes.map((b) => b.max[0])), Math.max(...boxes.map((b) => b.max[1])), Math.max(...boxes.map((b) => b.max[2]))] } : null;
     const previewState = { operationIds: committed.operationIds, ghostIds, rootIds, affected, bounds };
     const ok = await patchAgentState(this.o.db, run.job.jobId, { preview: previewState }, run.job.fence);
@@ -983,7 +1041,7 @@ export class AgentOrchestrator {
     }
     await this.statusChanged(run);
     await this.publish(run.job, "preview", { reasons, affected, bounds, ghostIds, operationIds: committed.operationIds });
-    await addThreadMessage(this.o.db, { worldId: run.job.worldId, branchId: run.job.branchId, ownerId: run.job.creatorId, authorKind: "agent", body: `Here's a preview (${reasons.join(", ")}). Apply, adjust or cancel?`, jobId: run.job.jobId });
+    await addThreadMessage(this.o.db, { worldId: run.job.worldId, branchId: run.job.branchId, ownerId: run.job.creatorId, authorKind: "agent", body: previewLine(Object.values(run.st.checkpoint.steps ?? {}).map((c) => c.output).filter((o) => o.tool !== "simulate" && o.tool !== "requestAlternatives" && o.tool !== "renderPreview").map((o) => o.publicLabel)), jobId: run.job.jobId });
     await this.park(run, "decision");
   }
 
@@ -1166,9 +1224,15 @@ export class AgentOrchestrator {
     const roots = [...new Set(outs.flatMap((o) => (o.adds.length || o.prefabAdds.length ? o.rootIds : [])))];
     const inverse = outs.flatMap((o) => o.inverse);
     const notes = [...outs.map((o) => o.note).filter((n): n is string => !!n), ...run.notes];
-    for (const rp of run.st.planMeta?.repairs ?? []) if (rp.action === "retry") notes.push(/^[a-z]/.test(rp.reason) ? `Along the way I ${rp.reason.replace(/\.$/, "")}.` : `Fix along the way: ${rp.reason.replace(/\.$/, "")}.`);
+    // Each distinct repair reason once (the same fix retried twice is one note).
+    for (const rp of run.st.planMeta?.repairs ?? []) if (rp.action === "retry" && rp.outcome !== "failed") notes.push(/^[a-z]/.test(rp.reason) ? `Along the way I ${rp.reason.replace(/\.$/, "")}.` : `Fix along the way: ${rp.reason.replace(/\.$/, "")}.`);
+    const cleanNotes = uniqueLines(notes, 6);
     const summary = outs.map((o) => o.summary).filter(Boolean).join(" | ").slice(0, 1000);
-    const result = { roots, inverse, summary, notes, revision, firstVisibleMs: run.st.checkpoint.firstVisibleMs ?? null, planMeta: run.st.planMeta } as unknown as AgentJobState["result"];
+    const bounds = this.resultBounds(run, outs, roots);
+    const displaced = this.displacedAvatars(run, roots);
+    const alt = outs.find((o) => o.check?.test === "alternatives" && o.check.reason === "started")?.check ?? null;
+    const awaitingChoice = alt !== null;
+    const result = { roots, inverse, summary, notes: cleanNotes, revision, firstVisibleMs: run.st.checkpoint.firstVisibleMs ?? null, planMeta: run.st.planMeta, bounds, displaced } as unknown as AgentJobState["result"];
     await patchAgentState(db, job.jobId, { result, waitingOn: null, planMeta: run.st.planMeta });
     // Undo marks the job it reverted.
     if (plan.steps.some((s) => s.tool === "undoLastJob")) {
@@ -1176,9 +1240,61 @@ export class AgentOrchestrator {
       if (last?.result) await patchAgentState(db, last.jobId, { result: { ...last.result, undone: true } as unknown as AgentJobState["result"] });
     }
     await this.statusChanged(run);
-    await addThreadMessage(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: [`Done.`, ...notes].join(" ").slice(0, 2000), jobId: job.jobId });
+    const labels = outs.filter((o) => o.tool !== "simulate" && o.tool !== "requestAlternatives" && o.tool !== "renderPreview").map((o) => o.publicLabel);
+    const n = Number(alt?.metrics["requested"]) || 0;
+    const choice = awaitingChoice ? [`I'm making ${n > 1 ? `${n} options` : "options"} to compare: pick one, or discard them all.`] : [];
+    await addThreadMessage(db, { worldId: job.worldId, branchId: job.branchId, ownerId: job.creatorId, authorKind: "agent", body: doneLine(labels, [...cleanNotes, ...choice]), jobId: job.jobId });
+    if (displaced.length) {
+      try {
+        this.o.onAvatarsDisplaced?.(job.worldId, job.branchId, displaced, job.jobId);
+      } catch (err) {
+        this.o.logger.warn("avatar displacement hook failed", { err, jobId: job.jobId });
+      }
+    }
     await appendMemory(db, { userId: job.creatorId, worldId: job.worldId, branchId: job.branchId, line: `${new Date().toISOString().slice(0, 10)} asked "${job.prompt.slice(0, 80)}" -> ${plan.intent}: ${outs.map((o) => o.publicLabel).join(", ")}${roots.length ? ` (ids ${roots.slice(0, 4).join(", ")})` : ""}` });
-    await this.publish(job, "done", { revision, roots, notes, firstVisibleMs: run.st.checkpoint.firstVisibleMs ?? null });
+    await this.publish(job, "done", { revision, roots, notes: cleanNotes, firstVisibleMs: run.st.checkpoint.firstVisibleMs ?? null, bounds, displaced, awaitingChoice });
+  }
+
+  /**
+   * Avatars (with a user id) standing inside the solid parts of the committed build, each with a
+   * safe standing spot nearby. Positions: live room avatars when the hook is wired, else the
+   * selection's (requester = job creator; other avatars only when the client sent a user id).
+   */
+  private displacedAvatars(run: Run, roots: string[]): DisplacedAvatar[] {
+    const st = run.host?.service.state;
+    if (!st || roots.length === 0) return [];
+    const solids = solidBoxesOf(st, roots.filter((id) => st.entities[id]));
+    if (solids.length === 0) return [];
+    const who = new Map<string, readonly number[]>();
+    const sel = run.job.selection;
+    if (sel.player) who.set(run.job.creatorId, sel.player.position);
+    for (const a of sel.otherAvatars ?? []) if (a.userId) who.set(a.userId, a.position);
+    for (const a of this.liveAvatars(run)) who.set(a.userId, a.position);
+    const view = new WorldView(st, null);
+    const obstacles = obstaclesFromWorld(st).map((o) => o.bounds);
+    const out: DisplacedAvatar[] = [];
+    for (const [userId, p] of who) {
+      const inside = solids.some((b) => p[0]! > b.min[0] && p[0]! < b.max[0] && p[2]! > b.min[2] && p[2]! < b.max[2] && p[1]! < b.max[1] + 0.5);
+      if (!inside) continue;
+      const safe = findSafeSpawn(view.terrain.heightfield, [p[0]!, p[2]!], obstacles);
+      if (safe) out.push({ userId, position: [Math.round(safe[0] * 100) / 100, Math.round(safe[1] * 100) / 100, Math.round(safe[2] * 100) / 100] });
+    }
+    return out.slice(0, 64);
+  }
+
+  /**
+   * World bounds of what the job built: the solid parts of its committed roots (live state), else
+   * the roots' whole boxes, else (pure edits / terrain) what its steps touched. The client frames
+   * the result with it (P0-02).
+   */
+  private resultBounds(run: Run, outs: StepOutput[], roots: string[]): JobResultBounds | null {
+    const st = run.host?.service.state;
+    const present = st ? roots.filter((id) => st.entities[id]) : [];
+    // Frame the solid build (walls, towers), not a long approach path or a moat trigger around it.
+    const boxes: Array<{ min: readonly number[]; max: readonly number[] }> = st ? solidBoxesOf(st, present) : [];
+    if (st && boxes.length === 0) for (const id of present) boxes.push(worldBounds(st, id));
+    if (boxes.length === 0) for (const o of outs) if (o.anchor?.bounds) boxes.push(o.anchor.bounds);
+    return jobResultBounds(boxes);
   }
 }
 

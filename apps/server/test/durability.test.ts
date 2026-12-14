@@ -179,12 +179,14 @@ describe("durability", () => {
     expect(r2.status).toBe(200);
     expect(r2.body.readOnly).toBe(true);
     expect(r2.body.state.entities.well.material.baseColour).toBe("#0000AA");
-    expect((await as(s.baseUrl, guests[0]!).post(`/api/worlds/${worldId}/branches/main/revisions/1/restore`, {})).status).toBe(403);
+    const denied = await as(s.baseUrl, guests[0]!).post(`/api/worlds/${worldId}/branches/main/revisions/1/restore`, {});
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe("restoreOwnerOnly");
     const restore = await as(s.baseUrl, owner).post(`/api/worlds/${worldId}/branches/main/revisions/2/restore`, {});
     expect(restore.status).toBe(200);
     expect(restore.body).toMatchObject({ restored: true, fromRevision: 2, revision: 4 });
     const live = await j.next("edit.committed", (x) => x.operation.revision === 4);
-    expect(live.operation.label).toBe("Restored revision 2");
+    expect(live.operation.label).toBe("Restored version 2");
     await waitFor(() => s.world.services.registry.get(worldId, "main")!.service.state.entities.well?.material.baseColour === "#0000AA", 2_000, "restored colour");
     const back1 = await as(s.baseUrl, owner).post(`/api/worlds/${worldId}/branches/main/revisions/1/restore`, {});
     expect(back1.body.revision).toBe(5);

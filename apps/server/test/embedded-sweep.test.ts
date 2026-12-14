@@ -54,4 +54,27 @@ describe("sweepStaleTempClusters", () => {
     for (const d of [young, liveOwner, keep, unrelated, other]) expect(existsSync(d)).toBe(true);
     expect(r.kept).toEqual(expect.arrayContaining([young, liveOwner]));
   });
+
+  it("removes long-untouched bp-agent* scratch dirs and keeps recent ones", () => {
+    const old = new Date(Date.now() - 7 * 3600_000);
+    const stale = path.join(root, "bp-agent-scratch2-stale");
+    mkdirSync(path.join(stale, "sandbox"), { recursive: true });
+    writeFileSync(path.join(stale, "sandbox", "f.txt"), "x");
+    for (const f of [path.join(stale, "sandbox", "f.txt"), path.join(stale, "sandbox"), stale]) utimesSync(f, old, old);
+    const recent = path.join(root, "bp-agent-disks-recent");
+    mkdirSync(recent);
+    const oldButTouched = path.join(root, "bp-agent-scratch-touched");
+    mkdirSync(oldButTouched);
+    writeFileSync(path.join(oldButTouched, "live.txt"), "x"); // fresh entry: a run in progress
+    utimesSync(oldButTouched, old, old);
+    const notAgent = path.join(root, "bp-other-old");
+    mkdirSync(notAgent);
+    utimesSync(notAgent, old, old);
+
+    const r = sweepStaleTempClusters({ tmpDir: root });
+
+    expect(r.removed).toContain(stale);
+    expect(existsSync(stale)).toBe(false);
+    for (const d of [recent, oldButTouched, notAgent]) expect(existsSync(d)).toBe(true);
+  });
 });

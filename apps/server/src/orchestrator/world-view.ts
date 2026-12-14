@@ -15,7 +15,7 @@ import {
   worldBounds,
   worldTransform,
 } from "@buildparty/protocol";
-import { type GeneratedTerrain, buildTerrain, heightAt, relativePosition, slopeAt } from "@buildparty/simulation";
+import { type GeneratedTerrain, avatarsInBox, buildTerrain, clearOfAvatars, heightAt, relativePosition, slopeAt } from "@buildparty/simulation";
 import { ToolError } from "../ai/provider.js";
 import type { Placement } from "./plan.js";
 
@@ -70,24 +70,100 @@ const ANCHOR_ALIASES: Record<string, string[]> = {
   entrance: ["gate", "door"],
 };
 
+/** Gap kept between a new build's footprint and any avatar (m). */
+export const AVATAR_CLEARANCE_M = 2;
+/** Distance between the requesting player and the near edge of a build placed at `player` (m). */
+export const PLAYER_FRONT_GAP_M = 6;
+
 export class WorldView {
   readonly terrain: GeneratedTerrain;
+  /** Every known avatar position: the requesting player, other avatars in the selection, plus `extraAvatars`. */
+  readonly avatars: readonly V3[];
 
   constructor(
     readonly state: WorldState,
     readonly selection: Readonly<SelectionContext> | null,
     private readonly steps: ReadonlyMap<string, StepAnchorInfo> = new Map(),
+    private readonly extraAvatars: readonly (readonly number[])[] = [],
   ) {
     this.terrain = terrainFor(state);
+    const all: V3[] = [];
+    const push = (p: readonly number[] | undefined | null) => {
+      if (!p || p.length < 3 || !p.every(Number.isFinite)) return;
+      if (all.some((q) => Math.abs(q[0] - p[0]!) < 0.05 && Math.abs(q[2] - p[2]!) < 0.05)) return;
+      all.push([p[0]!, p[1]!, p[2]!]);
+    };
+    push(selection?.player?.position);
+    for (const a of selection?.otherAvatars ?? []) push(a.position);
+    for (const a of extraAvatars) push(a);
+    this.avatars = all;
   }
 
   withSteps(steps: ReadonlyMap<string, StepAnchorInfo>): WorldView {
-    return new WorldView(this.state, this.selection, steps);
+    return new WorldView(this.state, this.selection, steps, this.extraAvatars);
   }
 
   /** Same selection and step outputs over another state (e.g. the job's provisional state). */
   withState(state: WorldState): WorldView {
-    return new WorldView(state, this.selection, this.steps);
+    return new WorldView(state, this.selection, this.steps, this.extraAvatars);
+  }
+
+  /** Avatar positions on the ground plane `[x, z]`. */
+  avatarsXZ(): Array<[number, number]> {
+    return this.avatars.map((a) => [a[0], a[2]]);
+  }
+
+  /** Avatars standing inside `box` (grown by the avatar clearance on X / Z). */
+  avatarsIn(box: { min: readonly number[]; max: readonly number[] }, clearance = AVATAR_CLEARANCE_M): Array<[number, number]> {
+    return avatarsInBox({ min: [box.min[0]!, box.min[1]!, box.min[2]!], max: [box.max[0]!, box.max[1]!, box.max[2]!] }, this.avatarsXZ(), clearance) as Array<[number, number]>;
+  }
+
+  /** Facing of the requesting player (deg, 0 = +Z), else the camera's. */
+  playerYaw(): number {
+    return this.selection?.player?.facingYawDeg ?? this.cameraYaw();
+  }
+
+  private insideIsland(x: number, z: number, margin = 2): boolean {
+    const half = this.terrain.heightfield.size / 2 - margin;
+    return Math.abs(x) <= half && Math.abs(z) <= half;
+  }
+
+  /**
+   * Move a footprint (disc of `radius` around `centre`) until it is clear of every avatar, pushing
+   * along `direction` first (default: away from the nearest avatar). Returns the input when it is
+   * already clear; throws `noClearSpot` when nothing on the island works.
+   */
+  clearOfAvatars(centre: readonly [number, number], radius: number, direction: readonly [number, number] | null = null): [number, number] {
+    if (this.avatars.length === 0) return [centre[0], centre[1]];
+    const p = clearOfAvatars({ centre, radius, avatars: this.avatarsXZ(), clearance: AVATAR_CLEARANCE_M, direction, accept: (q) => this.insideIsland(q[0], q[1]) });
+    if (!p) throw new ToolError("noClearSpot", `no spot near (${centre[0].toFixed(1)}, ${centre[1].toFixed(1)}) keeps a ${Math.round(radius)} m footprint clear of the players`, { hint: "pick an open spot away from the players" });
+    return [p[0], p[1]];
+  }
+
+  /**
+   * XZ offset that moves a build (its solid `boxes`) clear of every avatar: (0,0) when no avatar is
+   * inside any box; otherwise the footprint disc around the boxes' union is pushed clear.
+   */
+  avatarShiftFor(boxes: ReadonlyArray<{ min: readonly number[]; max: readonly number[] }>, direction: readonly [number, number] | null = null): [number, number] {
+    if (!boxes.some((b) => this.avatarsIn(b).length > 0)) return [0, 0];
+    const box = aabbUnion(boxes.map((b) => ({ min: [b.min[0]!, b.min[1]!, b.min[2]!] as V3, max: [b.max[0]!, b.max[1]!, b.max[2]!] as V3 })))!;
+    const cx = (box.min[0]! + box.max[0]!) / 2;
+    const cz = (box.min[2]! + box.max[2]!) / 2;
+    const radius = Math.hypot(box.max[0]! - box.min[0]!, box.max[2]! - box.min[2]!) / 2;
+    const p = this.clearOfAvatars([cx, cz], radius, direction ?? this.awayFromPlayer([cx, cz]));
+    return [p[0] - cx, p[1] - cz];
+  }
+
+  /** Direction from the requesting player to `p` on XZ (their facing when they stand on it). */
+  awayFromPlayer(p: readonly [number, number]): [number, number] {
+    const pl = this.selection?.player?.position;
+    if (pl) {
+      const dx = p[0] - pl[0];
+      const dz = p[1] - pl[2];
+      if (dx * dx + dz * dz > 0.25) return [dx, dz];
+    }
+    const r = (this.playerYaw() * Math.PI) / 180;
+    return [Math.sin(r), Math.cos(r)];
   }
 
   groundY(x: number, z: number): number {
@@ -207,11 +283,23 @@ export class WorldView {
     throw new ToolError("badPlaceRef", `unknown place reference '${ref}'`, { hint: "hit, selection, player, landmark:<name>, entity:<id>[#anchor], tag:<tag>[#anchor], step:<id>[#anchor], xz:<x>,<z>" });
   }
 
-  /** Resolve a placement to a ground position + yaw (relation/distance in the viewer frame). */
-  resolvePlacement(p: Placement): { position: V3; yawDeg: number | null; faceToward: [number, number] | null; label: string } {
+  /**
+   * Resolve a placement to a ground position + yaw (relation/distance in the viewer frame).
+   *
+   * With `footprintRadius` (a new build), the result never lands on an avatar: `at: "player"`
+   * without a relation means in front of the player (half the footprint + {@link PLAYER_FRONT_GAP_M}
+   * along their facing), and any position whose footprint would cover an avatar is pushed clear.
+   */
+  resolvePlacement(p: Placement, o: { footprintRadius?: number } = {}): { position: V3; yawDeg: number | null; faceToward: [number, number] | null; label: string; movedForAvatars: boolean } {
     const base = this.resolvePlace(p.at);
     let pos = base.position;
-    if (p.relation && p.relation !== "near") {
+    const head = p.at.split("#", 1)[0];
+    const radius = o.footprintRadius;
+    if (radius !== undefined && head === "player" && !p.relation) {
+      const r = (this.playerYaw() * Math.PI) / 180;
+      const d = radius + PLAYER_FRONT_GAP_M;
+      pos = [pos[0] + Math.sin(r) * d, pos[1], pos[2] + Math.cos(r) * d];
+    } else if (p.relation && p.relation !== "near") {
       const viewer = this.selection?.player?.position ?? this.selection?.camera.position;
       const r = relativePosition({
         relation: p.relation,
@@ -224,16 +312,23 @@ export class WorldView {
     } else if (p.relation === "near" && p.distance) {
       pos = [base.position[0] + p.distance, 0, base.position[2]];
     }
-    pos = [pos[0], this.groundY(pos[0], pos[2]), pos[2]];
     const hf = this.terrain.heightfield;
     const half = hf.size / 2 - 2;
     if (Math.abs(pos[0]) > half || Math.abs(pos[2]) > half) throw new ToolError("outsideTerrain", `position (${pos[0].toFixed(1)}, ${pos[2].toFixed(1)}) is outside the island`);
+    let moved = false;
+    if (radius !== undefined && this.avatars.length) {
+      const c = this.clearOfAvatars([pos[0], pos[2]], radius, this.awayFromPlayer([pos[0], pos[2]]));
+      moved = c[0] !== pos[0] || c[1] !== pos[2];
+      pos = [c[0], pos[1], c[1]];
+    }
+    pos = [pos[0], this.groundY(pos[0], pos[2]), pos[2]];
     let face: [number, number] | null = null;
     if (p.faceToward) {
       const f = this.resolvePlace(p.faceToward).position;
-      face = [f[0], f[2]];
+      // Facing "the player" from on top of them is meaningless; keep the requested yaw instead.
+      if (Math.hypot(f[0] - pos[0], f[2] - pos[2]) > 0.5) face = [f[0], f[2]];
     }
-    return { position: pos, yawDeg: p.yawDeg ?? null, faceToward: face, label: base.label };
+    return { position: pos, yawDeg: p.yawDeg ?? null, faceToward: face, label: base.label, movedForAvatars: moved };
   }
 
   /** Resolve a target reference to entity ids (roots). */

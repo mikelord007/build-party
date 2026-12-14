@@ -51,6 +51,8 @@ export interface RateLimitConfig {
   inviteRedeem: BucketOptions;
   /** Recovery link redemption, per IP. */
   recoveryRedeem: BucketOptions;
+  /** Anonymous (no session) public reads such as the gallery, per IP (optional: defaults below). */
+  publicRead?: BucketOptions;
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
@@ -59,9 +61,10 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   guestCreate: { capacity: 10, refillPerSec: 10 / 3600 },
   inviteRedeem: { capacity: 10, refillPerSec: 10 / 60 },
   recoveryRedeem: { capacity: 5, refillPerSec: 5 / 300 },
+  publicRead: { capacity: 60, refillPerSec: 1 },
 };
 
-export type RateLimiters = { [K in keyof RateLimitConfig]: RateLimiter };
+export type RateLimiters = { [K in keyof RateLimitConfig]-?: RateLimiter };
 
 export function createRateLimiters(config: RateLimitConfig, now?: () => number): RateLimiters {
   return {
@@ -70,6 +73,7 @@ export function createRateLimiters(config: RateLimitConfig, now?: () => number):
     guestCreate: createRateLimiter(config.guestCreate, now),
     inviteRedeem: createRateLimiter(config.inviteRedeem, now),
     recoveryRedeem: createRateLimiter(config.recoveryRedeem, now),
+    publicRead: createRateLimiter(config.publicRead ?? DEFAULT_RATE_LIMITS.publicRead!, now),
   };
 }
 

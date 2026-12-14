@@ -32,7 +32,7 @@ export function publicConfig(config: ServerConfig) {
         cloud: config.storage.provider !== "local",
         /** "local" (local dev disk, NOT Archil) or "live" (Archil cloud disks). */
         mode: config.storage.provider === "local" ? ("local" as const) : ("live" as const),
-        modeLabel: config.storage.provider === "local" ? "Local dev mode (disk on this server, not Archil)" : "Archil cloud disk",
+        modeLabel: config.storage.provider === "local" ? "Saved on this server's disk (local dev mode)" : "Archil cloud disk",
       },
       ai: {
         provider: config.ai.provider,

@@ -103,6 +103,8 @@ interface Seat {
   queue: InputMsg[];
   budget: number;
   lastInputAt: number;
+  /** Last validated input (held through short input gaps, see {@link gapInput}); null = none yet. */
+  lastInput: MoveInput | null;
   connected: boolean;
   kicked: boolean;
   /** Highest revision whose authored state this client has (snapshot or delivered delta). */
@@ -120,6 +122,12 @@ interface Seat {
 }
 
 const NEUTRAL = { move: [0, 0] as [number, number], jump: false, sprint: false, flyUp: false, flyDown: false };
+/** No client input for this long: the room simulates gap steps itself (see `gapInput`). */
+const INPUT_GAP_MS = 150;
+/** Riders / flyers: the last input is held in full until this gap ... */
+const INPUT_HOLD_MS = 500;
+/** ... then its move axes decay linearly to neutral over this long (flight controls never decay). */
+const INPUT_DECAY_MS = 300;
 const NO_RECONNECT_CODES = new Set<number>([ROOM_CLOSE.shutdown, ROOM_CLOSE.abuse, ROOM_CLOSE.removed, ROOM_CLOSE.leaseLost, 1009]);
 
 /**
@@ -149,6 +157,10 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   private dropRevision = new Map<string, number>();
   private closing = false;
   private people = new Map<string, ConflictPerson>();
+  /** World owner (holder of the round host lock); null until known. */
+  private ownerId: string | null = null;
+  /** Server epoch ms of the last host-lock change (room creation until then). */
+  private hostLockAt = Date.now();
   /** Test seam: drop the next N `edit.committed` deliveries to a session (gap simulation). */
   dropNextDeliveries = new Map<string, number>();
 
@@ -221,6 +233,12 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       throw err;
     }
 
+    // The world owner holds the round host lock (best effort; a joining owner seat also sets it).
+    this.ownerId = await this.rt.db
+      .query<{ ownerId: string }>(`SELECT owner_id AS "ownerId" FROM worlds WHERE id = $1`, [options.worldId])
+      .then((r) => r.rows[0]?.ownerId ?? null)
+      .catch(() => null);
+
     const s = new RoomState();
     s.worldId = options.worldId;
     s.branchId = options.branchId;
@@ -252,6 +270,14 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         setDynamic: (list) => this.writeDynamic(list),
         environmentChanged: () => this.writeEnvironment(this.world),
         recordRound: (r) => void this.recordRound(r),
+        rulesChanged: (v) => {
+          this.writeEnvironment(this.world);
+          this.broadcast("round.rules", v);
+        },
+        hostLockChanged: () => {
+          this.hostLockAt = Date.now();
+          this.broadcast("round.hostLock", this.hostLockMessage());
+        },
       },
     });
 
@@ -319,6 +345,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       queue: [],
       budget: 0,
       lastInputAt: Date.now(),
+      lastInput: null,
       connected: true,
       kicked: false,
       sentRevision: -1,
@@ -343,8 +370,10 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     this.clock.setTimeout(() => {
       if (seat.sentRevision === -1 && seat.connected && this.seats.get(seat.sessionId) === seat) {
         this.sendSnapshot(seat);
-        // Late joiners: round stage + scores are in synced state; personal views come as messages.
+        // Late joiners: round stage + scores are in synced state; personal views, the round's
+        // active rules (`round.rules`) and the host lock come as messages.
         this.gameplay.sendJoinViews(seat.userId, can(seat.role, "edit"));
+        seat.client.send("round.hostLock", this.hostLockMessage());
       }
     }, 50);
   }
@@ -389,6 +418,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     if (!next || next.active) return;
     next.active = true;
     next.queue = [];
+    next.lastInput = null;
     next.char = { ...from.char };
     this.physics.setCharacter(next.sessionId, next.char);
     const p = this.newPlayerState(next);
@@ -448,6 +478,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     seat.connected = true;
     seat.queue = [];
     seat.lastInputAt = Date.now();
+    seat.lastInput = null;
     const p = this.state.players.get(client.sessionId);
     if (p) p.connected = true;
     if (seat.active) this.gameplay.setConnected(seat.userId, true);
@@ -540,11 +571,13 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
         seat.budget -= inp.dt;
         seat.char = step(seat.char, v.input, inp.dt);
         seat.lastInputAt = now;
+        seat.lastInput = v.input;
         processed += 1;
       }
-      if (processed === 0 && now - seat.lastInputAt > 150 && seat.budget >= dt) {
+      // An input still queued is only waiting for budget: never spend that budget on gap steps.
+      if (processed === 0 && seat.queue.length === 0 && now - seat.lastInputAt > INPUT_GAP_MS && seat.budget >= dt) {
         // No input: keep simulating (gravity, platforms, sliding, mounts) so idle players settle.
-        seat.char = step(seat.char, { ...NEUTRAL, yawDeg: seat.char.yaw }, dt);
+        seat.char = step(seat.char, this.gapInput(seat, now - seat.lastInputAt), dt);
         seat.budget -= dt;
       } else if (processed === 0 && primary) {
         // Server-side overrides (teleport, respawn, seat) still apply between inputs.
@@ -577,6 +610,29 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     this.tickCount += 1;
     this.tickTimes.push(performance.now() - t0);
     if (this.tickTimes.length > 300) this.tickTimes.shift();
+  }
+
+  /**
+   * Input simulated for a tick with no client input (gap > {@link INPUT_GAP_MS}). Flight controls
+   * (`flyUp` / `flyDown` / `flyVertical` / `flyHover`) always keep their LAST values: a gap must
+   * never take off, stop a landing or end a hover. Riders and flyers also hold their last move /
+   * sprint / jump for {@link INPUT_HOLD_MS} (a slow client's dragon keeps landing / steering
+   * instead of being levelled off by a neutral input), then decay linearly to neutral over
+   * {@link INPUT_DECAY_MS}. Walkers get the neutral move after the gap (they stop quickly).
+   */
+  private gapInput(seat: Seat, gapMs: number): MoveInput {
+    const last = seat.lastInput;
+    if (!last) return { ...NEUTRAL, yawDeg: seat.char.yaw };
+    const flight: Pick<MoveInput, "flyUp" | "flyDown" | "flyVertical" | "flyHover"> = {
+      flyUp: last.flyUp,
+      flyDown: last.flyDown,
+      ...(last.flyVertical !== undefined ? { flyVertical: last.flyVertical } : {}),
+      ...(last.flyHover !== undefined ? { flyHover: last.flyHover } : {}),
+    };
+    const holding = seat.char.mountId !== null || seat.char.flying;
+    const k = !holding ? 0 : gapMs <= INPUT_HOLD_MS ? 1 : Math.max(0, 1 - (gapMs - INPUT_HOLD_MS) / INPUT_DECAY_MS);
+    if (k <= 0) return { ...NEUTRAL, ...flight, yawDeg: seat.char.yaw };
+    return { move: [last.move[0] * k, last.move[1] * k], yawDeg: last.yawDeg, jump: last.jump, sprint: last.sprint, ...flight };
   }
 
   private writePlayer(p: InstanceType<typeof PlayerState>, seat: Seat): void {
@@ -621,7 +677,8 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     e.waterLevel = w.environment.waterLevel;
     e.lakeFrozen = this.physics.isFrozen;
     e.flightAllowed = w.rules.flightAllowed;
-    e.mode = w.rules.mode;
+    // The mode of the rules the round actually uses (authored rules may hold a queued change).
+    e.mode = (this.gameplay as GameplayHost | undefined)?.roundRules().rules.mode ?? w.rules.mode;
     if (!this.state.environment) this.state.environment = e;
   }
 
@@ -629,6 +686,14 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   private primarySeat(userId: string): Seat | null {
     for (const s of this.seats.values()) if (s.userId === userId && s.active && s.connected && !s.kicked) return s;
     return null;
+  }
+
+  /** `round.hostLock` payload: lock state, its holder (the world owner while locked), source, last change. */
+  private hostLockMessage(): { locked: boolean; holderId: string | null; source: "rules" | "session"; changedAt: number } {
+    const l = this.gameplay.hostLock();
+    let holder = this.ownerId;
+    if (!holder) for (const s of this.seats.values()) if (s.role === "owner" && !s.kicked) holder = s.userId;
+    return { locked: l.locked, holderId: l.locked ? holder : null, source: l.source, changedAt: Math.round(this.hostLockAt) };
   }
 
   private writeRound(r: RoundView): void {
@@ -681,6 +746,9 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       d.flags = o.flags & 0xff;
       d.teleports = o.teleports & 0xffff;
       d.prefab = o.prefab;
+      d.pitch = o.pitch ?? 0;
+      d.roll = o.roll ?? 0;
+      d.speed = o.speed ?? 0;
       if (!this.state.dynamic.has(o.id)) this.state.dynamic.set(o.id, d);
     }
     for (const k of [...this.state.dynamic.keys()]) if (!seen.has(k)) this.state.dynamic.delete(k);
@@ -723,6 +791,15 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       players: [...this.seats.values()].map((s) => ({ userId: s.userId, name: s.claims.displayName, role: s.role, connected: s.connected })),
       tick: this.tickStats(),
     };
+  }
+
+  avatars(): Array<{ userId: string; position: [number, number, number] }> {
+    return [...this.seats.values()].filter((s) => s.active && !s.kicked).map((s) => ({ userId: s.userId, position: [s.char.position[0], s.char.position[1], s.char.position[2]] }));
+  }
+
+  relocateUser(userId: string, position: readonly number[]): boolean {
+    const seat = this.activeSeatOf(userId);
+    return seat ? this.placeCharacter(seat.sessionId, position) : false;
   }
 
   reconnectOwner(token: string): string | null {
@@ -818,6 +895,7 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
     if (!seat) return false;
     seat.char = teleportCharacter(seat.char, [position[0] as number, position[1] as number, position[2] as number], yawDeg);
     seat.queue = [];
+    seat.lastInput = null;
     this.physics.setCharacter(seat.sessionId, seat.char);
     return true;
   }
@@ -894,6 +972,11 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       // Release access follows visibility, not membership; only removal from a private world matters.
       return;
     }
+    // Ownership moved (transfer): the host lock's holder follows the owner.
+    const prevOwner = this.ownerId;
+    if (e.role === "owner") this.ownerId = e.userId;
+    else if (this.ownerId === e.userId) this.ownerId = null;
+    if (this.ownerId !== prevOwner && this.gameplay.hostLock().locked) this.broadcast("round.hostLock", this.hostLockMessage());
     for (const s of [...this.seats.values()]) {
       if (s.userId !== e.userId) continue;
       if (e.role === null) {

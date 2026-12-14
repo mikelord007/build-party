@@ -186,7 +186,7 @@ export function fixturePlan(i: FixturePlanInput): Plan {
     const alts = recipe && /\b(alternatives?|variations?|variants?|versions)\b/.test(text) ? Math.min(4, Math.max(2, countIn(text, /(?:alternatives?|variations?|variants?|versions)/, 3))) : 0;
     const build = recipe ? step(kind, "generateStructure", `Building a ${kind}`, { kind, params: {}, place: { at } }) : step(kind, "placePrefab", `Placing a ${kind}`, { prefab: kind, place: { at } });
     return plan({
-      reply: `Building a ${kind} ${hasHit ? "where you pointed" : "here"}${alts ? ` and ${alts} alternatives to compare` : ""}.`,
+      reply: `Building a ${kind} ${hasHit ? "where you pointed" : at === "selection" ? "by the selection" : "in front of you"}${alts ? ` and ${alts} alternatives to compare` : ""}.`,
       intent: "build",
       produces: [kind],
       ...(alts ? { costCategory: "expensive" as const } : {}),
@@ -482,7 +482,7 @@ export function fixtureRepair(a: { failed: PlanStep; argsJson: string; code: str
     }
     return { action: "skip", stepId: a.failed.id, argsJson: a.argsJson, reason: "the entrance check could not be satisfied automatically" };
   }
-  if (a.code === "placementOverlap" || a.code === "outsideTerrain") {
+  if (a.code === "placementOverlap" || a.code === "outsideTerrain" || a.code === "noClearSpot") {
     const place = (args.place as Record<string, unknown> | undefined) ?? { at: "hit" };
     return { action: "retry", stepId: a.failed.id, argsJson: JSON.stringify({ ...args, place: { ...place, relation: "near", distance: Number(place.distance ?? 0) + 15 } }), reason: "moved it a little to find a clear spot" };
   }

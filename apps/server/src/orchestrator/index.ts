@@ -19,12 +19,13 @@ import type { WorldServices } from "../services.js";
 import type { WorldCreatedHook } from "../world/starter.js";
 import { GameSdkBehaviourCompiler } from "../gameplay/behaviour-compiler.js";
 import type { BehaviourCompiler } from "./behaviour.js";
-import { AgentOrchestrator, type OrchestratorHooks } from "./orchestrator.js";
+import type { DisplacedAvatar } from "@buildparty/protocol";
+import { AgentOrchestrator, type LiveAvatar, type OrchestratorHooks } from "./orchestrator.js";
 import { agentRoutes } from "./routes.js";
 import { worldCreatedHook } from "./world-created.js";
 import { Workspaces } from "./workspace.js";
 
-export { AgentOrchestrator } from "./orchestrator.js";
+export { AgentOrchestrator, type LiveAvatar } from "./orchestrator.js";
 
 export const DEFAULT_WORKER_BUNDLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../worker/dist/worker.bundle.mjs");
 
@@ -49,6 +50,13 @@ export interface AgentRuntimeOptions {
   /** Archil sandbox naming (tests: bp-test-). */
   sandboxNamePrefix?: string;
   sandboxIdleStopMs?: number;
+  /**
+   * Live avatar positions in a world branch (e.g. from the room state). New builds keep clear of
+   * them as well as of the positions in the job's selection. Optional; unset = selection only.
+   */
+  avatarPositions?: (worldId: string, branchId: string) => ReadonlyArray<LiveAvatar>;
+  /** Avatars left inside a committed build: move each to the safe position (room side). */
+  onAvatarsDisplaced?: (worldId: string, branchId: string, displaced: DisplacedAvatar[], jobId: string) => void;
 }
 
 export interface AgentRuntime {
@@ -111,6 +119,8 @@ export function createAgentRuntime(a: { config: ServerConfig; db: Db; logger: Lo
     ...(o.leaseTtlMs ? { leaseTtlMs: o.leaseTtlMs } : {}),
     ...(o.maxConcurrent ? { maxConcurrent: o.maxConcurrent } : {}),
     ...(o.hooks ? { hooks: o.hooks } : {}),
+    ...(o.avatarPositions ? { avatarPositions: o.avatarPositions } : {}),
+    ...(o.onAvatarsDisplaced ? { onAvatarsDisplaced: o.onAvatarsDisplaced } : {}),
   });
   const runtime: AgentRuntime = {
     orchestrator,

@@ -74,6 +74,12 @@ export const DynamicObjectState = schema(
     teleports: t.uint16(),
     /** Round-scoped spawned objects: `prefab|canonicalParamsJson`; "" for authored entities. */
     prefab: t.string(),
+    /** Mounts / vehicles: body pitch in degrees (nose up positive); 0 otherwise. */
+    pitch: t.float32(),
+    /** Mounts / vehicles: bank / roll in degrees (right side down positive); 0 otherwise. */
+    roll: t.float32(),
+    /** Mounts / vehicles / NPCs: forward speed in m/s (signed while ridden). */
+    speed: t.float32(),
   },
   "DynamicObject",
 );

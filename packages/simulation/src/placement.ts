@@ -587,3 +587,74 @@ export function planApproachRamp(hf: Heightfield, start: Vec3Tuple, dir: Vec2, o
   const edit: Extract<TerrainEdit, { kind: "ramp" }> = { kind: "ramp", region: rampRegion(from, to, width, falloff, opts.extendStart ?? 2), from, to, strength: 1, falloff };
   return { from, to, length: r4n(end), gradeTan: r4n(Math.abs(to[1] - from[1]) / end), direction: down ? "down" : "up", landed, edit };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Avatar clearance (new builds never land on a player)
+// ---------------------------------------------------------------------------------------------
+
+export interface AvatarClearanceOptions {
+  /** Proposed build centre on the ground plane. */
+  centre: Vec2;
+  /** Footprint radius of the build around `centre` (metres, XZ). */
+  radius: number;
+  /** Avatar positions on the ground plane. */
+  avatars: readonly Vec2[];
+  /** Extra gap kept between the footprint and any avatar (default 2 m). */
+  clearance?: number;
+  /** Preferred push direction (XZ, need not be unit). Default: away from the nearest avatar, else +Z. */
+  direction?: Vec2 | null;
+  /** Rejects candidate centres (e.g. outside the island). */
+  accept?: (p: Vec2) => boolean;
+  /** Longest push tried (default 400 m). */
+  maxDistance?: number;
+}
+
+/** Avatars whose XZ position lies within `radius + clearance` of `centre`. */
+export function avatarsWithin(centre: Vec2, radius: number, avatars: readonly Vec2[], clearance = 2): Vec2[] {
+  const r = radius + clearance;
+  return avatars.filter((a) => (a[0] - centre[0]) ** 2 + (a[1] - centre[1]) ** 2 < r * r);
+}
+
+/** Avatars whose XZ position lies inside `box` grown by `clearance` on X and Z. */
+export function avatarsInBox(box: AABBLike, avatars: readonly Vec2[], clearance = 2): Vec2[] {
+  return avatars.filter((a) => a[0] > box.min[0] - clearance && a[0] < box.max[0] + clearance && a[1] > box.min[2] - clearance && a[1] < box.max[2] + clearance);
+}
+
+/**
+ * Nearest centre along a push direction (then fanning out in 45-degree steps) whose footprint disc
+ * keeps `clearance` from every avatar and passes `accept`. Returns `centre` unchanged when it is
+ * already clear, or null when no candidate within `maxDistance` works. Deterministic.
+ */
+export function clearOfAvatars(o: AvatarClearanceOptions): Vec2 | null {
+  const clearance = o.clearance ?? 2;
+  const ok = (p: Vec2) => avatarsWithin(p, o.radius, o.avatars, clearance).length === 0 && (o.accept ? o.accept(p) : true);
+  if (ok(o.centre)) return o.centre;
+  let dx = o.direction?.[0] ?? 0;
+  let dz = o.direction?.[1] ?? 0;
+  if (dx * dx + dz * dz < 1e-12) {
+    let best: Vec2 | null = null;
+    let bestD = Infinity;
+    for (const a of o.avatars) {
+      const d = (a[0] - o.centre[0]) ** 2 + (a[1] - o.centre[1]) ** 2;
+      if (d < bestD) (bestD = d), (best = a);
+    }
+    dx = best ? o.centre[0] - best[0] : 0;
+    dz = best ? o.centre[1] - best[1] : 1;
+    if (dx * dx + dz * dz < 1e-12) (dx = 0), (dz = 1);
+  }
+  const l = Math.sqrt(dx * dx + dz * dz);
+  const base = Math.atan2(dx / l, dz / l);
+  const maxD = o.maxDistance ?? 400;
+  const step = Math.max(0.5, Math.min(2, o.radius / 8));
+  for (const turn of [0, 45, -45, 90, -90, 135, -135, 180]) {
+    const a = base + (turn * Math.PI) / 180;
+    const ux = Math.sin(a);
+    const uz = Math.cos(a);
+    for (let d = step; d <= maxD + 1e-9; d += step) {
+      const p: Vec2 = [Math.round((o.centre[0] + ux * d) * 100) / 100, Math.round((o.centre[1] + uz * d) * 100) / 100];
+      if (ok(p)) return p;
+      if (o.accept && !o.accept(p) && avatarsWithin(p, o.radius, o.avatars, clearance).length === 0) break;
+    }
+  }
+  return null;
+}

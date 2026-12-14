@@ -17,6 +17,7 @@ import {
   InviteRedeemRequest,
   InviteRedeemResponse,
   type Role,
+  type WorldSummaryDto,
 } from "@buildparty/protocol";
 import { Router } from "express";
 import { mintRoomTicket, type ServerRoomTicketClaims } from "../auth/room-ticket.js";
@@ -186,7 +187,7 @@ export function worldRoutes(ctx: AppContext): Router {
           await ctx.storage.deleteWorldDisk(locator).catch(() => undefined);
           return fail(503, "storageUnavailable", "The world could not be created right now. Try again in a moment.", "seed");
         }
-        step({ key: "seed", label: body.startEmpty ? "Empty world committed" : "Starter island committed", status: "done", ms: Date.now() - t1, detail: `revision ${revision}` });
+        step({ key: "seed", label: body.startEmpty ? "Empty world committed" : "Starter island committed", status: "done", ms: Date.now() - t1, detail: `version ${revision}` });
         step({ key: "room", label: "World ready to open", status: "done", ms: 0, detail: "The live room starts when the first player joins." });
         const hook = services.onWorldCreated;
         if (hook) {
@@ -212,9 +213,18 @@ export function worldRoutes(ctx: AppContext): Router {
 
   r.get("/worlds", requireAuth, async (req, res) => {
     const worlds = await listWorldsForUser(db, auth(req).user.id);
-    res.json({
-      worlds: worlds.map((w) => ({ ...w, lastOpenedAt: w.lastOpenedAt?.toISOString() ?? null, updatedAt: w.updatedAt.toISOString() })),
-    });
+    // Live occupancy of the world's draft rooms hosted by THIS process (0 without rooms; a world
+    // hosted by another API process also reads 0 here).
+    const players = (worldId: string) =>
+      (ctx.services?.rooms?.rooms(worldId) ?? []).filter((x) => x.target.kind === "draft").reduce((n, x) => n + x.players.filter((p) => p.connected).length, 0);
+    const out: WorldSummaryDto[] = worlds.map(({ defaultBranchId, thumbnailRevision, thumbnailHash, ...w }) => ({
+      ...w,
+      lastOpenedAt: w.lastOpenedAt?.toISOString() ?? null,
+      updatedAt: w.updatedAt.toISOString(),
+      thumbnail: thumbnailHash && thumbnailRevision ? { hash: thumbnailHash, url: `/api/worlds/${w.worldId}/branches/${defaultBranchId}/revisions/${thumbnailRevision}/thumbnail` } : null,
+      currentPlayers: players(w.worldId),
+    }));
+    res.json({ worlds: out });
   });
 
   r.get("/worlds/:worldId", requireAuth, authorize(db, "observe"), async (req, res) => {

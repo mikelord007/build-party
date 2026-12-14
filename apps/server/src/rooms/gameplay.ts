@@ -1,4 +1,4 @@
-import type { GameMode, Role, WorldState } from "@buildparty/protocol";
+import type { GameMode, GameRules, Role, WorldState } from "@buildparty/protocol";
 import type { CharacterState, DynamicObject, MoveInput } from "@buildparty/simulation";
 
 /**
@@ -52,6 +52,22 @@ export interface GameplayRoomApi {
   environmentChanged(): void;
   /** Best-effort durable record of a finished round (never per frame). */
   recordRound(r: RoundRecord): void;
+  /** The round's active / queued rules changed (round start / return, safe edit). */
+  rulesChanged(view: RoundRulesView): void;
+  /** The round host lock changed. */
+  hostLockChanged(view: HostLockView): void;
+}
+
+/** Rules the round uses (authored `state.rules` may hold changes queued for the next round). */
+export interface RoundRulesView {
+  rules: GameRules;
+  queued: GameRules | null;
+  roundId: string | null;
+}
+
+export interface HostLockView {
+  locked: boolean;
+  source: "rules" | "session";
 }
 
 export type InteractOutcome = { ok: true } | { ok: false; reason: "missing" | "outOfReach" | "cooldown" | "notAllowed" | "alreadyClaimed" };
@@ -86,7 +102,11 @@ export interface GameplayHost {
   canFly(userId: string, base: boolean): boolean;
   /** Team of a player ("" = none). */
   teamOf(userId: string): string;
-  /** Things a late joiner needs beyond synced state (visibility, inventory, diagnostics). */
+  /** Things a late joiner needs beyond synced state (visibility, inventory, diagnostics, round rules). */
   sendJoinViews(userId: string, isBuilder: boolean): void;
+  /** Rules in force for the current / next round, plus any queued change. */
+  roundRules(): RoundRulesView;
+  /** Current host lock state. */
+  hostLock(): HostLockView;
   dispose(): void;
 }

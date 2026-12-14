@@ -25,7 +25,7 @@ describe("worlds", () => {
     expect(got.body.world).toMatchObject({ title: "Castle Island", role: "owner", startEmpty: true, createdFromPrompt: "a castle on a hill", storage: { provider: "memory" } });
     expect(got.body.branches).toEqual([{ branchId: "main", name: "Main", headRevision: 0, headRevisionId: null }]);
     const list = await as(s.baseUrl, g).get("/api/worlds");
-    expect(list.body.worlds[0]).toMatchObject({ worldId: r.body.worldId, role: "owner", ownerName: "Maker", headRevision: 0 });
+    expect(list.body.worlds[0]).toMatchObject({ worldId: r.body.worldId, role: "owner", ownerName: "Maker", headRevision: 0, thumbnail: null, currentPlayers: 0 });
   });
 
   it("rejects unknown fields and bad titles with the uniform error format", async () => {

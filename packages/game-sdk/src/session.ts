@@ -375,6 +375,10 @@ export class GameSession implements GameHost {
   setHostLock(locked: boolean | null): void {
     this.hostLockedOverride = locked;
   }
+  /** Where {@link hostLocked} comes from: the round's `rules.hostLock` or a session override. */
+  get hostLockSource(): "rules" | "session" {
+    return this.hostLockedOverride === null ? "rules" : "session";
+  }
 
   // =============================================================================================
   // GameHost: queries
@@ -1484,27 +1488,43 @@ export class GameSession implements GameHost {
 
   private updateDynamic(): void {
     const seen = new Set<string>();
-    const put = (id: string, kind: DynamicObject["kind"], extra: Partial<DynamicObject> = {}) => {
+    const put = (id: string, kind: DynamicObject["kind"], extra: Partial<DynamicObject> = {}, speedFromMotion = false) => {
       const pose = this.pose(id);
       if (!pose) return;
       seen.add(id);
       const prev = this.dynamic.get(id);
       const vel: V3 = prev ? [(pose.position[0] - prev.position[0]) * this.tickHz, (pose.position[1] - prev.position[1]) * this.tickHz, (pose.position[2] - prev.position[2]) * this.tickHz] : [0, 0, 0];
       const obj: DynamicObject = { ...(prev ?? this.dynObj(id, kind, pose, this.prefabOf(id))), kind, position: v3(pose.position), rotation: q4(pose.rotation), velocity: vel, ...extra };
+      if (speedFromMotion) obj.speed = Math.hypot(vel[0], vel[2]);
       if (this.removed.has(id) || this.hiddenGlobal.has(id)) obj.flags |= DYNAMIC_FLAGS.hidden;
       else obj.flags &= ~DYNAMIC_FLAGS.hidden;
-      const same = prev && prev.position.every((x, i) => Math.abs(x - (obj.position[i] as number)) < 1e-4) && prev.rotation.every((x, i) => Math.abs(x - (obj.rotation[i] as number)) < 1e-5) && prev.flags === obj.flags && prev.riderId === obj.riderId && prev.anim === obj.anim;
+      const near = (a: number | undefined, b: number | undefined, eps: number) => Math.abs((a ?? 0) - (b ?? 0)) < eps;
+      const same =
+        prev &&
+        prev.position.every((x, i) => Math.abs(x - (obj.position[i] as number)) < 1e-4) &&
+        prev.rotation.every((x, i) => Math.abs(x - (obj.rotation[i] as number)) < 1e-5) &&
+        prev.flags === obj.flags &&
+        prev.riderId === obj.riderId &&
+        prev.anim === obj.anim &&
+        near(prev.pitch, obj.pitch, 0.05) &&
+        near(prev.roll, obj.roll, 0.05) &&
+        near(prev.speed, obj.speed, 0.01);
       if (!same) this.dynamic.upsert(obj);
     };
     for (const id of this.movers.keys()) if (this.live.has(id)) put(id, "mover");
     for (const a of this.actors.values()) {
-      if (!this.live.has(a.id) && !this.spawned.has(a.id) && a.riders.every((r) => r === null)) continue;
+      // Rideable bodies (mounts / vehicles) are always replicated, even idle and riderless, so
+      // clients have their live pose (and grounded / airborne state) from the first patch.
+      if (a.def === null && !this.live.has(a.id) && !this.spawned.has(a.id) && a.riders.every((r) => r === null)) continue;
       const kind: DynamicObject["kind"] = a.model === "npc" ? "npc" : a.model === "kart" || a.model === "hoverKart" || a.model === "boat" ? "vehicle" : "mount";
       let flags = 0;
       if (a.riders.some((r) => r !== null)) flags |= DYNAMIC_FLAGS.ridden;
-      if (a.flying || (a.mount && !a.mount.grounded)) flags |= DYNAMIC_FLAGS.airborne;
+      const airborne = a.mount ? !a.mount.grounded : a.flying || !a.npc.grounded;
+      flags |= airborne ? DYNAMIC_FLAGS.airborne : DYNAMIC_FLAGS.grounded;
       if (a.hostile) flags |= DYNAMIC_FLAGS.hostile;
-      put(a.id, kind, { riderId: a.riders[0] ?? null, flags });
+      // Ridden: the mount model's pitch / roll / signed speed; free: level, speed from the motion.
+      const motion: Partial<DynamicObject> = a.mount ? { pitch: a.mount.pitch, roll: a.mount.roll, speed: a.mount.speed } : { pitch: 0, roll: 0 };
+      put(a.id, kind, { riderId: a.riders[0] ?? null, flags, ...motion }, a.mount === null);
     }
     for (const [id, s] of this.spawned) if (!seen.has(id)) put(id, PICKUP_PREFABS.has(s.prefab) ? "pickup" : "spawned");
     for (const o of this.dynamic.list()) if (!seen.has(o.id)) this.dynamic.remove(o.id);

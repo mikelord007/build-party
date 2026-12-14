@@ -43,6 +43,12 @@ export interface DynamicObject {
   teleports: number;
   /** Prefab reference for spawned objects (`prefab|canonicalParamsJson`), "" for authored ones. */
   prefab: string;
+  /** Mounts / vehicles: body pitch (degrees, nose up positive). Absent = 0. */
+  pitch?: number;
+  /** Mounts / vehicles: visual bank / roll (degrees, right side down positive). Absent = 0. */
+  roll?: number;
+  /** Mounts / vehicles: signed forward speed (m/s). Absent = 0. */
+  speed?: number;
 }
 
 /** Compact JSON-safe array form: 16 entries. */

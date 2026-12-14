@@ -23,6 +23,8 @@ export interface AgentServer {
   diskRoot: string;
   logs: string[];
   logger: ReturnType<typeof createMemoryLogger>;
+  /** Extra temp dirs (e.g. {@link secondRuntime} scratch roots) removed by `stop()`. */
+  tempDirs: string[];
   stop(): Promise<void>;
 }
 
@@ -47,6 +49,7 @@ export async function startAgentServer(o: { env?: Record<string, string>; agents
   await new Promise<void>((r) => world.server.listen(0, "127.0.0.1", () => r()));
   const addr = world.server.address();
   const port = typeof addr === "object" && addr ? addr.port : 0;
+  const tempDirs: string[] = [];
   return {
     world,
     db: database.db,
@@ -57,6 +60,7 @@ export async function startAgentServer(o: { env?: Record<string, string>; agents
     diskRoot,
     logs: logger.lines,
     logger,
+    tempDirs,
     async stop() {
       await world.stopWorld();
       await new Promise<void>((r) => {
@@ -66,13 +70,17 @@ export async function startAgentServer(o: { env?: Record<string, string>; agents
       if (ownsDatabase) await database.drop();
       rmSync(diskRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
 }
 
 /** A second orchestrator instance on the same database / services (lease takeover, crash). */
 export function secondRuntime(s: AgentServer, o: AgentRuntimeOptions) {
-  return createAgentRuntime({ config: s.config, db: s.db, logger: s.logger, services: s.world.services, options: { pollMs: 100, leaseTtlMs: 3_000, autoStart: false, scratchRoot: mkdtempSync(path.join(os.tmpdir(), "bp-agent-scratch2-")), ...o } });
+  // The scratch root is registered with the server so its stop() removes it (these dirs used to leak).
+  const scratchRoot = o.scratchRoot ?? mkdtempSync(path.join(os.tmpdir(), "bp-agent-scratch2-"));
+  if (!o.scratchRoot) s.tempDirs.push(scratchRoot);
+  return createAgentRuntime({ config: s.config, db: s.db, logger: s.logger, services: s.world.services, options: { pollMs: 100, leaseTtlMs: 3_000, autoStart: false, ...o, scratchRoot } });
 }
 
 export async function landmarks(s: AgentServer, worldId: string) {

@@ -66,6 +66,10 @@ export interface LiveRoom {
   reconnectOwner(token: string): string | null;
   /** Notify clients, flush pending commits and close with a reconnect hint. */
   shutdown(reason: string): Promise<void>;
+  /** Current avatar positions of the controlling (active, not kicked) seats (agent placement clearance). */
+  avatars?(): Array<{ userId: string; position: [number, number, number] }>;
+  /** Move a user's avatar (active seat) to `position`; false when the user has no seat here. */
+  relocateUser?(userId: string, position: readonly number[]): boolean;
 }
 
 export interface RoomRuntime {
@@ -93,6 +97,10 @@ export function roomKeyFor(target: RoomTicketTarget, worldId: string, branchId: 
 export interface RoomsHandle {
   gateway: RoomGateway;
   config: RoomRuntimeConfig;
+  /** Avatar positions in the draft room(s) of a world branch hosted by this process. */
+  avatars(worldId: string, branchId: string): Array<{ userId: string; position: [number, number, number] }>;
+  /** Move avatars a new build ended up covering to the given safe spots (draft rooms of the branch). Returns how many moved. */
+  relocate(worldId: string, branchId: string, moves: ReadonlyArray<{ userId: string; position: readonly number[] }>): number;
   /** Graceful stop: notify, flush commits, close rooms (reconnect hint), stop the transport. */
   shutdown(): Promise<void>;
 }
@@ -192,6 +200,24 @@ export async function attachRooms(
   return {
     gateway,
     config,
+    avatars(worldId, branchId) {
+      const out: Array<{ userId: string; position: [number, number, number] }> = [];
+      for (const r of runtime.rooms.values()) {
+        const i = r.info();
+        if (i.worldId !== worldId || i.branchId !== branchId || i.target.kind !== "draft") continue;
+        out.push(...(r.avatars?.() ?? []));
+      }
+      return out;
+    },
+    relocate(worldId, branchId, moves) {
+      let n = 0;
+      for (const r of runtime.rooms.values()) {
+        const i = r.info();
+        if (i.worldId !== worldId || i.branchId !== branchId || i.target.kind !== "draft") continue;
+        for (const m of moves) if (m.position.length >= 3 && m.position.every(Number.isFinite) && r.relocateUser?.(m.userId, m.position)) n++;
+      }
+      return n;
+    },
     shutdown() {
       stopping ??= (async () => {
         await Promise.all([...runtime.rooms.values()].map((r) => r.shutdown("server shutting down").catch(() => undefined)));

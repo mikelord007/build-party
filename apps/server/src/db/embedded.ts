@@ -255,11 +255,15 @@ function makeHandle(a: {
     async stop() {
       if (!a.owned || stopped) return;
       stopped = true;
+      // Children (checkpointer, io_workers, ...) are captured first: once the postmaster is gone they
+      // can no longer be found by parent pid, and an orphaned io_worker has been seen surviving a stop.
+      const children = capturePostmasterChildren(a.dataDir);
       try {
         const code = await run(a.bins.pg_ctl, ["stop", "-D", a.dataDir, "-m", "fast", "-w", "-t", "30"], 40_000).catch(() => -1);
         if (code !== 0) await run(a.bins.pg_ctl, ["stop", "-D", a.dataDir, "-m", "immediate", "-w", "-t", "15"], 20_000).catch(() => -1);
         // Still there (pg_ctl could not signal it): kill the postmaster and its children by pid.
-        if (postmasterAlive(a.dataDir)) killPostmasterSync(a.bins, a.dataDir);
+        if (postmasterAlive(a.dataDir)) killPostmasterSync(a.bins, a.dataDir, children);
+        else killSurvivingChildren(children);
       } finally {
         fallback?.dispose();
         rmSync(path.join(path.dirname(a.dataDir), "owner.pid"), { force: true });
@@ -287,7 +291,7 @@ function installExitFallback(bins: PgBinaries, dataDir: string): { dispose(): vo
     if (done) return;
     done = true;
     try {
-      if (postmasterAlive(dataDir)) killPostmasterSync(bins, dataDir);
+      if (postmasterAlive(dataDir)) killPostmasterSync(bins, dataDir, capturePostmasterChildren(dataDir));
     } catch {
       /* exiting anyway */
     }
@@ -354,19 +358,120 @@ function postmasterAlive(dataDir: string, pg: Set<number> | null = postgresPids(
   return pg ? pg.has(pid) : pidAlive(pid);
 }
 
-/** Stop the postmaster of `dataDir` synchronously: pg_ctl immediate, then kill the pid (tree on Windows). */
-function killPostmasterSync(bins: PgBinaries | null, dataDir: string): void {
-  if (bins) spawnSync(bins.pg_ctl, ["stop", "-D", dataDir, "-m", "immediate", "-w", "-t", "10"], { stdio: "ignore", windowsHide: true, timeout: 15_000 });
-  const pid = postmasterPid(dataDir);
-  if (pid === null || !postmasterAlive(dataDir)) return;
-  if (os.platform() === "win32") spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 15_000 });
-  else {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      /* gone */
+/**
+ * Stop the postmaster of `dataDir` synchronously: pg_ctl immediate, then kill the pid (tree on Windows),
+ * then any of the previously captured `children` that survived. Pass children captured BEFORE the stop.
+ */
+function killPostmasterSync(bins: PgBinaries | null, dataDir: string, children: PostgresChild[] = capturePostmasterChildren(dataDir)): void {
+  try {
+    if (bins) spawnSync(bins.pg_ctl, ["stop", "-D", dataDir, "-m", "immediate", "-w", "-t", "10"], { stdio: "ignore", windowsHide: true, timeout: 15_000 });
+    const pid = postmasterPid(dataDir);
+    if (pid === null || !postmasterAlive(dataDir)) return;
+    if (os.platform() === "win32") spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 15_000 });
+    else {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
     }
+  } finally {
+    killSurvivingChildren(children);
   }
+}
+
+/** A postgres child process of a postmaster, identified by pid + creation time (guards against pid reuse). */
+export interface PostgresChild {
+  pid: number;
+  /** Process start marker as reported by the OS (Windows CreationDate / ps lstart); null if unknown. */
+  started: string | null;
+}
+
+/** Live postgres processes whose parent is `ppid` (Windows: CIM; elsewhere: ps). Never throws. */
+export function postgresChildrenOf(ppid: number): PostgresChild[] {
+  try {
+    if (os.platform() === "win32") {
+      const script = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${Math.trunc(ppid)} AND Name='postgres.exe'" | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o'))" }`;
+      const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
+      if (r.status !== 0 || typeof r.stdout !== "string") return [];
+      return parseChildLines(r.stdout);
+    }
+    const r = spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm=,lstart="], { encoding: "utf8", timeout: 10_000 });
+    if (r.status !== 0 || typeof r.stdout !== "string") return [];
+    const out: PostgresChild[] = [];
+    for (const line of r.stdout.split(/\r?\n/)) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+      if (m && Number(m[2]) === ppid && /postgres/.test(m[3]!)) out.push({ pid: Number(m[1]), started: m[4]!.trim() || null });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function parseChildLines(stdout: string): PostgresChild[] {
+  const out: PostgresChild[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^(\d+)\s*(\S*)$/.exec(line.trim());
+    if (m) out.push({ pid: Number(m[1]), started: m[2] || null });
+  }
+  return out;
+}
+
+/** Children of the postmaster running on `dataDir` (empty when none is running). */
+function capturePostmasterChildren(dataDir: string): PostgresChild[] {
+  const pid = postmasterPid(dataDir);
+  if (pid === null || !postmasterAlive(dataDir)) return [];
+  return postgresChildrenOf(pid);
+}
+
+/** All running postgres processes -> start marker (one OS query). Null when the query failed. */
+function postgresStartMarkers(): Map<number, string | null> | null {
+  try {
+    if (os.platform() === "win32") {
+      const script = `Get-CimInstance Win32_Process -Filter "Name='postgres.exe'" | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o'))" }`;
+      const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
+      if (r.status !== 0 || typeof r.stdout !== "string") return null;
+      return new Map(parseChildLines(r.stdout).map((c) => [c.pid, c.started] as const));
+    }
+    const r = spawnSync("ps", ["-A", "-o", "pid=,comm=,lstart="], { encoding: "utf8", timeout: 10_000 });
+    if (r.status !== 0 || typeof r.stdout !== "string") return null;
+    const out = new Map<number, string | null>();
+    for (const line of r.stdout.split(/\r?\n/)) {
+      const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+      if (m && /postgres/.test(m[2]!)) out.set(Number(m[1]), m[3]!.trim() || null);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Kill captured postgres children that outlived their postmaster. A pid is only killed while it is still
+ * a postgres process with the same start marker as when captured, so a reused pid is never touched.
+ * Returns the pids killed.
+ */
+export function killSurvivingChildren(children: PostgresChild[]): number[] {
+  const killed: number[] = [];
+  if (children.length === 0) return killed;
+  const markers = postgresStartMarkers();
+  if (!markers) return killed; // cannot verify identity: never kill blind
+  for (const c of children) {
+    if (!markers.has(c.pid)) continue; // gone, or no longer postgres
+    const now = markers.get(c.pid) ?? null;
+    if (c.started && now && c.started !== now) continue; // pid reused
+    if (os.platform() === "win32") spawnSync("taskkill", ["/F", "/PID", String(c.pid)], { stdio: "ignore", windowsHide: true, timeout: 15_000 });
+    else {
+      try {
+        process.kill(c.pid, "SIGKILL");
+      } catch {
+        continue;
+      }
+    }
+    killed.push(c.pid);
+  }
+  return killed;
 }
 
 function isInside(parent: string, child: string): boolean {
@@ -393,6 +498,8 @@ export interface SweepResult {
 }
 
 /**
+ * Also removes `bp-agent*` test scratch dirs untouched for `agentMinAgeMs` (default 6 h).
+ *
  * Remove stale `bp-*` temp dirs that hold an embedded PostgreSQL cluster (test runs: `bp-server-test-pg-*`;
  * e2e: `bp-e2e-*` with the cluster under `postgres/`). A dir is only touched when nothing uses it:
  * - postmaster dead (no postmaster.pid, or its pid is not a running postgres) AND the owner process in
@@ -402,9 +509,10 @@ export interface SweepResult {
  *   it any more) -> the postmaster is stopped, then the dir is deleted;
  * - a live owner, or a live postmaster without an owner record -> left alone.
  */
-export function sweepStaleTempClusters(o: { tmpDir?: string; keep?: string; logger?: Logger; minAgeMs?: number; bins?: PgBinaries | null } = {}): SweepResult {
+export function sweepStaleTempClusters(o: { tmpDir?: string; keep?: string; logger?: Logger; minAgeMs?: number; agentMinAgeMs?: number; bins?: PgBinaries | null } = {}): SweepResult {
   const tmp = o.tmpDir ?? os.tmpdir();
   const minAge = o.minAgeMs ?? 10 * 60_000;
+  const agentMinAge = o.agentMinAgeMs ?? 6 * 3600_000;
   const out: SweepResult = { removed: [], stopped: [], kept: [] };
   let names: string[];
   try {
@@ -418,7 +526,20 @@ export function sweepStaleTempClusters(o: { tmpDir?: string; keep?: string; logg
     const dir = path.join(tmp, name);
     if (keep && (keep === dir || isInside(dir, keep))) continue;
     const base = [dir, path.join(dir, "postgres")].find((b) => existsSync(path.join(b, "data", "PG_VERSION")));
-    if (!base) continue; // not a cluster dir: not ours to judge
+    if (!base) {
+      // Agent test scratch / disk dirs (`bp-agent-*`, incl. `bp-agent-scratch2-*`) hold no server; they
+      // leak when a test process dies before teardown. Removed only when nothing in them changed for a
+      // long time (a run in progress keeps touching its dirs).
+      if (name.startsWith("bp-agent") && staleAgentDir(dir, agentMinAge)) {
+        try {
+          rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+          out.removed.push(dir);
+        } catch (err) {
+          o.logger?.warn("could not remove stale agent temp dir", { dir, err: String(err) });
+        }
+      }
+      continue; // otherwise not a cluster dir: not ours to judge
+    }
     const dataDir = path.join(base, "data");
     pg ??= postgresPids();
     const owner = readPid(path.join(base, "owner.pid"));
@@ -458,6 +579,24 @@ export function sweepStaleTempClusters(o: { tmpDir?: string; keep?: string; logg
   return out;
 }
 
+/** True when `dir` and its direct entries were all last modified more than `minAgeMs` ago. */
+function staleAgentDir(dir: string, minAgeMs: number): boolean {
+  try {
+    if (!statSync(dir).isDirectory()) return false;
+    let newest = statSync(dir).mtimeMs;
+    for (const e of readdirSync(dir).slice(0, 500)) {
+      try {
+        newest = Math.max(newest, statSync(path.join(dir, e)).mtimeMs);
+      } catch {
+        /* vanished */
+      }
+    }
+    return Date.now() - newest >= minAgeMs;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Stop whatever postmaster runs on `<baseDir>/data`, whoever started it (harness fallback after a
  * hard kill of the owning server process). Returns true when nothing is left running.
@@ -465,8 +604,9 @@ export function sweepStaleTempClusters(o: { tmpDir?: string; keep?: string; logg
 export async function stopEmbeddedPostgresAt(baseDir: string): Promise<boolean> {
   const dataDir = path.join(path.resolve(baseDir), "data");
   if (!postmasterAlive(dataDir)) return true;
+  const children = capturePostmasterChildren(dataDir);
   const bins = await loadBinaries().catch(() => null);
-  killPostmasterSync(bins, dataDir);
+  killPostmasterSync(bins, dataDir, children);
   return !postmasterAlive(dataDir);
 }
 

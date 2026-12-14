@@ -24,6 +24,7 @@ Plan rules:
 - steps form a DAG: dependsOn lists step ids that must finish first; independent steps run concurrently. Keep plans small (1-6 steps). Step ids: lowercase, e.g. castle, towers, forest, check-entrance.
 - argsJson is a JSON object string with the act tool's arguments (reference below). Use place refs, never invent coordinates when a ref exists.
 - "here"/"this spot" means place ref "hit". "this"/"that one"/"it" means the selection; "the left one" means target "selected:left".
+- New builds never go on top of a player: place ref "player" means in front of the player (the server adds half the build's size plus a gap), and the server moves any build whose footprint would cover a player.
 - Edit only what the player asked about. Never touch other players' objects unless the request names them.
 - Add a simulate step when the request implies a functional constraint (e.g. keep the entrance usable, room for horses, reachable); put that constraint in successConditions.
 - waitFor: when a step needs something another job is still building (e.g. a forest around a castle that does not exist yet), set waitFor to its tag (e.g. "castle") and use tag:<tag> refs.
@@ -110,6 +111,8 @@ export function buildContext(a: { job: JobRecord; view: WorldView; thread: Threa
     for (const s of sel.selected) if (!st.entities[s.id]) selLines.push(`- ${s.id} (no longer exists)`);
   } else selLines.push("Selected: nothing.");
   if (sel.player) selLines.push(`Player at (${sel.player.position.map(r1).join(", ")}), facing ${Math.round(sel.player.facingYawDeg)} deg.`);
+  const others = view.avatars.filter((p) => !sel.player || Math.hypot(p[0] - sel.player.position[0], p[2] - sel.player.position[2]) > 0.05);
+  if (others.length) selLines.push(`Other players (${others.length}, keep builds off them): ${others.slice(0, 8).map((p) => `${view.bearing(p)}`).join("; ")}.`);
   sections.push({ key: "selection", lines: selLines, shrinkable: false });
 
   const l = view.terrain.landmarks;

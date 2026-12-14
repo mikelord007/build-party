@@ -111,7 +111,19 @@ export async function createWorldApp(o: WorldAppOptions): Promise<WorldApp> {
     ...(o.onWorldCreated ? { onWorldCreated: o.onWorldCreated } : {}),
   };
   // --- agents: runtime composed here; routes via extend, world-created hook chained after any caller hook.
-  const agents = o.agents ? createAgentRuntime({ config: o.config, db: o.db, logger: o.logger, services, options: o.agents }) : null;
+  // Live avatar positions (placement clearance) come from this process' rooms unless the caller supplies them;
+  // `rooms` is attached below, so the closure binds late.
+  let roomsRef: RoomsHandle | null = null;
+  const agentOptions: AgentRuntimeOptions | false | undefined = o.agents ? {
+        avatarPositions: (w, b) => roomsRef?.avatars(w, b) ?? [],
+        // Fallback when a finished build still covers someone: move them to the safe spot the job computed.
+        onAvatarsDisplaced: (w, b, displaced, jobId) => {
+          const moved = roomsRef?.relocate(w, b, displaced) ?? 0;
+          if (moved) o.logger.info("moved avatars out of a new build", { worldId: w, jobId, moved });
+        },
+        ...o.agents,
+      } : o.agents;
+  const agents = agentOptions ? createAgentRuntime({ config: o.config, db: o.db, logger: o.logger, services, options: agentOptions }) : null;
   if (agents) {
     const prev = services.onWorldCreated;
     services.onWorldCreated = async (w, prompt) => {
@@ -144,6 +156,7 @@ export async function createWorldApp(o: WorldAppOptions): Promise<WorldApp> {
   if (o.rooms !== false) {
     rooms = await attachRooms(server, { db: o.db, ticketKey: app.ctx.ticketKey, services, logger: o.logger, config: o.rooms ?? {} });
     services.rooms = rooms.gateway;
+    roomsRef = rooms;
   }
   let stopping: Promise<void> | null = null;
   return {

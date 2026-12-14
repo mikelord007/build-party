@@ -11,21 +11,22 @@
  *   GET  /api/worlds/:worldId/branches/:branchId/compare?from=&to=        observe  CompareDto
  *   POST /api/worlds/:worldId/fork                                        edit     ForkWorldBody -> ForkResultDto
  *   POST /api/worlds/:worldId/import                                      edit     ImportBody -> { import: ImportDto }
+ *   GET  /api/worlds/:worldId/imports[?branchId=]                         observe  per-entity import attribution (WorldImportsResponse)
  *   GET  /api/worlds/:worldId/imports/:importId                           edit
  *   POST /api/worlds/:worldId/imports/:importId/(apply|reject|revert)     edit
  *   GET  /api/worlds/:worldId/behind/branching[?branchId=]                observe  "Behind the world" branching block
  */
-import { CreateSaveBody, ForkWorldBody, ImportBody, ThumbnailUploadBody } from "@buildparty/protocol";
+import { CreateSaveBody, type EntityImportAttribution, ForkWorldBody, ImportBody, ThumbnailUploadBody, type WorldImportsResponse } from "@buildparty/protocol";
 import { Router } from "express";
 import { z } from "zod";
 import { auth, requireAuth } from "../auth/session.js";
 import { ApiError } from "../http/errors.js";
-import { authorize, worldAccess } from "../worlds/authorize.js";
+import { authorize, resolveWorldAccess, worldAccess } from "../worlds/authorize.js";
 import { readRevisionState } from "../worlds/history-routes.js";
 import { auditor, type BranchingDeps, branchOf, countToday, capExceeded, servicesOf, thumbnailUrl } from "./common.js";
 import { compareStates } from "./compare.js";
 import { forkWorld } from "./fork.js";
-import { applyImport, getImport, importDto, rejectImport, revertImport, startImport } from "./import.js";
+import { applyImport, getImport, importDto, listEntityImports, rejectImport, revertImport, startImport } from "./import.js";
 import { behindBranching } from "./behind.js";
 import { createNamedSave, getSave, SAVE_COLS, SAVE_FROM, saveDto, type SaveRow } from "./saves.js";
 
@@ -87,14 +88,14 @@ export function branchingRoutes(d: BranchingDeps): Router {
     const { world } = worldAccess(req);
     const branch = await branchOf(db, world.id, String(req.params.branchId));
     const n = RevParam.safeParse(req.params.revision);
-    if (!n.success) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+    if (!n.success) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
     const body = ThumbnailUploadBody.parse(req.body ?? {});
     const bytes = new Uint8Array(Buffer.from(body.data, "base64"));
     if (bytes.byteLength === 0 || bytes.byteLength > MAX_THUMBNAIL_BYTES) throw new ApiError(413, "payloadTooLarge", `Thumbnails must be at most ${MAX_THUMBNAIL_BYTES / 1024} KiB.`);
     const sniffed = sniffImage(bytes);
     if (!sniffed || sniffed !== body.mime) throw new ApiError(400, "invalidRequest", "Thumbnails must be PNG or WebP images.");
     const rev = await db.query(`SELECT 1 FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [world.id, branch.id, n.data]);
-    if ((rev.rowCount ?? 0) === 0) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+    if ((rev.rowCount ?? 0) === 0) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
     const put = await s().storage.open(world.storageDiskId).putBlob("preview", bytes, { mime: sniffed });
     await db.query(`UPDATE revisions SET thumbnail_hash = $4 WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [world.id, branch.id, n.data, put.hash]);
     res.status(201).json({ hash: put.hash, url: thumbnailUrl(world.id, branch.id, n.data), bytes: put.size, mime: sniffed, source: "upload" });
@@ -105,7 +106,7 @@ export function branchingRoutes(d: BranchingDeps): Router {
     const { world } = worldAccess(req);
     const branch = await branchOf(db, world.id, String(req.params.branchId));
     const n = RevParam.safeParse(req.params.revision);
-    if (!n.success) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+    if (!n.success) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
     const ws = d.workspaces();
     if (!ws) throw new ApiError(503, "agentUnavailable", "Preview rendering needs the worker, which is off on this server.");
     const { row, state } = await readRevisionState(ctx, world.id, world.storageDiskId, branch.id, n.data);
@@ -153,7 +154,7 @@ export function branchingRoutes(d: BranchingDeps): Router {
     const { world } = worldAccess(req);
     const branch = await branchOf(db, world.id, String(req.params.branchId));
     const q = z.strictObject({ from: RevParam, to: RevParam }).safeParse(req.query);
-    if (!q.success) throw new ApiError(400, "invalidRequest", "Give from and to revision numbers.");
+    if (!q.success) throw new ApiError(400, "invalidRequest", "Give from and to version numbers.");
     const [a, b] = await Promise.all([readRevisionState(ctx, world.id, world.storageDiskId, branch.id, q.data.from), readRevisionState(ctx, world.id, world.storageDiskId, branch.id, q.data.to)]);
     res.json(compareStates({ revision: q.data.from, revisionId: a.row.id, state: a.state, heights: a.manifest.terrain.heights }, { revision: q.data.to, revisionId: b.row.id, state: b.state, heights: b.manifest.terrain.heights }));
   });
@@ -180,6 +181,36 @@ export function branchingRoutes(d: BranchingDeps): Router {
     const row = await startImport(db, s(), limits, { world, branchId, userId: a.user.id, role, body });
     await audit(req, { action: "world.import", worldId: world.id, targetType: "import", targetId: row.id, details: { status: row.status, sourceWorldId: row.sourceReleaseId ? null : row.sourceWorldId, sourceReleaseId: row.sourceReleaseId, entities: row.entityIds.length } });
     res.status(row.status === "applied" ? 201 : 200).json({ import: importDto(row) });
+  });
+
+  r.get("/worlds/:worldId/imports", requireAuth, authorize(db, "observe"), async (req, res) => {
+    const a = auth(req);
+    const { world } = worldAccess(req);
+    const branchId = typeof req.query.branchId === "string" ? req.query.branchId : world.defaultBranchId;
+    await branchOf(db, world.id, branchId);
+    const rows = await listEntityImports(db, world.id, branchId);
+    // The source world id is only shown to callers who can open that world.
+    const canOpen = new Map<string, boolean>();
+    for (const w of new Set(rows.map((x) => x.sourceWorldId))) canOpen.set(w, (await resolveWorldAccess(db, w, a.user.id)) !== null);
+    // ... and the source title only to those, or when the source is a live PUBLIC release.
+    const relIds = [...new Set(rows.map((x) => x.sourceReleaseId).filter((x): x is string => x !== null))];
+    const publicRel = new Set(
+      relIds.length
+        ? (await db.query<{ id: string }>(`SELECT id FROM releases WHERE id = ANY($1::text[]) AND visibility = 'public' AND unpublished_at IS NULL`, [relIds])).rows.map((x) => x.id)
+        : [],
+    );
+    const imports: EntityImportAttribution[] = rows.map((x) => ({
+      entityId: x.entityId,
+      importId: x.importId,
+      sourceWorldId: canOpen.get(x.sourceWorldId) ? x.sourceWorldId : null,
+      sourceReleaseId: x.sourceReleaseId,
+      sourceTitle: canOpen.get(x.sourceWorldId) || (x.sourceReleaseId !== null && publicRel.has(x.sourceReleaseId)) ? x.sourceTitle : null,
+      sourceRevision: x.sourceRevision,
+      importedBy: x.importedBy ? { userId: x.importedBy, displayName: x.importedByName ?? "Someone" } : null,
+      at: x.at.toISOString(),
+    }));
+    const out: WorldImportsResponse = { worldId: world.id, branchId, imports };
+    res.json(out);
   });
 
   const loadImport = async (worldId: string, id: string) => {

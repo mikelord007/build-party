@@ -92,16 +92,26 @@ export interface RecentWorld {
   headRevision: number;
   lastOpenedAt: Date | null;
   updatedAt: Date;
+  /** Default branch and its newest revision thumbnail (null when none was ever set). */
+  defaultBranchId: string;
+  thumbnailRevision: number | null;
+  thumbnailHash: string | null;
 }
 
 export async function listWorldsForUser(q: Queryable, userId: string, limit = 50): Promise<RecentWorld[]> {
   const r = await q.query<RecentWorld>(
     `SELECT w.id AS "worldId", w.title, m.role, w.visibility, o.display_name AS "ownerName",
-            COALESCE(b.head_revision, 0) AS "headRevision", m.last_opened_at AS "lastOpenedAt", w.updated_at AS "updatedAt"
+            COALESCE(b.head_revision, 0) AS "headRevision", m.last_opened_at AS "lastOpenedAt", w.updated_at AS "updatedAt",
+            w.default_branch_id AS "defaultBranchId", t.number AS "thumbnailRevision", t.thumbnail_hash AS "thumbnailHash"
      FROM memberships m
      JOIN worlds w ON w.id = m.world_id AND w.deleted_at IS NULL
      JOIN users o ON o.id = w.owner_id
      LEFT JOIN world_branches b ON b.world_id = w.id AND b.id = w.default_branch_id
+     LEFT JOIN LATERAL (
+       SELECT rv.number, rv.thumbnail_hash FROM revisions rv
+       WHERE rv.world_id = w.id AND rv.branch_id = w.default_branch_id AND rv.thumbnail_hash IS NOT NULL
+       ORDER BY rv.number DESC LIMIT 1
+     ) t ON true
      WHERE m.user_id = $1
      ORDER BY GREATEST(COALESCE(m.last_opened_at, m.created_at), w.updated_at) DESC
      LIMIT $2`,

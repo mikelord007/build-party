@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { utf8ByteLength } from "./canonical.js";
 import { ClientProposal } from "./change.js";
-import { GameMode } from "./environment.js";
+import { GameMode, GameRules } from "./environment.js";
 import { ContentHash, EntityId, Id, JobId, NameKey, OperationId, RevisionId, UserId } from "./ids.js";
 import { JobError, JobStatus, JobStep, Ray } from "./jobs.js";
 import { DEFAULT_LIMITS } from "./limits.js";
@@ -211,6 +211,38 @@ export const RoundState = z.strictObject({
   scores: z.array(ScoreLine),
 });
 
+/**
+ * Game rules in force for the room's round (additive). Authored `state.rules` may hold changes that
+ * are QUEUED until the next round; this message carries what the running round actually uses.
+ * Sent to every joiner (after `world.snapshot`) and broadcast whenever the active or queued rules
+ * change (a round start / return applies the queued rules; safe edits apply at once).
+ */
+export const RoundRulesUpdate = z.strictObject({
+  /** Rules in force now (in the lobby: the rules the next round starts with). */
+  rules: GameRules,
+  /** Unsafe rule changes waiting for the next round (null = none). */
+  queued: GameRules.nullable(),
+  /** Round the rules belong to (null when no round has started yet). */
+  roundId: Id.nullable(),
+});
+export type RoundRulesUpdate = z.infer<typeof RoundRulesUpdate>;
+
+/**
+ * Round host lock (additive). While `locked`, only `holderId` (the world owner) may start, end,
+ * restart or return from rounds. Sent to every joiner and broadcast whenever the lock (or its
+ * holder) changes.
+ */
+export const RoundHostLock = z.strictObject({
+  locked: z.boolean(),
+  /** Who holds the lock: the world owner's user id while locked; null when unlocked or unknown. */
+  holderId: UserId.nullable(),
+  /** `rules`: the world's `rules.hostLock`; `session`: a session-level override. */
+  source: z.enum(["rules", "session"]),
+  /** Server epoch ms of the last lock change (room creation time when it never changed). */
+  changedAt: EpochMs,
+});
+export type RoundHostLock = z.infer<typeof RoundHostLock>;
+
 export const WorldResync = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("snapshot"), state: WorldState }),
   z.strictObject({ mode: z.literal("operations"), fromRevision: RevisionNumber, toRevision: RevisionNumber, operations: z.array(AppliedOperation) }),
@@ -331,6 +363,8 @@ export const ServerMessages = {
   "game.diagnostics": GameDiagnostics,
   "player.profile": PlayerProfileUpdate,
   "agent.focus": AgentFocus,
+  "round.rules": RoundRulesUpdate,
+  "round.hostLock": RoundHostLock,
 } as const;
 export type ServerMessageType = keyof typeof ServerMessages;
 export type ServerMessagePayload<T extends ServerMessageType> = z.infer<(typeof ServerMessages)[T]>;
@@ -383,6 +417,8 @@ export const SERVER_MESSAGE_MAX_BYTES: Readonly<Record<ServerMessageType, number
   "game.diagnostics": 128 * 1024,
   "player.profile": 512,
   "agent.focus": 4 * 1024,
+  "round.rules": 64 * 1024,
+  "round.hostLock": 256,
 };
 
 export interface RateLimit {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { GalleryCardDto, LineageNodeDto } from "./branching.js";
 import { AuthorVia } from "./entity.js";
 import { GameMode } from "./environment.js";
 import { BranchId, ContentHash, Id, InviteId, JobId, OperationId, ReleaseId, RevisionId, UserId, WorldId } from "./ids.js";
@@ -327,6 +328,8 @@ export const API_ERROR_CODES = [
   "internal",
   "agentUnavailable",
   "highCostConfirmationRequired",
+  /** 403: restoring a past revision is owner-only (builders can still save and visit versions). */
+  "restoreOwnerOnly",
 ] as const;
 export const ApiErrorCode = z.enum(API_ERROR_CODES);
 export type ApiErrorCode = z.infer<typeof ApiErrorCode>;
@@ -465,3 +468,111 @@ export const BehindTheWorldSnapshot = z.strictObject({
   }),
 });
 export type BehindTheWorldSnapshot = z.infer<typeof BehindTheWorldSnapshot>;
+
+// ---------------------------------------------------------------------------------------------
+// History / publish UI additions (all ADDITIVE: new fields on existing responses, new endpoints)
+// ---------------------------------------------------------------------------------------------
+
+/** How a revision was made: directly by a person (`human`) or by their agent (`agent`). */
+export const RevisionVia = z.enum(["agent", "human"]);
+export type RevisionVia = z.infer<typeof RevisionVia>;
+
+/**
+ * `author` of a revision in `GET /api/worlds/:worldId/branches/:branchId/revisions[/:revision]`
+ * (and `revision` of `GET /behind`). `via` is additive: `agent` when any operation in the revision
+ * was submitted by an agent, otherwise `human` (forks, starter worlds and restores are `human`).
+ */
+export const RevisionAuthor = z.strictObject({
+  userId: UserId,
+  displayName: z.string().min(1).max(40),
+  colour: z.string().max(16).nullable(),
+  via: RevisionVia,
+});
+export type RevisionAuthor = z.infer<typeof RevisionAuthor>;
+
+/**
+ * Per-entity import attribution ("Bring to my world"), persisted when an import is APPLIED and
+ * removed when it is reverted. `entityId` is the id in the TARGET world (descendants included).
+ * `sourceWorldId` is null unless the caller can open the source world (release sources from a
+ * world you cannot open show only `sourceReleaseId`).
+ */
+export const EntityImportAttribution = z.strictObject({
+  entityId: Id,
+  importId: Id,
+  sourceWorldId: WorldId.nullable(),
+  sourceReleaseId: ReleaseId.nullable(),
+  /** null when the caller cannot open the source world and the source is not a live public release. */
+  sourceTitle: z.string().max(80).nullable(),
+  sourceRevision: z.number().int().min(0),
+  importedBy: z.strictObject({ userId: UserId, displayName: z.string().max(40) }).nullable(),
+  at: IsoTimestamp,
+});
+export type EntityImportAttribution = z.infer<typeof EntityImportAttribution>;
+
+/** `GET /api/worlds/:worldId/imports[?branchId=]` (observe). Newest first, max 2000 rows. */
+export const WorldImportsResponse = z.strictObject({
+  worldId: WorldId,
+  branchId: BranchId,
+  imports: z.array(EntityImportAttribution).max(2000),
+});
+export type WorldImportsResponse = z.infer<typeof WorldImportsResponse>;
+
+/**
+ * `GET /api/releases/:releaseId/state` (signed in; release visibility rules, 404 otherwise):
+ * the read-only (scrubbed) state of a published release. Blobs are served by
+ * `GET /api/assets/releases/:releaseId/:kind/:hash`. Import from it with
+ * `POST /api/worlds/:worldId/import { source: { releaseId } }` when `canImport`.
+ */
+export const ReleaseStateResponse = z.strictObject({
+  releaseId: ReleaseId,
+  worldId: WorldId,
+  revision: z.number().int().min(0),
+  title: z.string().max(80),
+  readOnly: z.literal(true),
+  /** The release allows remixing (and therefore importing) by anyone who can see it. */
+  remixAllowed: z.boolean(),
+  /** remixAllowed, or the caller is a member of the source world. */
+  canImport: z.boolean(),
+  /** The served manifest is the scrubbed release copy (false only for legacy releases). */
+  scrubbed: z.boolean(),
+  /** WorldState (see `world/`); kept loose here. */
+  state: z.unknown(),
+  terrainHeights: z.string().nullable(),
+  assets: z.array(z.strictObject({ hash: z.string(), kind: z.string(), bytes: z.number().int().min(0) })),
+});
+export type ReleaseStateResponse = z.infer<typeof ReleaseStateResponse>;
+
+/** `GET /api/gallery` card: {@link GalleryCardDto} plus additive remix fields. */
+export interface GalleryCardExtDto extends GalleryCardDto {
+  /** Live (non-deleted) worlds remixed from this release. */
+  remixCount: number;
+  /** Where this release's world was remixed/forked from (null for an origin world). `worldId` is null unless the caller can open that world. */
+  remixedFrom: { releaseId: string | null; worldId: string | null; title: string } | null;
+}
+export interface GalleryPageExt {
+  cards: GalleryCardExtDto[];
+  nextCursor: string | null;
+}
+
+/** Lineage node with additive fields: `releases[].remixAllowed` and `createdAt` (null when redacted). */
+export interface LineageNodeExtDto extends Omit<LineageNodeDto, "releases" | "children"> {
+  releases: { releaseId: string; revision: number; title: string; remixAllowed: boolean }[];
+  createdAt: string | null;
+  children: LineageNodeExtDto[];
+}
+
+/** One entry of `GET /api/worlds` (`{ worlds: WorldSummaryDto[] }`); `thumbnail` and `currentPlayers` are additive. */
+export interface WorldSummaryDto {
+  worldId: string;
+  title: string;
+  role: Role;
+  visibility: "private" | "link" | "public";
+  ownerName: string;
+  headRevision: number;
+  lastOpenedAt: string | null;
+  updatedAt: string;
+  /** Newest revision thumbnail of the default branch (served by the revision thumbnail route), or null. */
+  thumbnail: { hash: string; url: string } | null;
+  /** Connected players in this process's live draft rooms of the world (0 when the server runs without rooms or another process hosts it). */
+  currentPlayers: number;
+}

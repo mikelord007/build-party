@@ -85,13 +85,13 @@ export async function createNamedSave(
   if (input.revision === undefined) {
     pinned = await withHost(s, world.id, branchId, async (h) => {
       const head = h.service.head;
-      if (!head.revisionId || head.revision < 1) throw new ApiError(409, "conflict", "This world has no committed revision yet.");
+      if (!head.revisionId || head.revision < 1) throw new ApiError(409, "conflict", "This world has no saved version yet.");
       return { revision: head.revision, revisionId: head.revisionId };
     });
   } else {
     const r = await db.query<{ id: string }>(`SELECT id FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`, [world.id, branchId, input.revision]);
     const id = r.rows[0]?.id;
-    if (!id) throw new ApiError(404, "revisionNotFound", "That revision does not exist.");
+    if (!id) throw new ApiError(404, "revisionNotFound", "That version does not exist.");
     pinned = { revision: input.revision, revisionId: id };
   }
   if (input.thumbnail) {

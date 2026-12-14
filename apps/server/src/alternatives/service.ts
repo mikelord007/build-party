@@ -332,7 +332,8 @@ export class AlternativesService {
         tool: "renderPreview",
         args: {
           items: [{ glb: "in/model.glb", position: res.transform.position as [number, number, number], yawDeg: res.placement?.yawDeg ?? row.target.yawDeg }],
-          terrain: { include: true, region: { centre: [row.target.position[0], row.target.position[2]], radius: 40 }, resolution: 48 },
+          // Frame the variant itself (the renderer fits the camera to model + terrain patch).
+          terrain: { include: true, region: thumbnailRegion(res.bounds.world), resolution: 48 },
           views: [{ name: "iso", kind: "iso", yawDeg: 35, pitchDeg: 30 }],
           size: 192,
         },
@@ -423,3 +424,13 @@ export class AlternativesService {
 
 export type { SetRow as AlternativeSetRow };
 export type { ToolName };
+
+/**
+ * Terrain patch for an alternative's thumbnail: centred on the variant, radius 1.6 x its bounding
+ * radius (XZ half-diagonal), at least 6 m. The preview camera fits model + patch, so this frames the
+ * candidate instead of a fixed 40 m area (three near-identical whole-island shots before).
+ */
+export function thumbnailRegion(b: { min: readonly number[]; max: readonly number[] }): { centre: [number, number]; radius: number } {
+  const r = Math.hypot(b.max[0]! - b.min[0]!, b.max[2]! - b.min[2]!) / 2;
+  return { centre: [(b.min[0]! + b.max[0]!) / 2, (b.min[2]! + b.max[2]!) / 2], radius: Math.min(2000, Math.max(6, Math.round(r * 1.6 * 100) / 100)) };
+}

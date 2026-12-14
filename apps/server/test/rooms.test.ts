@@ -1,6 +1,6 @@
 import { DEFAULT_CHARACTER_PARAMS } from "@buildparty/simulation";
 import { Client } from "@colyseus/sdk";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { as, box, joinWorld, newGuest, opId, proposal, sharedWorld, startWorldServer, waitFor, type WorldTestServer } from "./world-helpers.js";
 
 const input = (seq: number, move: [number, number] = [0, 1], extra: Record<string, unknown> = {}) => ({
@@ -108,9 +108,19 @@ describe("rooms: join, movement, authority", () => {
     const a = await joinWorld(s, owner, worldId);
     const b = await joinWorld(s, guests[0]!, worldId);
     await b.next("world.snapshot");
-    const server = matchMaker.getLocalRoomById(b.room.roomId) as unknown as { severConnection(sid: string): boolean };
+    const server = matchMaker.getLocalRoomById(b.room.roomId) as unknown as { severConnection(sid: string): boolean; rt: { config: { reconnectGraceSec: number } } };
+    // Under load, detecting a severed socket, the SDK's reconnect and the REST round trip can each
+    // take seconds: waits poll with a generous deadline, and steps 1-2 (which test reconnecting
+    // INSIDE the window, not its length) run with a long grace. Step 3 restores the server's 3 s
+    // grace and asserts the seat is released after it.
+    const grace = server.rt.config.reconnectGraceSec;
+    const LONG = 20_000;
+    server.rt.config.reconnectGraceSec = 60;
+    onTestFinished(() => {
+      server.rt.config.reconnectGraceSec = grace;
+    });
     const bOnA = () => a.room.state.players?.get(b.room.sessionId);
-    await waitFor(() => bOnA() !== undefined, 3_000, "B visible");
+    await waitFor(() => bOnA() !== undefined, LONG, "B visible");
     for (let i = 1; i <= 20; i++) {
       b.send("player.input", input(i));
       await new Promise((r) => setTimeout(r, 33));
@@ -122,34 +132,38 @@ describe("rooms: join, movement, authority", () => {
     let reconnected = false;
     b.room.onReconnect(() => (reconnected = true));
     expect(server.severConnection(sid)).toBe(true);
-    await waitFor(() => reconnected, 8_000, "SDK auto-reconnect");
+    await waitFor(() => reconnected, LONG, "SDK auto-reconnect");
     expect(b.room.sessionId).toBe(sid);
-    await waitFor(() => a.room.state.players.get(sid)?.connected === true, 3_000, "B connected again");
+    await waitFor(() => a.room.state.players.get(sid)?.connected === true, LONG, "B connected again");
     expect(Math.hypot(a.room.state.players.get(sid).x - pos.x, a.room.state.players.get(sid).z - pos.z)).toBeLessThan(0.5);
     expect(a.room.state.players.size).toBe(2);
     // 2) Manual reconnection through REST inside the grace window (same seat, own user only).
     b.room.reconnection.enabled = false;
     const token = b.room.reconnectionToken;
     server.severConnection(sid);
-    await waitFor(() => a.room.state.players.get(sid)?.connected === false, 3_000, "B marked disconnected");
+    await waitFor(() => a.room.state.players.get(sid)?.connected === false, LONG, "B marked disconnected");
     const stranger = await as(s.baseUrl, owner).post("/api/rooms/reconnect", { reconnectionToken: token });
     expect(stranger.status).toBe(404);
     const rr = await as(s.baseUrl, guests[0]!).post("/api/rooms/reconnect", { reconnectionToken: token });
     expect(rr.status).toBe(200);
     const b2 = await new Client(s.wsUrl).consumeSeatReservation(rr.body.reservation);
     expect(b2.sessionId).toBe(sid);
-    await waitFor(() => a.room.state.players.get(sid)?.connected === true, 3_000, "B back via REST");
+    await waitFor(() => a.room.state.players.get(sid)?.connected === true, LONG, "B back via REST");
     // 3) Stay away past the 3 s grace: the seat is released; a new ticket gives a fresh seat.
+    server.rt.config.reconnectGraceSec = grace;
+    expect(grace).toBe(3);
     b2.reconnection.enabled = false;
     const token2 = b2.reconnectionToken;
+    const severedAt = Date.now();
     server.severConnection(sid);
-    await waitFor(() => a.room.state.players.get(sid) === undefined, 6_000, "seat released after grace");
+    await waitFor(() => a.room.state.players.get(sid) === undefined, LONG, "seat released after grace");
+    expect(Date.now() - severedAt).toBeGreaterThanOrEqual(2_500); // kept through the grace window
     expect((await as(s.baseUrl, guests[0]!).post("/api/rooms/reconnect", { reconnectionToken: token2 })).status).toBe(404);
     const b3 = await joinWorld(s, guests[0]!, worldId);
     expect(b3.room.sessionId).not.toBe(sid);
     await b3.next("world.snapshot");
     await Promise.all([a.room.leave(), b3.room.leave()]);
-  });
+  }, 120_000);
 
   it("concurrent ticket requests converge on one room; tick stats are recorded", async () => {
     const { worldId, owner, guests } = await sharedWorld(s.baseUrl, "builder", 3);

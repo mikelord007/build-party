@@ -11,6 +11,7 @@ import { loadReleaseContent } from "../publish/loader.js"; // --- branching/publ
  * Asset gateway: serves content-addressed blobs of a world revision.
  *
  *   GET /api/assets/:worldId/:branchId/:kind/:hash          draft head (members; link/public: anyone signed in)
+ *   GET /api/assets/:worldId/:branchId/:kind/:hash?revision=N  a past revision N of that branch (same access as the head)
  *   GET /api/assets/releases/:releaseId/:kind/:hash          published release (release visibility rules)
  *
  * `:hash` is `sha256:<64 hex>` or the bare 64-hex digest. Only hashes reachable from the revision the
@@ -202,6 +203,19 @@ export function assetRoutes(ctx: AppContext): Router {
       const access = await resolveWorldAccess(ctx.db, worldId, req.auth.user.id);
       if (!access) return notFound(res);
       const diskId = access.world.storageDiskId;
+      // A past revision the caller may read (same access rule as the draft head): its manifest's index.
+      if (req.query.revision !== undefined) {
+        const raw = String(req.query.revision);
+        if (!/^[1-9][0-9]{0,8}$/.test(raw)) return notFound(res);
+        const rv = await ctx.db.query<{ id: string; manifestHash: string }>(
+          `SELECT id, manifest_hash AS "manifestHash" FROM revisions WHERE world_id = $1 AND branch_id = $2 AND number = $3`,
+          [worldId, branchId, Number(raw)],
+        );
+        const row = rv.rows[0];
+        const past = row ? await indexFor(diskId, row.id, row.manifestHash) : null;
+        if (!past) return notFound(res);
+        return await serve(req, res, diskId, past, false);
+      }
       // Live branch: O(1) index from the commit service's head; otherwise the DB head's manifest.
       const host = ctx.services.registry.get(worldId, branchId);
       let idx: AllowedIndex | null = null;

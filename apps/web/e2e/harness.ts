@@ -5,13 +5,14 @@
  * no live key is ever used by tests.
  *
  * Stopping closes the child's stdin (BP_STOP_ON_STDIN_END=1) so it shuts down cleanly (embedded
- * PostgreSQL included); a hard kill follows only if it hangs. Windows has no SIGTERM for children.
+ * PostgreSQL included); a hard kill follows only if it hangs (60 s). Windows has no SIGTERM for children.
+ * After the child exits, any PostgreSQL still running on the data dir is stopped as well.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const TSX = path.join(REPO, "apps", "server", "node_modules", "tsx", "dist", "cli.mjs");
@@ -33,6 +34,15 @@ export function freePort(): Promise<number> {
       s.close(() => (a && typeof a === "object" ? resolve(a.port) : reject(new Error("no port"))));
     });
   });
+}
+
+/**
+ * `stopEmbeddedPostgresAt` from the server's `src/db/embedded.ts`, loaded lazily (the web package does
+ * not depend on the server package; the module resolves `pg` from the server's own node_modules).
+ */
+async function stopEmbeddedPostgresAt(baseDir: string): Promise<boolean> {
+  const mod = (await import(pathToFileURL(path.join(REPO, "apps", "server", "src", "db", "embedded.ts")).href)) as { stopEmbeddedPostgresAt(baseDir: string): Promise<boolean> };
+  return mod.stopEmbeddedPostgresAt(baseDir);
 }
 
 export interface TestServer {
@@ -78,12 +88,17 @@ export async function startTestServer(opts: { port: number; dataDir: string; log
   });
   await Promise.race([up, new Promise((_, rej) => setTimeout(() => rej(new Error(`server did not start in time:\n${out.slice(-2000)}`)), 240_000))]);
   const stop = async () => {
-    if (child.exitCode !== null) return;
-    const exited = new Promise<void>((r) => child.once("exit", () => r()));
-    child.stdin!.end();
-    const t = setTimeout(() => child.kill(), 30_000);
-    await exited;
-    clearTimeout(t);
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>((r) => child.once("exit", () => r()));
+      child.stdin!.end();
+      // A clean shutdown (rooms, jobs, embedded PostgreSQL) can be slow on a loaded machine.
+      const t = setTimeout(() => child.kill(), 60_000);
+      await exited;
+      clearTimeout(t);
+    }
+    // The child has exited. If it was hard-killed (or its shutdown failed) its embedded PostgreSQL
+    // would be left running on our data dir: stop it (and its children) explicitly.
+    await stopEmbeddedPostgresAt(path.join(opts.dataDir, "postgres")).catch(() => false);
     log?.end();
   };
   return { url, port: opts.port, dataDir: opts.dataDir, child, stop };

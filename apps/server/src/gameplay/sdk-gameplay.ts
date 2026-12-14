@@ -8,7 +8,7 @@
 import { type GameEvent, type GameMode, type Role, type WorldState } from "@buildparty/protocol";
 import { BehaviourLibrary, GameSession, type RoundSummaryView } from "@buildparty/game-sdk";
 import { type CharacterState, INTERACTION_REACH, type MoveInput, type PhysicsWorld } from "@buildparty/simulation";
-import type { GameplayHost, GameplayRoomApi, InteractOutcome, RoundView } from "../rooms/gameplay.js";
+import type { GameplayHost, GameplayRoomApi, HostLockView, InteractOutcome, RoundRulesView, RoundView } from "../rooms/gameplay.js";
 
 /** Process-wide behaviour cache: documents are validated + compiled once per content hash. */
 let sharedLibrary: BehaviourLibrary | null = null;
@@ -44,6 +44,10 @@ export class SdkGameplay implements GameplayHost {
   private lastRoundPublish = 0;
   private lastDynamicVersion = -1;
   private lastEnvKey = "";
+  private lastRulesKey: string;
+  /** Identity of the last compared rules objects (skips re-serialising unchanged rules every tick). */
+  private lastRulesRef: RoundRulesView;
+  private lastLockKey: string;
   private lastDiagVersion = "";
   private readonly visVersions = new Map<string, string>();
   private readonly invVersions = new Map<string, number>();
@@ -55,6 +59,11 @@ export class SdkGameplay implements GameplayHost {
     this.lib = o.library ?? behaviourLibrary();
     this.state = o.state;
     this.session = new GameSession({ physics: o.physics, state: o.state, resolve: this.lib.resolve, seed: o.seed >>> 0, tickHz: o.tickHz });
+    // Initial values are delivered to joiners (sendJoinViews / the room); broadcast changes only.
+    this.lastRulesRef = this.roundRules();
+    this.lastRulesKey = JSON.stringify(this.lastRulesRef);
+    const lock = this.hostLock();
+    this.lastLockKey = `${String(lock.locked)}:${lock.source}`;
     void this.preload();
   }
 
@@ -215,7 +224,18 @@ export class SdkGameplay implements GameplayHost {
     return { ok: true };
   }
 
+  roundRules(): RoundRulesView {
+    const r = this.session.round;
+    return { rules: r.rules, queued: r.queuedRules, roundId: r.roundId };
+  }
+
+  hostLock(): HostLockView {
+    return { locked: this.session.hostLocked, source: this.session.hostLockSource };
+  }
+
   sendJoinViews(userId: string, isBuilder: boolean): void {
+    // The rules the running round uses (authored rules may hold changes queued for the next round).
+    this.o.api.sendToUser(userId, "round.rules", this.roundRules());
     const vis = this.session.visibilityFor(userId);
     this.o.api.sendToUser(userId, "game.visibility", { hidden: vis.hidden });
     this.visVersions.set(userId, vis.version);
@@ -282,6 +302,23 @@ export class SdkGameplay implements GameplayHost {
     if (S.dynamic.currentVersion !== this.lastDynamicVersion) {
       this.lastDynamicVersion = S.dynamic.currentVersion;
       api.setDynamic(S.dynamic.list());
+    }
+    // Active / queued round rules and the host lock (on change only).
+    const rules = this.roundRules();
+    const ref = this.lastRulesRef;
+    if (ref.rules !== rules.rules || ref.queued !== rules.queued || ref.roundId !== rules.roundId) {
+      this.lastRulesRef = rules;
+      const rulesKey = JSON.stringify(rules);
+      if (rulesKey !== this.lastRulesKey) {
+        this.lastRulesKey = rulesKey;
+        api.rulesChanged(rules);
+      }
+    }
+    const lock = this.hostLock();
+    const lockKey = `${String(lock.locked)}:${lock.source}`;
+    if (lockKey !== this.lastLockKey) {
+      this.lastLockKey = lockKey;
+      api.hostLockChanged(lock);
     }
     // Environment overlay (snow / ice).
     const env = this.o.physics.effectiveEnvironment;

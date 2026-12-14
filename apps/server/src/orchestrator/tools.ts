@@ -37,6 +37,7 @@ import type { ServerPrefabs } from "../world/prefabs.js";
 import type { BehaviourCompiler } from "./behaviour.js";
 import { behaviourReadTools, decodeDocChanges, docChanges, expandTemplateInput, type TemplateInput } from "./behaviour-tools.js";
 import { type ActArgsOf, ActArgs, ACT_TOOLS, type ActTool, parseActArgs } from "./plan.js";
+import { obstaclesFromWorld } from "@buildparty/simulation";
 import { type StepAnchorInfo, WorldView, aabbUnion } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
 import { alternativesFor } from "../alternatives/registry.js"; // --- branching/alternatives
@@ -73,6 +74,11 @@ export interface StepOutput {
   prefabIds?: Record<string, string[]>;
   preview?: { images: Array<{ name: string; hash: string }> };
   worker?: { jobId: string; ms: number; outcome: string } | null;
+  /**
+   * Bounds of the solid parts (walls, towers...) when they differ from `anchor.bounds`, which also
+   * covers walkable / trigger parts such as a long approach path or a moat. Used for framing.
+   */
+  frame?: Box | null;
 }
 
 export function emptyOutput(tool: ActTool, publicLabel: string, baseRevision: number): StepOutput {
@@ -209,17 +215,78 @@ function anchorInfo(position: V3, yawDeg: number | null, rootIds: string[], anch
   return { position, yawDeg, rootIds, anchors, bounds };
 }
 
-function placementArgs(ctx: ExecCtx, place: ActArgsOf<"generateStructure">["place"]) {
-  const pl = ctx.view.resolvePlacement(place);
+function placementArgs(ctx: ExecCtx, place: ActArgsOf<"generateStructure">["place"], footprintRadius: number) {
+  const pl = ctx.view.resolvePlacement(place, { footprintRadius });
+  return { pl, worker: workerPlacement(pl, [pl.position[0], pl.position[2]]) };
+}
+
+function workerPlacement(pl: { yawDeg: number | null; faceToward: [number, number] | null }, position: [number, number]) {
   return {
-    pl,
-    worker: {
-      position: [pl.position[0], pl.position[2]] as [number, number],
-      ...(pl.faceToward ? { faceToward: pl.faceToward } : {}),
-      ...(pl.yawDeg !== null && !pl.faceToward ? { yawDeg: pl.yawDeg } : {}),
-      snap: "ground" as const,
-    },
+    position,
+    ...(pl.faceToward ? { faceToward: pl.faceToward } : {}),
+    ...(pl.yawDeg !== null && !pl.faceToward ? { yawDeg: pl.yawDeg } : {}),
+    snap: "ground" as const,
   };
+}
+
+/**
+ * Footprint radius (m) assumed for a procedural structure before the worker reports its real
+ * bounds; used to keep the build clear of avatars up front. The real bounds are checked after the
+ * build and the worker re-runs once further away if an avatar is still inside.
+ */
+export function structureFootprintRadius(kind: string, params: Record<string, unknown> = {}): number {
+  const size = typeof params["size"] === "number" && Number.isFinite(params["size"]) ? (params["size"] as number) : null;
+  if (kind === "race-track") return (size ?? 45) * 1.1 + 8;
+  const table: Record<string, number> = { castle: 32, village: 40, house: 7, cottage: 7, tower: 5, bridge: 14, windmill: 7, farm: 14, tavern: 9, shop: 7, well: 3, fountain: 4 };
+  return size !== null ? Math.max(3, size * 0.75) : (table[kind] ?? 10);
+}
+
+/** Footprint radius of a composed prefab from its part offsets. */
+function composeFootprintRadius(parts: ReadonlyArray<{ offset: { x: number; z: number } }>): number {
+  return Math.max(0, ...parts.map((p) => Math.hypot(p.offset.x, p.offset.z))) + 5;
+}
+
+/**
+ * World boxes of the solid parts (collision `solid`, shape not `none`) among `ids` and their
+ * descendants. Walkable / trigger parts (an approach path, a moat) are not "on top of" anyone.
+ */
+export function solidBoxesOf(state: WorldState, ids: readonly string[]): Box[] {
+  const want = new Set(ids);
+  const rootOf = (id: string): string | null => {
+    let cur: string | null = id;
+    for (let i = 0; cur && i < 64; i++) {
+      if (want.has(cur)) return cur;
+      cur = state.entities[cur]?.parent ?? null;
+    }
+    return null;
+  };
+  return obstaclesFromWorld(state)
+    .filter((o) => rootOf(o.id) !== null)
+    .map((o) => boxOf(o.bounds));
+}
+
+/** Solid boxes of a step's additions, applied to the pinned world with the real protocol engine. */
+function solidBoxesOfAdds(ctx: ExecCtx, adds: EntityContent[]): Box[] {
+  if (adds.length === 0) return [];
+  const p = {
+    schemaVersion: 1,
+    operationId: `op-probe-${h(`${ctx.job.jobId}|${ctx.stepId}|avatars`, 16)}`,
+    worldId: ctx.job.worldId,
+    branchId: ctx.job.branchId,
+    baseRevision: ctx.view.state.revision,
+    reads: [],
+    changes: adds.map((e) => ({ op: "add", entity: e }) as Change),
+    actor: { userId: ctx.job.creatorId, role: "builder", via: "agent", jobId: ctx.job.jobId },
+  } as unknown as AttributedProposal;
+  const r = applyProposal(ctx.view.state, p, { prefabs: ctx.prefabs.resolve });
+  if (!r.ok) return [];
+  return solidBoxesOf(r.state, adds.filter((e) => e.parent === null).map((e) => e.id));
+}
+
+/** Avatar boxes used as scatter obstacles (a standing capsule plus the clearance). */
+function avatarObstacles(view: WorldView): Box[] {
+  const c = 1.5;
+  return view.avatars.map((a) => ({ min: [a[0] - c, a[1] - 1, a[2] - c] as V3, max: [a[0] + c, a[1] + 3, a[2] + c] as V3 }));
 }
 
 function terrainEditArea(c: Change): number {
@@ -265,18 +332,28 @@ export interface ActToolDef<T extends ActTool = ActTool> {
 }
 
 const generateStructure: Exec<"generateStructure"> = async (a, ctx) => {
-  const { pl, worker } = placementArgs(ctx, a.place);
+  const { pl, worker } = placementArgs(ctx, a.place, structureFootprintRadius(a.kind, a.params));
   const rootId = idFor(ctx.job.jobId, ctx.stepId);
-  const { r, files } = await runWorker(ctx, "generateStructure", {
-    recipe: { kind: a.kind, ...(a.seed !== undefined ? { seed: a.seed } : {}), params: a.params },
-    rootId,
-    // Without levelling there is no pad to grade an approach from, so no ramp / approach path.
-    placement: a.levelGround ? worker : { ...worker, approach: false as const },
-    lods: true,
-    preview: false,
-  });
+  const build = (c: ExecCtx, w: typeof worker) =>
+    runWorker(c, "generateStructure", {
+      recipe: { kind: a.kind, ...(a.seed !== undefined ? { seed: a.seed } : {}), params: a.params },
+      rootId,
+      // Without levelling there is no pad to grade an approach from, so no ramp / approach path.
+      placement: a.levelGround ? w : { ...w, approach: false as const },
+      lods: true,
+      preview: false,
+    });
+  let { r, files } = await build(ctx, worker);
+  let doc = await readEntities(ctx.disk, r.result!.files.entities.sha256);
+  // The footprint was an estimate: if a solid part still covers an avatar, build once more further away.
+  const shift = ctx.view.avatarShiftFor(solidBoxesOfAdds(ctx, doc.entities));
+  if (shift[0] !== 0 || shift[1] !== 0) {
+    const moved = workerPlacement(pl, [worker.position[0] + shift[0], worker.position[1] + shift[1]]);
+    ({ r, files } = await build({ ...ctx, attempt: ctx.attempt + 100 }, moved));
+    doc = await readEntities(ctx.disk, r.result!.files.entities.sha256);
+    if (solidBoxesOfAdds(ctx, doc.entities).some((b) => ctx.view.avatarsIn(b).length)) throw new ToolError("noClearSpot", `the ${a.kind} would cover a player`, { hint: "pick an open spot away from the players" });
+  }
   const res = r.result!;
-  const doc = await readEntities(ctx.disk, res.files.entities.sha256);
   const out = emptyOutput("generateStructure", `Building a ${prettyKind(a.kind)}`, ctx.head.revision);
   out.adds = doc.entities.map((e, i) => (i === 0 && a.name ? { ...e, name: a.name } : e));
   if (!out.adds[0]?.tags.includes(a.kind) && out.adds[0] && out.adds[0].tags.length < 16) out.adds[0] = { ...out.adds[0], tags: [...out.adds[0].tags, a.kind.slice(0, 32)] };
@@ -287,6 +364,7 @@ const generateStructure: Exec<"generateStructure"> = async (a, ctx) => {
   const anchors: Record<string, V3> = {};
   for (const [k, v] of Object.entries(res.anchors)) anchors[k] = [v.position[0], v.position[1], v.position[2]];
   out.anchor = anchorInfo([res.transform.position[0], res.transform.position[1], res.transform.position[2]], res.placement?.yawDeg ?? null, out.rootIds, anchors, bounds);
+  out.frame = aabbUnion(solidBoxesOfAdds(ctx, out.adds));
   out.reads = [spatialRead(bounds)];
   // Commit every terrain edit placement proposed (foundation flatten, graded approach ramp, path
   // paint, ...), in order: the model (and its draped approach path) was built on exactly that ground.
@@ -331,7 +409,8 @@ const scatterInstances: Exec<"scatterInstances"> = async (a, ctx) => {
     minSpacing: a.minSpacing,
     anchorCorridors,
     corridors,
-    obstacles: stepObstacles(ctx, ctx.stepId).map((b) => ({ min: b.min, max: b.max })),
+    // Earlier steps' builds and every known avatar (no tree grows on a player).
+    obstacles: [...stepObstacles(ctx, ctx.stepId), ...avatarObstacles(ctx.view)].map((b) => ({ min: b.min, max: b.max })),
     batchId,
     groupName: a.name,
   });
@@ -353,9 +432,9 @@ const scatterInstances: Exec<"scatterInstances"> = async (a, ctx) => {
 };
 
 const composePrefab: Exec<"composePrefab"> = async (a, ctx) => {
-  const { pl, worker } = placementArgs(ctx, a.place);
+  const { pl, worker } = placementArgs(ctx, a.place, composeFootprintRadius(a.parts));
   const rootId = idFor(ctx.job.jobId, ctx.stepId);
-  const { r, files } = await runWorker(ctx, "composePrefab", {
+  const build = (c: ExecCtx, w: typeof worker) => runWorker(c, "composePrefab", {
     name: a.name,
     rootId,
     parts: a.parts.map((p) => ({
@@ -366,11 +445,18 @@ const composePrefab: Exec<"composePrefab"> = async (a, ctx) => {
     })),
     gaps: a.gaps.map((g) => ({ a: g.a, b: g.b, minGap: g.minGap })),
     enforceGaps: true,
-    placement: worker,
+    placement: w,
     preview: false,
   });
+  let { r, files } = await build(ctx, worker);
+  let doc = await readEntities(ctx.disk, r.result!.files.entities.sha256);
+  const shift = ctx.view.avatarShiftFor(solidBoxesOfAdds(ctx, doc.entities));
+  if (shift[0] !== 0 || shift[1] !== 0) {
+    ({ r, files } = await build({ ...ctx, attempt: ctx.attempt + 100 }, workerPlacement(pl, [worker.position[0] + shift[0], worker.position[1] + shift[1]])));
+    doc = await readEntities(ctx.disk, r.result!.files.entities.sha256);
+    if (solidBoxesOfAdds(ctx, doc.entities).some((b) => ctx.view.avatarsIn(b).length)) throw new ToolError("noClearSpot", `${a.name} would cover a player`, { hint: "pick an open spot away from the players" });
+  }
   const res = r.result!;
-  const doc = await readEntities(ctx.disk, res.files.entities.sha256);
   const out = emptyOutput("composePrefab", `Placing ${a.parts.length} new structures`, ctx.head.revision);
   out.adds = doc.entities;
   out.rootIds = [res.rootId];
@@ -379,6 +465,7 @@ const composePrefab: Exec<"composePrefab"> = async (a, ctx) => {
   const t = res.transform.position;
   const bounds = boxOf({ min: [res.bounds.min[0], res.bounds.min[1], res.bounds.min[2]], max: [res.bounds.max[0], res.bounds.max[1], res.bounds.max[2]] });
   out.anchor = anchorInfo([t[0], t[1], t[2]], res.placement?.yawDeg ?? null, out.rootIds, {}, bounds);
+  out.frame = aabbUnion(solidBoxesOfAdds(ctx, out.adds));
   out.reads = [spatialRead(bounds)];
   out.summary = `${a.parts.length} parts at ${pl.label}; gaps ${res.gaps.map((g) => `${g.a}-${g.b} ${g.gap.toFixed(1)} m`).join(", ") || "none checked"}`;
   out.worker = { jobId: r.jobId, ms: r.ms, outcome: r.outcome };
@@ -391,9 +478,13 @@ const placePrefab: Exec<"placePrefab"> = async (a, ctx) => {
     const hits = searchCatalogue(a.prefab, { limit: 5 }).map((x) => x.id);
     throw new ToolError("prefabNotFound", `no library prefab '${a.prefab}'`, { hint: hits.length ? `closest: ${hits.join(", ")}` : "use searchAssets" });
   }
-  const pl = ctx.view.resolvePlacement(a.place);
   // `places`: one placement per instance (spread out); otherwise a grid of `count` around `place`.
-  const spread = a.places?.map((p) => ctx.view.resolvePlacement(p)) ?? null;
+  const count0 = a.places?.length ?? a.count;
+  const one = Math.hypot(info.size[0], info.size[2]) / 2;
+  const cols0 = Math.ceil(Math.sqrt(count0));
+  const gridHalf = a.places ? 0 : Math.hypot((cols0 - 1) / 2, (Math.ceil(count0 / cols0) - 1) / 2) * a.spacing;
+  const pl = ctx.view.resolvePlacement(a.place, { footprintRadius: one + gridHalf });
+  const spread = a.places?.map((p) => ctx.view.resolvePlacement(p, { footprintRadius: one })) ?? null;
   const count = spread ? spread.length : a.count;
   const out = emptyOutput("placePrefab", `Placing ${count > 1 ? `${count} ` : "a "}${info.name.toLowerCase()}${count > 1 ? "s" : ""}`, ctx.head.revision);
   const boxes: Box[] = [];
@@ -444,11 +535,22 @@ const generateModel: Exec<"generateModel"> = async (a, ctx) => {
     out.note = `Generated 3D models can't be ridden, so I used the rigged ${hit.name.toLowerCase()} from the library instead.`;
     return out;
   }
-  const pl = ctx.view.resolvePlacement(a.place);
+  const pl0 = ctx.view.resolvePlacement(a.place, { footprintRadius: a.targetHeight * 0.6 + 1 });
   const model = await ctx.assets.generateModel({ jobId: ctx.job.jobId, stepId: ctx.stepId, prompt: a.prompt, signal: ctx.signal, deadlineAt: ctx.deadlineAt, onProgress: (f, l) => ctx.progress(f * 0.7, l) });
   const { r, files } = await runWorker(ctx, "optimiseModel", { input: "in/model.glb", targetHeight: a.targetHeight, triangleBudget: 8000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" }, { "in/model.glb": model.bytes });
   const res = r.result!;
   const doc = await readEntities(ctx.disk, res.files.entities.sha256);
+  // The real model size is known now: move it clear of the players if its box still covers one.
+  let pl = pl0;
+  const lb = res.after.bounds;
+  if (lb) {
+    const shift = ctx.view.avatarShiftFor([{ min: [pl0.position[0] + lb.min[0], 0, pl0.position[2] + lb.min[2]], max: [pl0.position[0] + lb.max[0], 0, pl0.position[2] + lb.max[2]] }]);
+    if (shift[0] !== 0 || shift[1] !== 0) {
+      const x = pl0.position[0] + shift[0];
+      const z = pl0.position[2] + shift[1];
+      pl = { ...pl0, position: [x, ctx.view.groundY(x, z), z], movedForAvatars: true };
+    }
+  }
   const id = idFor(ctx.job.jobId, ctx.stepId);
   const yaw = pl.faceToward ? (Math.atan2(pl.faceToward[0] - pl.position[0], pl.faceToward[1] - pl.position[2]) * 180) / Math.PI : (pl.yawDeg ?? 0);
   const out = emptyOutput("generateModel", "Generating a custom 3D model", ctx.head.revision);

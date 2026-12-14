@@ -37,6 +37,11 @@ export const SelectionContext = z.strictObject({
   /** Selected logical group label, if a whole group was selected. */
   groupSelection: Id.nullable(),
   player: z.strictObject({ position: Vec3, facingYawDeg: z.number().min(-360).max(360) }).nullable(),
+  /**
+   * Optional (additive): other avatars the client could see when the prompt was submitted. The
+   * server keeps new builds clear of them (and of `player`). Omitted by older clients.
+   */
+  otherAvatars: z.array(z.strictObject({ userId: UserId.optional(), position: Vec3 })).max(64).optional(),
 });
 export type SelectionContext = z.infer<typeof SelectionContext>;
 
@@ -88,8 +93,101 @@ export type JobStep = z.infer<typeof JobStep>;
 export const CostCategory = z.enum(["free", "cheap", "standard", "expensive"]);
 export type CostCategory = z.infer<typeof CostCategory>;
 
-export const JobError = z.strictObject({ code: z.string().min(1).max(60), message: z.string().max(500), retryable: z.boolean() });
+/**
+ * Player-facing failure category (closed set; stable). `JobError.code` stays the precise machine
+ * code (e.g. `placementOverlap`, `check_entranceUsable`); `category` groups codes for copy and UI.
+ */
+export const JOB_FAILURE_CATEGORIES = [
+  "offIsland",
+  "noRoom",
+  "checkFailed",
+  "needsInput",
+  "notFound",
+  "missingDependency",
+  "needsConfirmation",
+  "budget",
+  "aiUnavailable",
+  "timeout",
+  "permission",
+  "serverBusy",
+  "nothingToUndo",
+  "invalidRequest",
+  "cancelled",
+  "internal",
+] as const;
+export const JobFailureCategory = z.enum(JOB_FAILURE_CATEGORIES);
+export type JobFailureCategory = z.infer<typeof JobFailureCategory>;
+
+/** Technical detail of a failure (Behind the world / logs). May contain coordinates and entity ids. */
+export const JobErrorDetails = z.strictObject({
+  /** The raw tool / server message. */
+  technical: z.string().max(1000),
+  /** Plan step that failed, when one did. */
+  stepId: z.string().max(40).optional(),
+  /** Display names of the objects involved (e.g. what a build would overlap); no ids. */
+  names: z.array(z.string().max(80)).max(8).optional(),
+  /**
+   * Cost estimate of a plan stopped by the high-cost gate (code `highCostConfirmationRequired`).
+   * Same shape as the 402 response's `details.estimate` (`HighCostEstimate` in api.ts).
+   */
+  estimate: z
+    .strictObject({
+      costCategory: CostCategory,
+      generations: z.number().int().min(0),
+      estimatedUsd: z.number().min(0),
+      thresholdUsd: z.number().min(0),
+      thresholdGenerations: z.number().int().min(0),
+      alternatives: z.number().int().min(1).max(100).optional(),
+    })
+    .optional(),
+});
+export type JobErrorDetails = z.infer<typeof JobErrorDetails>;
+
+/**
+ * Job failure. `message` is one short player-facing sentence with no coordinates or entity ids
+ * (set by servers that also send `category`); technical text goes in `details.technical`.
+ * `category` and `details` are additive: older records carry only code / message / retryable.
+ */
+export const JobError = z.strictObject({
+  code: z.string().min(1).max(60),
+  message: z.string().max(500),
+  retryable: z.boolean(),
+  category: JobFailureCategory.optional(),
+  details: JobErrorDetails.optional(),
+});
 export type JobError = z.infer<typeof JobError>;
+
+/**
+ * World-space bounds of what an applied job built or changed, for the client to frame the result
+ * (`radius` = half the box diagonal; `center` = box centre).
+ */
+export const JobResultBounds = z.strictObject({ min: Vec3, max: Vec3, center: Vec3, radius: z.number().min(0) });
+export type JobResultBounds = z.infer<typeof JobResultBounds>;
+
+/**
+ * An avatar that ended up inside the solid parts of a job's committed build, with a safe standing
+ * position nearby for the room to move it to.
+ */
+export const DisplacedAvatar = z.strictObject({ userId: UserId, position: Vec3 });
+export type DisplacedAvatar = z.infer<typeof DisplacedAvatar>;
+
+/** Union of boxes as {@link JobResultBounds}, or null for none. */
+export function jobResultBounds(boxes: ReadonlyArray<{ min: readonly number[]; max: readonly number[] }>): JobResultBounds | null {
+  if (boxes.length === 0) return null;
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (const b of boxes) {
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i]!, b.min[i]!);
+      max[i] = Math.max(max[i]!, b.max[i]!);
+    }
+  }
+  if (!min.every(Number.isFinite) || !max.every(Number.isFinite)) return null;
+  const r = (n: number) => Math.round(n * 100) / 100;
+  const center: [number, number, number] = [r((min[0] + max[0]) / 2), r((min[1] + max[1]) / 2), r((min[2] + max[2]) / 2)];
+  const radius = r(Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2);
+  return { min: [r(min[0]), r(min[1]), r(min[2])], max: [r(max[0]), r(max[1]), r(max[2])], center, radius };
+}
 
 export const JobRecord = z.strictObject({
   schemaVersion: SchemaVersion,
