@@ -229,7 +229,8 @@ export function Home() {
             <span aria-hidden="true">
               What do you want to{" "}
               <span className="typewriter">
-                {headWord}
+                {headWord.replace(/\?$/, "") && <span className="typewriter__word">{headWord.replace(/\?$/, "")}</span>}
+                {headWord.endsWith("?") ? "?" : ""}
                 {!reducedMotion && <span className="typewriter__caret" />}
               </span>
             </span>

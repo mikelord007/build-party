@@ -10,11 +10,13 @@ export interface TypewriterOptions {
   typeMs?: number;
   deleteMs?: number;
   holdMs?: number;
+  /** Pause with the word fully deleted, before the next one is typed. */
+  gapMs?: number;
   jitterMs?: number;
   rng?: () => number;
 }
 
-export function useTypewriterWords(words: readonly string[], { reduced = false, typeMs = 70, deleteMs = 40, holdMs = 2200, jitterMs = 20, rng = Math.random }: TypewriterOptions = {}): string {
+export function useTypewriterWords(words: readonly string[], { reduced = false, typeMs = 70, deleteMs = 40, holdMs = 2200, gapMs = 380, jitterMs = 20, rng = Math.random }: TypewriterOptions = {}): string {
   const first = words[0] ?? "";
   const [text, setText] = useState(first);
 
@@ -25,12 +27,15 @@ export function useTypewriterWords(words: readonly string[], { reduced = false, 
     let len = first.length;
     let phase: "hold" | "delete" | "type" = "hold";
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let gap = false;
     const jitter = (ms: number) => Math.max(0, ms + (rng() * 2 - 1) * jitterMs);
     const hidden = () => typeof document !== "undefined" && document.hidden;
 
     const schedule = () => {
       if (hidden()) return;
-      timer = setTimeout(step, phase === "hold" ? holdMs : jitter(phase === "delete" ? deleteMs : typeMs));
+      const ms = gap ? gapMs : phase === "hold" ? holdMs : jitter(phase === "delete" ? deleteMs : typeMs);
+      gap = false;
+      timer = setTimeout(step, ms);
     };
     const step = () => {
       timer = null;
@@ -40,6 +45,7 @@ export function useTypewriterWords(words: readonly string[], { reduced = false, 
         if (len === 0) {
           i = (i + 1) % words.length;
           phase = "type";
+          gap = true;
         }
       } else {
         len = Math.min(words[i]!.length, len + 1);
@@ -61,7 +67,7 @@ export function useTypewriterWords(words: readonly string[], { reduced = false, 
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [words, first, reduced, typeMs, deleteMs, holdMs, jitterMs, rng]);
+  }, [words, first, reduced, typeMs, deleteMs, holdMs, gapMs, jitterMs, rng]);
 
   return text;
 }
