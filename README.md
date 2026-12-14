@@ -111,8 +111,13 @@ Behaviours are validated data, not code: events, predicates, state and a closed 
 compiled and run by a budgeted deterministic interpreter on the server.
 
 - **Structures and scenery:** 26 procedural recipe kinds and 75 prefabs (castles with usable
-  entrances, houses, towers, bridges, forests, tracks, farms, rides), plus Meshy models when a key
-  is configured.
+  entrances, houses, towers, bridges, forests, tracks, farms, rides), plus anything else assembled from basic shapes (a simple low-poly
+  version, built without any 3D service). Detailed models come from Meshy or from Tripo through
+  Livepeer when one is configured; generated models are simplified to a game-sized mesh before
+  they enter a world.
+- **Vehicles:** anything the agent builds that you would ride or drive (car, tractor, boat,
+  plane and 12 more kinds) is drivable: walk up, press E, steer with WASD. Each kind has its own
+  speed and handling; boats stay on water.
 - **Terrain:** raise, lower, flatten, ramp and path edits, by brush or by agent.
 - **Game templates:** drawbridge, patrolling creature, friendly mount (horse, boat, dragon with
   flight), treasure hunt, frozen lake, race, obstacle course, farm, amusement ride, NPC quest,
@@ -124,7 +129,12 @@ compiled and run by a budgeted deterministic interpreter on the server.
   with the real jobs, sandboxes, artifacts and ancestry.
 - **Saving and sharing:** history with named saves, visit / compare / restore (owner), Fork World,
   bring things from one world to another with attribution, alternatives, publish (private, link,
-  public), gallery, play links for strangers, remix and a lineage tree.
+  public), gallery with composed cover shots, play links for strangers, remix and a lineage tree.
+- **Look and sound:** restyle a whole world by prompt ("make it sci-fi"), and 20 synthesised
+  music tracks plus ambience and effects, all generated in the browser with no audio files.
+- **Hosting a demo from your own PC:** `pnpm share` runs the game behind an ngrok address, and
+  the static page in `deploy/front-door` forwards visitors to it or shows a "taking a nap" page
+  while the PC is off. See `docs/running.md`.
 
 ## Repository layout
 

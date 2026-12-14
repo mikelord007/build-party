@@ -1,5 +1,7 @@
 # Build Party design review
 
+Reviewer: a Fable design agent, working from rendered screenshots of the running app (see the screenshots in this folder).
+
 Reviewed 14 December 2026 against `docs/design/experience.md` and `apps/web/src/styles/tokens.css`.
 The app ran from the built web bundle with `STORAGE_PROVIDER=local AI_PROVIDER=fixture ASSET_PROVIDER=procedural`, driven by Playwright (Chromium, hardware GPU, deviceScaleFactor 2).
 All screenshots named below are in this folder unless a `docs/screens/` path is given.
