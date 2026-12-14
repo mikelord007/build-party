@@ -1,10 +1,15 @@
 /**
- * Publish a shared world (spec 7.6): title, pitch, who can play, Remix permission and a cover (a 3D
- * picture of the world as it looks now, taken from the live view and uploaded as the version's
- * thumbnail; the top-down map only when that can't be taken); progress; the play link with copy;
- * and the world's existing releases with Unpublish. Owner only (the server checks too).
+ * Publish a shared world (spec 7.6): title, pitch, who can play, Remix permission and a cover;
+ * progress; the play link with copy; and the world's existing releases with Unpublish and
+ * "Update cover". Owner only (the server checks too).
+ *
+ * Cover (releaseCover.ts): an automatic hero shot framed from the world's data, or "Set cover from
+ * this view" (the live camera, same render path) with Use this / Retake / Use automatic shot. It is
+ * uploaded to the release right after publishing; if it can't be taken or uploaded the release still
+ * goes out and the gallery draws designed art for it. Published releases can get a new cover without
+ * republishing.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { WorldCtx } from "../world/hud";
 import { useStore } from "../lib/store";
 import { announce } from "../lib/announcer";
@@ -13,8 +18,10 @@ import { Badge, Button, Dialog, Switch, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
 import { type ReleaseDto, branchingApi, branchingErrorCopy } from "../branching/api";
 import { PUBLISH_LIMITS, type Visibility, playLink, publishBody, publishProblems } from "../branching/model";
-import { type CoverImage, bestCover, uploadCoverForPublish } from "../branching/cover";
+import { type ReleaseCoverShot, autoCover, tryUploadCover, uploadReleaseCover, viewCover } from "./releaseCover";
+import { Cover } from "../gallery/shared";
 import "../branching/branching.css";
+import "./publish.css";
 
 const TILES: { v: Visibility; title: string; helper: string }[] = [
   { v: "private", title: "Private", helper: "Only people already in this world." },
@@ -47,20 +54,33 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
   const [result, setResult] = useState<ReleaseDto | null>(null);
   const [releases, setReleases] = useState<ReleaseDto[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // The cover is taken once per version and reused for the upload, so what you see is what's published.
-  const [cover, setCover] = useState<{ revision: number; img: CoverImage | null; url: string | null } | null>(null);
+  // Covers: the automatic hero shot (taken once per version), an optional picture from the live
+  // camera waiting for "Use this", and the one that will be used. What you see is what's uploaded.
+  const [auto, setAuto] = useState<CoverPick | null | "pending">("pending");
+  const [candidate, setCandidate] = useState<CoverPick | null>(null);
+  const [useView, setUseView] = useState<CoverPick | null>(null);
+  const [shooting, setShooting] = useState(false);
+  const made = useRef<string[]>([]);
   useEffect(() => {
     let live = true;
-    const revision = state.revision;
-    void bestCover(ctx.view, state, true).then((img) => {
-      if (!live) return;
-      setCover({ revision, img, url: img ? URL.createObjectURL(img.blob) : null });
-    });
+    setAuto("pending");
+    void autoCover(ctx.view, state).then((shot) => live && setAuto(pick(shot, made.current)));
     return () => {
       live = false;
     };
   }, [state.revision]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => void (cover?.url && URL.revokeObjectURL(cover.url)), [cover]);
+  useEffect(() => () => revokeAll(made.current), []);
+  const chosen: CoverPick | null = useView ?? (auto === "pending" ? null : auto);
+  const takeView = async () => {
+    setShooting(true);
+    try {
+      const shot = pick(await viewCover(ctx.view, ctx.session.world.worldState), made.current);
+      setCandidate(shot);
+      if (!shot) toast("Couldn't take a picture from this view. The automatic shot is still set.");
+    } finally {
+      setShooting(false);
+    }
+  };
 
   const loadReleases = () =>
     branchingApi
@@ -85,15 +105,16 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
     setStep(0);
     try {
       const revision = saved.revision || state.revision;
-      const img = cover && cover.revision === state.revision && cover.img ? cover.img : await bestCover(ctx.view, state, true);
-      // The shown cover (retried), else a fresh picture, else the map; without any, publish anyway.
-      const uploaded = await uploadCoverForPublish(ctx.view, state, revision, img);
-      const thumbnail = uploaded?.hash;
-      if (!uploaded) toast("The cover picture couldn't be uploaded, so this release has no picture. You can publish again to add one.");
+      const res = await branchingApi.publish(state.worldId, { ...publishBody(form), branchId: state.branchId, revision });
       setStep(1);
-      const res = await branchingApi.publish(state.worldId, { ...publishBody(form), branchId: state.branchId, revision, ...(thumbnail ? { thumbnail } : {}) });
+      // The shown cover if it is of this version, else a fresh automatic shot. Never blocks the release.
+      let shot: ReleaseCoverShot | null = chosen && chosen.shot.revision === revision ? chosen.shot : null;
+      if (!shot) shot = (await autoCover(ctx.view, ctx.session.world.worldState)) ?? null;
+      if (shot && shot.revision !== revision) shot = null;
+      const uploaded = await tryUploadCover(res.release.releaseId, shot);
+      if (!uploaded) toast("It's live, but the cover picture couldn't be added, so the gallery shows drawn art for now. Use Update cover to try again.");
       setStep(2);
-      setResult(res.release);
+      setResult(uploaded?.release ?? res.release);
       setPhase("done");
       announce(`“${res.release.title}” is live.`);
       void loadReleases();
@@ -118,13 +139,81 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
   };
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const steps = ["Taking the cover picture", "Publishing a frozen copy of this version", "Live"];
+  const steps = ["Publishing a frozen copy of this version", "Adding the cover picture", "Live"];
+
+  const updateCover = async (r: ReleaseDto) => {
+    if (!chosen) return;
+    setBusy(`cover-${r.releaseId}`);
+    try {
+      const out = await uploadReleaseCover(r.releaseId, chosen.shot);
+      if (result?.releaseId === r.releaseId) setResult(out.release);
+      toast(`New cover for “${out.release.title}”.`);
+      void loadReleases();
+    } catch (e) {
+      toast(branchingErrorCopy(e, "Updating the cover"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const coverPicker = (
+    <div className="bp-cover pub-cover" data-testid="publish-cover" data-source={candidate ? "candidate" : chosen ? chosen.shot.source : auto === "pending" ? "pending" : "none"}>
+      {candidate ? (
+        <img src={candidate.url} alt="Cover preview: a picture from your current view" className="bp-cover__img pub-cover__img" />
+      ) : chosen ? (
+        <img src={chosen.url} alt={chosen.shot.source === "view" ? "Cover: a picture from your view" : "Cover: an automatic picture of your world"} className="bp-cover__img pub-cover__img" />
+      ) : (
+        <Cover seed={state.worldId} title={ctx.worldName} className={cx("bp-cover__img pub-cover__img", auto === "pending" && "pub-cover--pending")} />
+      )}
+      <div className="pub-cover__side">
+        <span className="bp-fine" role="status">
+          {candidate
+            ? "Use this picture as the cover?"
+            : auto === "pending" && !useView
+              ? "Taking the cover picture…"
+              : chosen
+                ? chosen.shot.source === "view"
+                  ? "Cover: your current view."
+                  : "Cover: an automatic shot of what you've built."
+                : "No picture could be taken here, so the gallery will show drawn art of your world."}
+        </span>
+        <div className="row pub-cover__actions">
+          {candidate ? (
+            <>
+              <Button size="sm" variant="primary" onClick={() => (setUseView(candidate), setCandidate(null))} data-testid="cover-use">
+                Use this
+              </Button>
+              <Button size="sm" busy={shooting} disabled={shooting} onClick={() => void takeView()} data-testid="cover-retake">
+                Retake
+              </Button>
+              <Button size="sm" variant="quiet" onClick={() => (setCandidate(null), setUseView(null))} data-testid="cover-auto">
+                Use automatic shot
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button size="sm" busy={shooting} disabled={shooting || phase === "running"} onClick={() => void takeView()} data-testid="cover-from-view">
+                Set cover from this view
+              </Button>
+              {useView && (
+                <Button size="sm" variant="quiet" onClick={() => setUseView(null)} data-testid="cover-auto">
+                  Use automatic shot
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+        {!candidate && <span className="bp-fine pub-cover__hint">To choose the view: close this, move the camera to the shot you like, then open Publish again.</span>}
+      </div>
+    </div>
+  );
 
   return (
     <Dialog title="Publish" onClose={onClose} wide testId="publish-dialog">
       {phase === "done" && result ? (
         <div className="bp-published" data-testid="publish-result">
           <p className="big-line">{result.unpublishedAt ? "Unpublished." : "It's live."}</p>
+          <Cover seed={result.releaseId} title={result.title} url={result.thumbnail?.url} look={result.look ?? null} className="pub-done__cover" gone={!!result.unpublishedAt} />
           <p className="bp-fine">
             {TILES.find((t) => t.v === result.visibility)?.title} · Version {result.revision} · {result.remixAllowed ? "Remix allowed" : "No remixing"}
           </p>
@@ -185,14 +274,7 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
             ))}
           </div>
           <Switch label="Let others Remix this" helper={visibility === "private" ? "Private games can't be remixed." : "They get their own copy to change. Yours stays as it is, and the family tree credits you."} checked={remix && visibility !== "private"} disabled={visibility === "private"} onChange={setRemix} testId="publish-remix" />
-          <div className="bp-cover" data-testid="publish-cover" data-source={cover?.img?.source ?? (cover ? "none" : "pending")}>
-            {cover?.url ? (
-              <img src={cover.url} alt={cover.img?.source === "map" ? "Cover: a map of the world from above" : "Cover: a picture of the world"} className="bp-cover__img" />
-            ) : (
-              <span className={cx("bp-cover__img", cover ? "bp-thumb--none" : "skeleton")} aria-hidden="true" />
-            )}
-            <span className="bp-fine">{cover?.img?.source === "map" ? "Cover: a map of your world from above." : "Cover: a picture of your world as it looks now."}</span>
-          </div>
+          {coverPicker}
           <ul className="checks" aria-label="Checks">
             {checks.map((c) => (
               <li key={c.label} className={cx("check", c.ok ? "check--pass" : "check--fail")}>
@@ -232,6 +314,7 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
           <ul>
             {releases.map((r) => (
               <li key={r.releaseId} className="bp-release" data-release-id={r.releaseId}>
+                <Cover seed={r.releaseId} title={r.title} url={r.thumbnail?.url} look={r.look ?? null} className="pub-release__thumb" gone={!!r.unpublishedAt} />
                 <span className="bp-release__main">
                   <strong>{r.title}</strong>
                   <span className="bp-fine">
@@ -245,6 +328,16 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
                     <Button size="sm" onClick={() => void copy(playLink(origin, r.releaseId))}>
                       Copy link
                     </Button>
+                    <Button
+                      size="sm"
+                      busy={busy === `cover-${r.releaseId}`}
+                      disabled={!!busy || !chosen}
+                      title={chosen ? `Use the cover picture above (your world as it is now, version ${chosen.shot.revision})` : "Taking the picture…"}
+                      onClick={() => void updateCover(r)}
+                      data-testid="release-update-cover"
+                    >
+                      Update cover
+                    </Button>
                     <Button size="sm" variant="quiet" busy={busy === `unpublish-${r.releaseId}`} onClick={() => void unpublish(r)}>
                       Unpublish
                     </Button>
@@ -257,4 +350,21 @@ export function NetPublishDialog({ ctx, onClose }: { ctx: WorldCtx; onClose: () 
       )}
     </Dialog>
   );
+}
+
+interface CoverPick {
+  shot: ReleaseCoverShot;
+  url: string;
+}
+
+/** A preview of `shot`; its object URL is recorded in `made` and revoked when the dialog closes. */
+function pick(shot: ReleaseCoverShot | null, made: string[]): CoverPick | null {
+  if (!shot) return null;
+  const url = URL.createObjectURL(shot.blob);
+  made.push(url);
+  return { shot, url };
+}
+
+function revokeAll(urls: string[]): void {
+  for (const u of urls.splice(0)) URL.revokeObjectURL(u);
 }

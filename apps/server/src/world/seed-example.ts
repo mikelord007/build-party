@@ -18,7 +18,9 @@
  * (`example.seeded`) recording provenance and the ids, which is how a later run recognises the seed.
  *
  * Provenance is labelled honestly everywhere it is shown: world description, save label and release
- * description say it is a seeded example built locally with the fixture planner, not by an AI model.
+ * description say it is a seeded example built with the fixture planner, not by an AI model. They do
+ * not name a storage mode (the seed runs against whatever storage is configured: local disk or Archil);
+ * the audit entry records the real one.
  * The seeder refuses to run unless the server is configured with AI_PROVIDER=fixture and
  * ASSET_PROVIDER=procedural, and verifies every job reports `planner.source === "fixture"`.
  *
@@ -40,11 +42,17 @@ export const EXAMPLE_TITLE = "Dragon Keep";
 export const SEED_MARKER = "Seeded example world";
 export const EXAMPLE_DESCRIPTION =
   `${SEED_MARKER} (created by pnpm run setup): a hilltop castle with a working drawbridge, a dragon circling it that you can ride, ` +
-  "a treasure hunt round, a forest and a lake. Built in local mode with the fixture planner (deterministic rules, not an AI model) " +
+  "a treasure hunt round, a forest and a lake. Built with the fixture planner (deterministic rules, not an AI model) " +
   "and the curated procgen prefabs, through the normal agent job and commit path.";
 export const EXAMPLE_RELEASE_DESCRIPTION =
   "Example world seeded on first run. Cross the drawbridge into the hilltop castle, ride the dragon circling it, and race your friends " +
-  "to the hidden treasure chests (first to three wins). Built in local mode with the fixture planner (deterministic rules, not AI) and curated prefabs.";
+  "to the hidden treasure chests (first to three wins). Built with the fixture planner (deterministic rules, not AI) and curated prefabs.";
+/**
+ * Wording of earlier seeds that claimed "local mode" whatever the storage was. An existing seed with
+ * exactly this text is corrected to the current wording (see {@link correctSeedWording}).
+ */
+const LEGACY_LOCAL_MODE = " in local mode";
+
 export const EXAMPLE_SAVE_LABEL = "Dragon Keep (seeded example)";
 export const EXAMPLE_OWNER_NAME = "Build Party Example";
 /** Island seed: deterministic layout (hilltop, village, lake) also used by the castle-approach tests. */
@@ -188,12 +196,25 @@ function selection(revision: number, o: { hit?: readonly number[] | null; player
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Earlier seeds said "Built in local mode" even on Archil storage. Replace that exact legacy text in
+ * the seeded world's description and its releases' descriptions (exact-match only: an owner-edited
+ * description is left alone). Returns the number of rows changed.
+ */
+export async function correctSeedWording(db: Db, worldId: string): Promise<number> {
+  const legacy = (t: string) => t.replace("Built with", `Built${LEGACY_LOCAL_MODE} with`);
+  const w = await db.query(`UPDATE worlds SET description = $3 WHERE id = $1 AND description = $2`, [worldId, legacy(EXAMPLE_DESCRIPTION), EXAMPLE_DESCRIPTION]);
+  const r = await db.query(`UPDATE releases SET description = $3 WHERE world_id = $1 AND description = $2`, [worldId, legacy(EXAMPLE_RELEASE_DESCRIPTION), EXAMPLE_RELEASE_DESCRIPTION]);
+  return (w.rowCount ?? 0) + (r.rowCount ?? 0);
+}
+
 /** Seed "Dragon Keep" once (see the module comment). */
 export async function seedExampleWorld(o: SeedExampleOptions): Promise<SeedExampleResult> {
   const log = o.log ?? (() => undefined);
   const found = await findSeededExample(o.db);
   if (found.existing) {
     const e = found.existing;
+    await correctSeedWording(o.db, e.worldId).catch(() => undefined);
     return { status: "alreadySeeded", worldId: e.worldId, saveId: e.saveId, releaseId: e.releaseId, ownerUserId: e.ownerUserId, recoveryLink: null, owner: null, jobs: [], checks: [], abandoned: [] };
   }
   if (found.abandoned.length) log(`Found ${found.abandoned.length} interrupted example seed(s) without a release (${found.abandoned.join(", ")}); leaving them untouched.`);
@@ -275,7 +296,7 @@ export async function seedExampleWorld(o: SeedExampleOptions): Promise<SeedExamp
   const details = {
     seed: EXAMPLE_SEED_ID,
     version: EXAMPLE_SEED_VERSION,
-    provenance: "seeded example, local mode, fixture planner (deterministic rules, not an AI model), curated procgen prefabs",
+    provenance: `seeded example, ${o.config.storage.provider} storage, fixture planner (deterministic rules, not an AI model), curated procgen prefabs`,
     planner: "fixture",
     storage: o.config.storage.provider,
     saveId: save.saveId,

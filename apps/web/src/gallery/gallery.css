@@ -11,25 +11,20 @@
   white-space: nowrap;
 }
 
-/* Cover: real thumbnail, or a faceted placeholder in a brand tone with the title's initial. */
+/* Cover: a fixed 16:9 box. Designed art of the world (CoverArt) is always drawn; the real picture,
+   when there is one, loads lazily and fades in over it (the art doubles as the loading state). */
 .gal-cover {
   --c-hi: var(--bp-coral-300);
   --c-mid: var(--bp-coral-500);
   --c-lo: var(--bp-coral-700);
   --c-ink: var(--bp-cream);
   position: relative;
-  display: grid;
-  place-items: center;
+  display: block;
   width: 100%;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
   border-radius: inherit;
-  container-type: inline-size;
-  background:
-    linear-gradient(152deg, color-mix(in srgb, var(--c-hi) 55%, transparent) 0 34%, transparent 34%),
-    linear-gradient(208deg, transparent 0 58%, color-mix(in srgb, var(--c-lo) 70%, transparent) 58%),
-    linear-gradient(118deg, transparent 0 66%, color-mix(in srgb, var(--bp-dusk-900) 35%, transparent) 66%),
-    linear-gradient(165deg, var(--c-mid), var(--bp-dusk-700));
+  background: linear-gradient(165deg, var(--c-mid), var(--bp-dusk-700));
 }
 .gal-cover--teal {
   --c-hi: var(--bp-teal-300);
@@ -47,34 +42,25 @@
   --c-lo: var(--bp-gold-700);
   --c-ink: var(--bp-ink);
 }
+.gal-cover__art,
 .gal-cover__img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  display: block;
+}
+.gal-cover__img {
   object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--duration-base) var(--ease-out);
 }
-.gal-cover__initial {
-  font-family: var(--font-display);
-  font-weight: var(--weight-semibold);
-  font-size: clamp(1.25rem, 22cqi, 3.5rem);
-  line-height: 1;
-  color: var(--c-ink);
-  text-shadow: var(--text-shadow-world);
+.gal-cover[data-cover-state="loaded"] .gal-cover__img {
+  opacity: 1;
 }
-.gal-cover[data-placeholder] {
-  grid-template-rows: 1fr auto;
-}
-.gal-cover[data-placeholder] .gal-cover__initial {
-  align-self: end;
-}
-.gal-cover__glyph {
-  align-self: start;
-  margin-top: var(--space-1);
-  width: clamp(28px, 18cqi, 56px);
-  height: auto;
-  color: var(--c-ink);
-  filter: drop-shadow(0 1px 1px rgb(10 5 20 / 0.35));
+/* While the picture loads, the art sits under a soft veil so it reads as "loading", not final. */
+.gal-cover[data-cover-state="loading"] .gal-cover__art {
+  filter: saturate(0.6) brightness(1.05);
 }
 .gal-cover.is-gone {
   filter: grayscale(1);
@@ -202,6 +188,22 @@
 }
 
 /* ----------------------------------------------------------------------------- gallery cards */
+/* Every card in the gallery is the same height (rows size to the tallest card). */
+.gal-cards {
+  grid-auto-rows: 1fr;
+}
+.gal-cards > li {
+  display: flex;
+  min-width: 0;
+}
+.gal-cards > li > .gal-card {
+  flex: 1;
+  min-width: 0;
+}
+.gal-skeleton--card {
+  aspect-ratio: auto;
+  min-height: 260px;
+}
 .gal-card {
   display: flex;
   flex-direction: column;
@@ -472,9 +474,6 @@
   aspect-ratio: auto;
   border-radius: var(--radius-xs);
 }
-.gal-lt__thumb .gal-cover__initial {
-  font-size: var(--text-lg);
-}
 .gal-lt__lock {
   display: grid;
   place-items: center;
@@ -680,6 +679,9 @@
   :root:not([data-reduced-motion="false"]) .gal-card:focus-within {
     transform: none;
   }
+  :root:not([data-reduced-motion="false"]) .gal-cover__img {
+    transition: none;
+  }
 }
 :root[data-reduced-motion="true"] .gal-skeleton {
   animation: none;
@@ -691,4 +693,7 @@
 :root[data-reduced-motion="true"] .gal-card:hover,
 :root[data-reduced-motion="true"] .gal-card:focus-within {
   transform: none;
+}
+:root[data-reduced-motion="true"] .gal-cover__img {
+  transition: none;
 }

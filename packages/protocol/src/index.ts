@@ -16,4 +16,5 @@ export * from "./game.js";
 export * from "./api.js";
 export * from "./branching.js"; // branching / saves / forks / imports / alternatives / publishing DTOs
 export * from "./json-schema.js";
+export * from "./cover.js"; // release covers + designed fallback look
 export * from "./world/index.js";

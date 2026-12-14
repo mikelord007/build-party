@@ -23,7 +23,7 @@ export function ReleaseCard<C extends GalleryCardDto & Partial<Pick<GalleryCardE
   return (
     <article className="gcard gal-card" aria-label={cardLabel(card)} data-testid="gallery-card" data-release-id={card.releaseId}>
       <Link href={href} className="gal-card__thumb" tabIndex={-1} aria-hidden="true">
-        <Cover seed={card.releaseId} title={card.title} url={card.thumbnail?.url} />
+        <Cover seed={card.releaseId} title={card.title} url={card.thumbnail?.url} look={card.look ?? null} />
         {card.currentPlayers > 0 && (
           <span className="live-badge">
             <span className="live-dot" /> {card.currentPlayers} playing

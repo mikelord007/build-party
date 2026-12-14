@@ -4,7 +4,7 @@
  * unpublished. Remix of someone else's release copies ONLY the release files into a NEW disk owned
  * by the remixer (never a branch or mount of the source disk).
  */
-import { createId, type ReleaseManifest, type RevisionManifest } from "@buildparty/protocol";
+import { type CoverLook, coverLookOf, createId, releaseCoverUrl, type ReleaseManifest, type RevisionManifest } from "@buildparty/protocol";
 import type { ForkResultDto, PublishBody, ReleaseDto } from "@buildparty/protocol";
 import { WorldDisk } from "@buildparty/archil";
 import type { Db, Queryable } from "../db/db.js";
@@ -38,11 +38,13 @@ export interface ReleaseRowFull {
   creatorName: string | null;
   fileCount: number | null;
   totalBytes: string | null;
+  /** Designed-fallback look (releases.cover_look); null until computed (see cover.ts). */
+  coverLook: unknown;
 }
 
 export const RELEASE_COLS = `r.id, r.world_id AS "worldId", r.branch_id AS "branchId", r.revision, r.revision_id AS "revisionId", r.visibility, r.remix, r.title, r.description,
   r.thumbnail_hash AS "thumbnailHash", r.play_count AS "playCount", r.published_by AS "publishedBy", r.published_at AS "publishedAt", r.unpublished_at AS "unpublishedAt",
-  r.format, r.scrubbed_manifest_hash AS "scrubbedManifestHash", r.creator_name AS "creatorName", r.file_count AS "fileCount", r.total_bytes AS "totalBytes"`;
+  r.format, r.scrubbed_manifest_hash AS "scrubbedManifestHash", r.creator_name AS "creatorName", r.file_count AS "fileCount", r.total_bytes AS "totalBytes", r.cover_look AS "coverLook"`;
 
 export async function getReleaseRow(q: Queryable, releaseId: string): Promise<ReleaseRowFull | null> {
   const r = await q.query<ReleaseRowFull>(`SELECT ${RELEASE_COLS} FROM releases r JOIN worlds w ON w.id = r.world_id WHERE r.id = $1 AND w.deleted_at IS NULL`, [releaseId]);
@@ -59,7 +61,8 @@ export function releaseDto(r: ReleaseRowFull, extra: { currentPlayers: number; r
     visibility: r.visibility,
     remixAllowed: r.remix !== "none",
     creatorName: r.creatorName ?? "Someone",
-    thumbnail: r.thumbnailHash ? { hash: r.thumbnailHash, url: `/api/releases/${r.id}/thumbnail` } : null,
+    thumbnail: r.thumbnailHash ? { hash: r.thumbnailHash, url: releaseCoverUrl(r.id, r.thumbnailHash) } : null,
+    look: lookOf(r.coverLook),
     playCount: Number(r.playCount),
     currentPlayers: extra.currentPlayers,
     remixCount: extra.remixCount,
@@ -72,15 +75,27 @@ export function releaseDto(r: ReleaseRowFull, extra: { currentPlayers: number; r
   };
 }
 
+/** A stored cover look, if it is one (older rows are null until computed). */
+export function lookOf(raw: unknown): CoverLook | null {
+  return raw && typeof raw === "object" && (raw as { v?: unknown }).v === 1 ? (raw as CoverLook) : null;
+}
+
 /**
  * Graph check of a release revision: every blob the decoded state references must be listed by
  * the release manifest AND present on `disk` (so the release plays from its files alone).
  */
-export async function verifyReleaseGraph(disk: WorldDisk, manifest: RevisionManifest): Promise<string[]> {
+export async function verifyReleaseGraph(disk: WorldDisk, manifest: RevisionManifest, out?: { look?: CoverLook }): Promise<string[]> {
   const errors: string[] = [];
   try {
     const { state } = await loadWorldState(disk, manifest);
     for (const r of unlistedRefs(manifest, state)) errors.push(`${r.entityId ?? "world"} ${r.field} references ${r.hash}, which the release does not list`);
+    if (out) {
+      try {
+        out.look = coverLookOf(state);
+      } catch {
+        /* the look is decoration; a release without one gets it computed on a later read */
+      }
+    }
   } catch (err) {
     errors.push(`state: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -152,7 +167,8 @@ export async function publishRelease(db: Db, s: WorldServices, limits: Branching
 
   // 3. Release files: scrubbed revision, then the public manifest.
   const t2 = performance.now();
-  const graphErrors = await verifyReleaseGraph(disk, scrubbed.manifest);
+  const graphOut: { look?: CoverLook } = {};
+  const graphErrors = await verifyReleaseGraph(disk, scrubbed.manifest, graphOut);
   if (graphErrors.length) throw new ApiError(409, "conflict", "This version is incomplete (some objects reference files it does not carry) and cannot be published.", { errors: graphErrors.slice(0, 10) });
   const rev = await disk.writeReleaseRevision(releaseId, scrubbed.manifest);
   const owner = await db.query<{ n: string }>(`SELECT display_name AS n FROM users WHERE id = $1`, [world.ownerId]);
@@ -201,9 +217,9 @@ export async function publishRelease(db: Db, s: WorldServices, limits: Branching
   await db.tx(async (c) => {
     await c.query(
       `INSERT INTO releases (id, world_id, branch_id, revision, revision_id, visibility, remix, scrubbed_manifest_hash, title, description, thumbnail_hash, published_by,
-                             format, release_manifest_hash, creator_name, file_count, total_bytes, storage_locator)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'scrubbed-v1', $13, $14, $15, $16, $17)`,
-      [releaseId, world.id, branchId, pinned.revision, pinned.revisionId, body.visibility, releaseManifest.remix, rev.hash, body.title, body.description, thumbnail, input.userId, rel.hash, ownerName.slice(0, 40), files.length, totalBytes, world.storageDiskId],
+                             format, release_manifest_hash, creator_name, file_count, total_bytes, storage_locator, cover_look)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'scrubbed-v1', $13, $14, $15, $16, $17, $18)`,
+      [releaseId, world.id, branchId, pinned.revision, pinned.revisionId, body.visibility, releaseManifest.remix, rev.hash, body.title, body.description, thumbnail, input.userId, rel.hash, ownerName.slice(0, 40), files.length, totalBytes, world.storageDiskId, graphOut.look ? JSON.stringify(graphOut.look) : null],
     );
   });
   t.total = Math.round(performance.now() - t0);

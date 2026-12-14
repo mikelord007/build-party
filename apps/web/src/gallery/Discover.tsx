@@ -78,9 +78,9 @@ export function Discover() {
         <h2 id="discover-title">Discover public games</h2>
       </div>
       {s.status === "loading" && (
-        <ul className="cards" aria-label="Loading public games">
+        <ul className="cards gal-cards" aria-label="Loading public games">
           {[0, 1, 2, 3].map((i) => (
-            <li key={i} className="skeleton gal-skeleton" aria-hidden="true" />
+            <li key={i} className="skeleton gal-skeleton gal-skeleton--card" aria-hidden="true" />
           ))}
         </ul>
       )}
@@ -97,7 +97,7 @@ export function Discover() {
       )}
       {s.status === "ready" && s.cards.length > 0 && (
         <>
-          <ul className="cards" ref={listRef}>
+          <ul className="cards gal-cards" ref={listRef}>
             {s.cards.map((c) => (
               <li key={c.releaseId}>
                 <ReleaseCard card={c} onRemix={(card) => void openRemix(card)} />

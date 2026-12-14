@@ -136,7 +136,7 @@ export function csrfOriginCheck(allowedOrigins: readonly string[], cookieName: s
  * CORS-safelisted, so a cross-site page needs a preflight (refused for unknown origins) and HTML forms
  * cannot send them; the Origin check above still applies. The route checks auth, size and magic bytes.
  */
-export const RAW_IMAGE_BODY_ROUTES: readonly RegExp[] = [/^\/worlds\/[^/]+\/branches\/[^/]+\/reference-images\/?$/];
+export const RAW_IMAGE_BODY_ROUTES: readonly RegExp[] = [/^\/worlds\/[^/]+\/branches\/[^/]+\/reference-images\/?$/, /^\/releases\/[^/]+\/cover\/?$/];
 export const RAW_IMAGE_BODY_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/webp"];
 
 /** Reject request bodies that are not JSON (forms and text/plain cannot be used for CSRF). */

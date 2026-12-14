@@ -43,7 +43,7 @@ async function main(): Promise<void> {
   try {
     if (!running.services) throw new Error("world storage is not available, cannot seed the example world");
     const prev = existsSync(marker) ? (JSON.parse(readFileSync(marker, "utf8")) as { seed?: string; worldId?: string }) : null;
-    process.stdout.write(`\nDatabase ready. Example world "${EXAMPLE_TITLE}" (seeded in local mode with the fixture planner and curated prefabs, not by AI)...\n`);
+    process.stdout.write(`\nDatabase ready. Example world "${EXAMPLE_TITLE}" (seeded with the fixture planner and curated prefabs, not by AI; ${config.storage.provider} storage)...\n`);
     const r = await seedExampleWorld({
       baseUrl: `http://127.0.0.1:${running.port}`,
       origin: config.appOrigin,

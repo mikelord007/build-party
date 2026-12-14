@@ -41,6 +41,7 @@ import { SoundSettings } from "../audio/SoundSettings"; // gameplay audio (src/a
 import { BranchingLayer, branchingMenu } from "../branching/BranchingLayer"; // milestone 6 (src/branching)
 import { NetHistoryPanel } from "../history/HistoryPanel"; // milestone 6 (src/history)
 import { NetPublishDialog } from "../publish/PublishDialog"; // milestone 6 (src/publish)
+import { AutoCover } from "../publish/AutoCover"; // release covers (src/publish): quiet automatic cover for owners
 import { type AgentApiError, referenceImageCopy } from "../agent/api";
 import type { ReferenceImage } from "../agent/types";
 import type { LineageNodeDto } from "@buildparty/protocol";
@@ -482,6 +483,7 @@ export function Hud({ ctx }: { ctx: WorldCtx }) {
       {hud.panel === "look" && <LookSheet ctx={ctx} onClose={() => set((s) => ({ ...s, panel: null }))} />}
       {ctx.session.net && <ConnectionBanner session={ctx.session.net} />}
       {ctx.session.net && <ConflictCards session={ctx.session.net} />}
+      {ctx.session.net && <AutoCover ctx={ctx} />}
       {hud.panel === "share" && ctx.session.net && <NetSharePanel session={ctx.session.net} worldName={ctx.worldName} onClose={() => set((s) => ({ ...s, panel: null }))} />}
       {hud.panel === "share" && !ctx.session.net && (
         <SharePanel

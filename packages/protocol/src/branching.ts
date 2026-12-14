@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { BranchId, ContentHash, EntityId, Id, ReleaseId, WorldId } from "./ids.js";
 import { RevisionNumber, Vec3 } from "./primitives.js";
+import type { CoverLook } from "./cover.js";
 
 const Title = z.string().trim().min(1).max(80);
 const Label = z.string().trim().min(1).max(80);
@@ -241,6 +242,8 @@ export interface ReleaseDto {
   manifestHash: string;
   files: number;
   bytes: number;
+  /** Additive: how the released world looks, for designed fallback cover art (null when not computed). */
+  look?: CoverLook | null;
 }
 
 export interface GalleryCardDto {
@@ -248,6 +251,8 @@ export interface GalleryCardDto {
   title: string;
   creatorName: string;
   thumbnail: { hash: string; url: string } | null;
+  /** Additive: how the released world looks, for designed fallback cover art (null when not computed). */
+  look?: CoverLook | null;
   playCount: number;
   currentPlayers: number;
   remixAllowed: boolean;

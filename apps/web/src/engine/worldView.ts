@@ -24,6 +24,7 @@ import { InputController, type PointerInfo } from "./input";
 import type { Command, Mode } from "./inputContext";
 import { DEFAULT_SNAP, Gizmo, type GizmoMode, type SnapSettings } from "./gizmo";
 import { type Box3, type CoverPose, type EncodedImage, COVER_SIZE, coverPose, encodeForUpload, landBounds, liftAboveGround, unionBoxes } from "./coverCapture";
+import { type HeroInput, heroPose } from "./heroShot"; // release covers (src/publish)
 import { type NamedThing, type NamingContext, type Stamp, type Target, areaLabel, buildSelectionContext, eraseStamps, groupLabel, hullOfStamps, objectLabel, pointInPolygon2, polygonArea, spotLabel, wrapDeg } from "./targets";
 
 export type Tool = "select" | "mark" | "paint" | "group";
@@ -145,6 +146,15 @@ export interface CoverCaptureOptions {
   extraEntities?: readonly Entity[];
   /** Encode under this many bytes (default 256 KiB, the server's thumbnail limit). */
   maxBytes?: number;
+  // --- release covers (src/publish): additive options, all optional.
+  /** Hero framing from world data (heroShot.ts); wins over `focus`. */
+  hero?: HeroInput;
+  /** An explicit camera (`"current"`: the live camera as it is now); wins over `hero` and `focus`. */
+  pose?: "current" | { position: Vec3; target: Vec3; fovDeg?: number };
+  /** Wait (up to 8 s) for models still loading and two frames before the picture; render it twice. */
+  settle?: boolean;
+  /** Hide player avatars too (their name tags are DOM and never drawn). */
+  hideAvatars?: boolean;
 }
 
 export interface CoverCapture extends EncodedImage {
@@ -1768,6 +1778,14 @@ class WorldViewImpl {
   private async captureCoverNow(o: CoverCaptureOptions): Promise<CoverCapture | null> {
     if (!this.ready || this.disposed || !this.app || !this.entities) return null;
     const ents = this.entities;
+    if (o.settle) {
+      // Release covers: models in frame must have loaded, and a couple of frames rendered since.
+      const t0 = performance.now();
+      while (!this.disposed && ents.pendingLoads > 0 && performance.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 50));
+      // Two frames (a hidden tab never runs requestAnimationFrame: give up waiting after 250 ms).
+      for (let i = 0; i < 2 && !this.disposed; i++) await new Promise((r) => (requestAnimationFrame(() => r(null)), setTimeout(r, 250)));
+      if (this.disposed) return null;
+    }
     let staged = false;
     if (o.extraEntities?.length) {
       ents.stage(o.extraEntities);
@@ -1825,6 +1843,24 @@ class WorldViewImpl {
     }
     let pose = coverPose(focus, { fovDeg: camC.fov, aspect: W / H, elevationDeg: o.elevationDeg ?? 32, azimuthDeg: o.azimuthDeg ?? this.rig.sunAzimuth + 40, fit, minRadius, maxRadius: Math.max(minRadius, islandR * 1.1) });
     if (hf && isInsideTerrain(hf, pose.position[0], pose.position[2])) pose = liftAboveGround(pose, Math.max(heightAt(hf, pose.position[0], pose.position[2]), this.env.waterLevel));
+    // --- release covers: explicit camera or hero framing (heroShot.ts).
+    let fovOverride: number | null = null;
+    let keepCamera = false;
+    if (o.pose === "current") {
+      const p = camE.getPosition(), f = camE.forward;
+      pose = { position: [p.x, p.y, p.z], target: [p.x + f.x * 10, p.y + f.y * 10, p.z + f.z * 10], distance: 10, radius: 0 };
+      keepCamera = true;
+    } else if (o.pose) {
+      const d = Math.hypot(o.pose.target[0] - o.pose.position[0], o.pose.target[1] - o.pose.position[1], o.pose.target[2] - o.pose.position[2]);
+      pose = { position: [...o.pose.position], target: [...o.pose.target], distance: d, radius: d * 0.4 };
+      fovOverride = o.pose.fovDeg ?? null;
+    } else if (o.hero) {
+      const groundAt = (x: number, z: number) => Math.max(this.env.waterLevel, hf && isInsideTerrain(hf, x, z) ? heightAt(hf, x, z) : this.env.waterLevel);
+      const h = heroPose(o.hero, { fovDeg: 50, aspect: W / H, groundAt });
+      pose = { position: h.position, target: h.target, distance: h.distance, radius: h.radius };
+      fovOverride = h.fovDeg;
+    }
+    const prevFov = camC.fov;
 
     const dev = app.graphicsDevice;
     const prev = { w: dev.width, h: dev.height, pos: camE.getPosition().clone(), rot: camE.getRotation().clone(), layers: [...camC.layers] };
@@ -1846,10 +1882,14 @@ class WorldViewImpl {
       hide(this.gizmo?.root);
       for (const r of this.avatars?.rings() ?? []) hide(r);
       for (const n of ents.previewNodes()) hide(n);
+      if (o.hideAvatars) for (const id of this.avatars?.ids() ?? []) hide(this.avatars?.entity(id));
       if (staged) ents.stageRoot.enabled = true;
       camC.layers = prev.layers.filter((id) => !hudLayers.has(id));
-      camE.setPosition(pose.position[0], pose.position[1], pose.position[2]);
-      camE.lookAt(pose.target[0], pose.target[1], pose.target[2]);
+      if (fovOverride !== null) camC.fov = fovOverride;
+      if (!keepCamera) {
+        camE.setPosition(pose.position[0], pose.position[1], pose.position[2]);
+        camE.lookAt(pose.target[0], pose.target[1], pose.target[2]);
+      }
       this.sky?.update(camE.getPosition(), 0, 0);
       // Keep the subject out of the fog and inside the shadow range from this further camera.
       const band = Math.max(10, prevFog.end - prevFog.start);
@@ -1860,6 +1900,7 @@ class WorldViewImpl {
       app.setCanvasResolution(pc.RESOLUTION_FIXED, W, H);
       dev.setResolution(W, H);
       app.render();
+      if (o.settle) app.render(); // second pass: shadow maps and shaders warmed at this pose
       const c = document.createElement("canvas");
       c.width = W;
       c.height = H;
@@ -1873,6 +1914,7 @@ class WorldViewImpl {
       for (const e of hidden) e.enabled = true;
       ents.stageRoot.enabled = false;
       camC.layers = prev.layers;
+      camC.fov = prevFov;
       camE.setPosition(prev.pos);
       camE.setRotation(prev.rot);
       this.sky?.update(prev.pos, 0, 0);

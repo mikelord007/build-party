@@ -1,0 +1,65 @@
+/* Publish dialog: cover picker and release covers (src/publish). Tokens only; builds on the
+   .bp-cover / .bp-release classes in branching.css. */
+.pub-cover {
+  align-items: flex-start;
+}
+.pub-cover__img.bp-cover__img,
+.pub-cover__img.gal-cover {
+  width: 192px;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+}
+.pub-cover--pending {
+  animation: pub-cover-pulse 1.6s var(--ease-in-out) infinite;
+}
+@keyframes pub-cover-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+.pub-cover__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.pub-cover__actions {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.pub-cover__hint {
+  color: var(--text-muted);
+}
+.pub-release__thumb.gal-cover {
+  flex: none;
+  width: 64px;
+  border-radius: var(--radius-xs);
+}
+.pub-done__cover.gal-cover {
+  border-radius: var(--radius-md);
+  max-width: 360px;
+}
+
+@media (max-width: 599px) {
+  .pub-cover__img.bp-cover__img,
+  .pub-cover__img.gal-cover {
+    width: 100%;
+  }
+  .pub-release__thumb.gal-cover {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduced-motion="false"]) .pub-cover--pending {
+    animation: none;
+  }
+}
+:root[data-reduced-motion="true"] .pub-cover--pending {
+  animation: none;
+}

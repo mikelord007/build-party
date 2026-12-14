@@ -174,7 +174,7 @@ function ReleaseSheet({ release: r, onPlay, onRemix, onTree }: { release: Releas
         <img src="/brand/logo-dark.svg" alt="" height={32} />
       </Link>
       <div className="gal-play__cover">
-        <Cover seed={r.releaseId} title={r.title} url={gone ? null : r.thumbnail?.url} gone={gone} />
+        <Cover seed={r.releaseId} title={r.title} url={gone ? null : r.thumbnail?.url} look={r.look ?? null} gone={gone} />
         {!gone && r.currentPlayers > 0 && (
           <span className="live-badge">
             <span className="live-dot" /> {r.currentPlayers} playing

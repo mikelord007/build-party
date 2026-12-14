@@ -5,7 +5,8 @@
  *   GET  /api/worlds/:worldId/releases                 observe     releases of a world
  *   GET  /api/me/releases                              signed in   releases I published
  *   GET  /api/releases/:releaseId                      release     release card (404 when not visible)
- *   GET  /api/releases/:releaseId/thumbnail            release     thumbnail image (signed out: public + link releases)
+ *   GET  /api/releases/:releaseId/thumbnail[?v=]       release     cover image (signed out: public + link releases)
+ *   POST /api/releases/:releaseId/cover                world owner replace the cover picture (raw image/png | image/webp)
  *   POST /api/releases/:releaseId/unpublish            world owner unpublish (files stay; play stops)
  *   POST /api/releases/:releaseId/remix                release     remix into a NEW world owned by the caller
  *   GET  /api/releases/:releaseId/lineage              release     lineage tree of the released world
@@ -15,21 +16,22 @@
  *
  * Every "cannot see" answer is 404 (never 403) so strangers learn nothing about private worlds.
  */
-import type { GalleryCardExtDto, GalleryPageExt, ReleaseDto, ReleaseStateResponse } from "@buildparty/protocol";
-import { PublishBody, RemixBody } from "@buildparty/protocol";
-import { Router } from "express";
+import type { GalleryCardExtDto, GalleryPageExt, ReleaseCoverResponse, ReleaseDto, ReleaseStateResponse } from "@buildparty/protocol";
+import { PublishBody, RELEASE_COVER, releaseCoverUrl, RemixBody } from "@buildparty/protocol";
+import express, { Router } from "express";
 import { z } from "zod";
 import { auth, requireAuth } from "../auth/session.js";
 import type { Queryable } from "../db/db.js";
 import { ApiError } from "../http/errors.js";
-import { rateLimit } from "../http/rate-limit.js";
+import { createRateLimiter, rateLimit } from "../http/rate-limit.js";
+import { RAW_IMAGE_BODY_TYPES } from "../http/security.js";
 import { loadWorldState } from "../world/codec.js";
 import { loadReleaseContent } from "./loader.js";
 import { authorize, resolveReleaseAccess, resolveWorldAccess, worldAccess } from "../worlds/authorize.js";
 import { auditor, type BranchingDeps, branchOf, servicesOf } from "../branching/common.js";
-import { sniffImage } from "../branching/routes.js";
 import { lineageTree } from "./lineage.js";
-import { getReleaseRow, RELEASE_COLS, releaseDto, publishRelease, remixRelease, type ReleaseRowFull } from "./publish.js";
+import { checkCoverImage, coverCacheControl, fillLooks, sniffCover } from "./cover.js";
+import { getReleaseRow, lookOf, RELEASE_COLS, releaseDto, publishRelease, remixRelease, type ReleaseRowFull } from "./publish.js";
 
 const NOT_FOUND = () => new ApiError(404, "releaseNotFound", "This game does not exist or is not shared with you.");
 
@@ -115,6 +117,7 @@ export function publishRoutes(d: BranchingDeps): Router {
     const a = auth(req);
     const { world } = worldAccess(req);
     const rows = await db.query<ReleaseRowFull>(`SELECT ${RELEASE_COLS} FROM releases r WHERE r.world_id = $1 ORDER BY r.published_at DESC LIMIT 100`, [world.id]);
+    if (ctx.services) await fillLooks(db, ctx.services.storage, rows.rows.filter((x) => !x.unpublishedAt));
     const out: ReleaseDto[] = [];
     for (const row of rows.rows) out.push(await dtoFor(db, row, a.user.id));
     res.json({ releases: out });
@@ -150,13 +153,51 @@ export function publishRoutes(d: BranchingDeps): Router {
     }
     if (!row.thumbnailHash) throw new ApiError(404, "notFound", "No thumbnail.");
     const w = await db.query<{ loc: string }>(`SELECT storage_disk_id AS loc FROM worlds WHERE id = $1`, [row.worldId]);
-    const bytes = await s().storage.open(w.rows[0]!.loc).getBlob(row.thumbnailHash, "preview");
-    res.setHeader("Content-Type", sniffImage(bytes) ?? "application/octet-stream");
+    // The cover can be replaced (POST .../cover): `?v=<hash prefix>` URLs (what the API hands out) are
+    // immutable; the bare URL (link previews, older clients) is cached briefly and revalidated by ETag.
+    const etag = `"${row.thumbnailHash}"`;
+    res.setHeader("Cache-Control", coverCacheControl(row.visibility, row.thumbnailHash, req.query.v));
+    res.setHeader("ETag", etag);
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Cache-Control", row.visibility === "public" ? "public, max-age=31536000, immutable" : "private, max-age=31536000, immutable");
-    res.setHeader("ETag", `"${row.thumbnailHash}"`);
+    if (req.get("if-none-match") === etag) {
+      res.status(304).end();
+      return;
+    }
+    const bytes = await s().storage.open(w.rows[0]!.loc).getBlob(row.thumbnailHash, "preview");
+    const mime = sniffCover(bytes);
+    res.setHeader("Content-Type", mime === "image/png" || mime === "image/webp" ? mime : "application/octet-stream");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
     res.status(200).end(Buffer.from(bytes));
   });
+
+  // Replace the cover picture of a release (owner only; no republish). Raw PNG / WebP body, type by
+  // magic bytes matching the Content-Type, size / dimension caps (cover.ts), its own per-user limit.
+  // `?source=auto|view` only labels the audit entry.
+  const coverLimiter = createRateLimiter({ capacity: 20, refillPerSec: 20 / 3600 });
+  r.post(
+    "/releases/:releaseId/cover",
+    requireAuth,
+    rateLimit(coverLimiter, (req) => [req.auth ? `cover:${req.auth.user.id}` : null]),
+    express.raw({ type: [...RAW_IMAGE_BODY_TYPES], limit: RELEASE_COVER.maxBytes }),
+    async (req, res) => {
+      const a = auth(req);
+      const row = await getReleaseRow(db, String(req.params.releaseId));
+      const access = row ? await resolveWorldAccess(db, row.worldId, a.user.id) : null;
+      if (!row || !access?.membership) throw NOT_FOUND();
+      if (access.role !== "owner") throw new ApiError(403, "forbidden", "Only the world owner can change the cover.");
+      if (row.unpublishedAt) throw new ApiError(409, "conflict", "This game is unpublished, so its cover can't be changed.");
+      if (!Buffer.isBuffer(req.body)) throw new ApiError(415, "unsupportedMediaType", "Send the picture as the raw request body with Content-Type image/png or image/webp.");
+      const bytes = new Uint8Array(req.body.buffer, req.body.byteOffset, req.body.byteLength);
+      const img = checkCoverImage(bytes, req.get("content-type"));
+      const w = await db.query<{ loc: string }>(`SELECT storage_disk_id AS loc FROM worlds WHERE id = $1`, [row.worldId]);
+      const put = await s().storage.open(w.rows[0]!.loc).putBlob("preview", bytes, { mime: img.mime });
+      await db.query(`UPDATE releases SET thumbnail_hash = $2, cover_updated_at = now() WHERE id = $1`, [row.id, put.hash]);
+      const source = req.query.source === "auto" || req.query.source === "view" ? req.query.source : "upload";
+      await audit(req, { action: "release.cover.updated", worldId: row.worldId, targetType: "release", targetId: row.id, details: { source, mime: img.mime, bytes: bytes.byteLength, width: img.width, height: img.height } });
+      const out: ReleaseCoverResponse = { release: await dtoFor(db, (await getReleaseRow(db, row.id))!, a.user.id), cover: { thumbnail: { hash: put.hash, url: releaseCoverUrl(row.id, put.hash) }, mime: img.mime, bytes: bytes.byteLength, width: img.width, height: img.height } };
+      res.json(out);
+    },
+  );
 
   r.get("/releases/:releaseId/state", requireAuth, async (req, res) => {
     const a = auth(req);
@@ -237,6 +278,7 @@ export function publishRoutes(d: BranchingDeps): Router {
       [after?.at ?? null, after?.id ?? "", q.data.limit + 1],
     );
     const page = rows.rows.slice(0, q.data.limit);
+    if (ctx.services) await fillLooks(db, ctx.services.storage, page);
     const remixCounts = await remixCountOf(db, page.map((x) => x.id));
     const froms = new Map<string, ReleaseDto["remixedFrom"]>();
     for (const row of page) if (!froms.has(row.worldId)) froms.set(row.worldId, await remixedFromFor(db, row.worldId, userId));
@@ -244,7 +286,8 @@ export function publishRoutes(d: BranchingDeps): Router {
       releaseId: row.id,
       title: row.title,
       creatorName: row.creatorName ?? "Someone",
-      thumbnail: row.thumbnailHash ? { hash: row.thumbnailHash, url: `/api/releases/${row.id}/thumbnail` } : null,
+      thumbnail: row.thumbnailHash ? { hash: row.thumbnailHash, url: releaseCoverUrl(row.id, row.thumbnailHash) } : null,
+      look: lookOf(row.coverLook),
       playCount: Number(row.playCount),
       currentPlayers: currentPlayers(row),
       remixAllowed: row.remix !== "none",
