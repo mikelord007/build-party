@@ -345,11 +345,16 @@ export async function lastAppliedJob(q: Queryable, a: { userId: string; worldId:
   return r.rows[0] ?? null;
 }
 
-/** Is any unfinished job in this world going to produce `tag`? */
+/**
+ * Is any unfinished job in this world going to produce `tag`? A world-creation piece waiting in
+ * preview counts: its dependants wait for the Apply (until their deadline) instead of failing with
+ * `dependencyMissing` five seconds later.
+ */
 export async function tagInProduction(q: Queryable, a: { worldId: string; branchId: string; tag: string; excludeJobId: string }): Promise<boolean> {
   const r = await q.query(
     `SELECT 1 FROM jobs j JOIN agent_job_state s ON s.job_id = j.job_id
-     WHERE j.world_id = $1 AND j.branch_id = $2 AND j.job_id <> $4 AND j.status IN ('queued', 'planning', 'generating', 'validating', 'committing')
+     WHERE j.world_id = $1 AND j.branch_id = $2 AND j.job_id <> $4
+       AND (j.status IN ('queued', 'planning', 'generating', 'validating', 'committing') OR (j.status = 'preview' AND s.kind = 'world_piece'))
        AND ($3 = ANY(s.produces) OR s.plan IS NULL)
      LIMIT 1`,
     [a.worldId, a.branchId, a.tag, a.excludeJobId],

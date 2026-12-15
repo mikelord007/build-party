@@ -218,6 +218,8 @@ export interface CreateJobInput {
   /** Record the prompt in the creator's private thread. */
   thread?: boolean;
   deadlineSec: number;
+  /** Retries allowed (protocol default 2); world-creation pieces get more, see `mayAutoRebuild`. */
+  maxRetries?: number;
   /**
    * Enforce quotas atomically with the insert: a transaction-scoped advisory lock serialises
    * concurrent submits, so N parallel requests cannot all pass the concurrency / daily checks.
@@ -244,6 +246,7 @@ export async function createAgentJob(db: Db, i: CreateJobInput): Promise<{ job: 
       provider: i.provider,
       costCategory: i.costCategory,
       now: Date.now(),
+      ...(i.maxRetries !== undefined ? { maxRetries: i.maxRetries } : {}),
     });
     const r = await insertJob(c, { record, idempotencyKey: i.idempotencyKey, deadlineSec: i.deadlineSec });
     if (r.created) {

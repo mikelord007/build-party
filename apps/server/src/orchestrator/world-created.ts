@@ -20,7 +20,7 @@ import type { WorldServices } from "../services.js";
 import type { WorldCreatedHook } from "../world/starter.js";
 import { spreadPoints, trackSite } from "./fixture-planner.js";
 import type { AgentOrchestrator } from "./orchestrator.js";
-import { validatePlan } from "./orchestrator.js";
+import { validatePlan, WORLD_PIECE_MAX_RETRIES } from "./orchestrator.js";
 import type { Plan, PlanStep } from "./plan.js";
 import { addThreadMessage, type PlanMeta } from "./store.js";
 import { createAgentJob, spendCapCrossed } from "./submit.js";
@@ -619,6 +619,7 @@ export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logg
           produces: pc.plan.produces,
           thread: false,
           deadlineSec: a.config.quotas.jobDeadlineSec,
+          maxRetries: WORLD_PIECE_MAX_RETRIES,
         }).catch((err) => a.logger.warn("scenery piece not started", { err, worldId: world.worldId }));
         a.orchestrator.kick();
       }
@@ -663,6 +664,7 @@ export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logg
         produces: pc.plan.produces,
         thread: false,
         deadlineSec: a.config.quotas.jobDeadlineSec,
+        maxRetries: WORLD_PIECE_MAX_RETRIES,
       });
     };
     // A real model plans the world (seconds): start the sky / weather piece from the prompt's keywords

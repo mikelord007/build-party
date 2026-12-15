@@ -156,7 +156,7 @@ export function Home() {
     setCreated(false);
     try {
       const prompt = text.trim();
-      const [{ api }, { ensurePerson }, { upsertStep }] = await Promise.all([loadApi(), loadIdentity(), loadErrors()]);
+      const [{ api }, { ensurePerson, markProfilePicked }, { upsertStep }] = await Promise.all([loadApi(), loadIdentity(), loadErrors()]);
       const { person } = await ensurePerson(api);
       const title = empty ? emptyWorldTitle(person.name) : prompt.split(/[.:,]/)[0]!.slice(0, 80).trim() || "New world";
       let seen: WorldCreateStep[] = [];
@@ -168,6 +168,10 @@ export function Home() {
       });
       // The agents plan the world after it opens: let the world say so while they do.
       if (!empty) markSeeding(result.worldId, result.steps?.length ? result.steps : seen);
+      // Creating a world counts as having picked a profile (identity.ts): someone who already has a
+      // name goes straight into their new world instead of through the "Welcome to" join card (live:
+      // a fresh guest session created the world, then had to submit the card before entering).
+      if (person.name && person.name !== "Guest") markProfilePicked();
       // Not streamed: show the steps the server reported with its answer (no replayed animation).
       if (!result.streamed && result.steps?.length) setSteps(result.steps);
       setCreated(true);

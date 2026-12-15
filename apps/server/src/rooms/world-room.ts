@@ -54,6 +54,7 @@ import type { WorldBusEvent } from "./bus.js";
 import type { GameplayHost, RoundRecord, RoundView } from "./gameplay.js";
 import { CollisionMeshCache } from "./collision-meshes.js";
 import { ReservationBook, type Reservation } from "./reservations.js";
+import { spawnYawFor } from "./spawn-facing.js";
 import { LEASE_UNAVAILABLE_CODE, type LiveRoom, ROOM_CLOSE, type RoomRuntime, roomRuntime } from "./runtime.js";
 import { DynamicObjectState, EnvironmentSummary, JobSummaryState, PLAYER_FLAGS, PlayerState, ReservationState, RoomState, RoundSummary, ScoreState } from "./schema.js";
 
@@ -348,7 +349,8 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       claims,
       userId: claims.sub,
       role: current,
-      char: prev ? { ...prev.char } : createCharacterState(spawn, 0),
+      // A first appearance faces the world's builds (else the village site), never into a slope.
+      char: prev ? { ...prev.char } : createCharacterState(spawn, spawnYawFor(this.world, spawn)),
       validator: new InputValidator({ tickDt: 1 / this.rt.config.tickHz, maxLead: this.rt.config.maxInputLeadSec }),
       queue: [],
       budget: 0,

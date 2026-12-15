@@ -46,6 +46,7 @@ import { ensureDrivableVehicles } from "./vehicles.js";
 import { SCENERY_ROOT, sceneryYield } from "./decorate.js";
 import {
   addThreadMessage,
+  type AgentJobKind,
   type AgentJobState,
   appendMemory,
   appendProgress,
@@ -188,6 +189,44 @@ const MAX_PERSISTED_WORK_LABELS = 200;
 /** Providers whose adapters send ChatMessage images to the model. */
 const IMAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
 const NON_REPAIRABLE = new Set(["cancelled", "agentUnavailable", "highCostConfirmationRequired", "dailySpendUser", "dailySpendGlobal","providerNotConfigured","permissionDenied", "deadlineExceeded", "dependencyMissing", "worldUnavailable", "nothingToUndo", "noSelection", "noHitPoint"]);
+
+/**
+ * Why a validated job stops as a preview waiting for Apply (empty: it commits straight away).
+ *
+ * World-creation pieces are the world the person just asked for, so they are not held for a large
+ * terrain reshape or a plan-level confirmation (live bug Dec 2026: the race track of "a tropical island
+ * ... and a kart race" levelled its ~100 x 90 m footprint, parked as a preview, and the karts and the
+ * race round, which wait for the `track` tag, failed with "no track here"). Deletions, expensive
+ * generation and explicit confirmations still ask; player requests keep every reason.
+ */
+export function previewReasons(a: { kind: AgentJobKind; askedPreview: boolean; planPreview: boolean; flags: ReadonlyArray<StepOutput["flags"]>; costCategory: string }): string[] {
+  const creation = a.kind === "world_piece";
+  const reasons: string[] = [];
+  if (a.askedPreview) reasons.push("you asked to preview");
+  if (a.planPreview && !creation) reasons.push("the plan asked for confirmation");
+  for (const f of a.flags) {
+    if (f.destructive) reasons.push("it removes objects");
+    if (f.largeTerrain && !creation) reasons.push("it reshapes a large area of terrain");
+    if (f.expensive) reasons.push("it uses expensive generation");
+    if (f.needsConfirmation) reasons.push("it needs your confirmation");
+  }
+  if (a.costCategory === "expensive") reasons.push("it is expensive");
+  return [...new Set(reasons)];
+}
+
+/** Retries kept for the person's own Retry when a world piece rebuilds itself after a conflict. */
+export const WORLD_PIECE_MAX_RETRIES = 4;
+
+/**
+ * May a commit conflict of pure additions rebuild the job automatically on the latest world?
+ * Player jobs: once. World-creation pieces run side by side and often land next to each other (live:
+ * the village and the dock were both placed at `landmark:beach0`; the dock's boats committed inside
+ * the village footprint during each village build, so the village ended in `conflict` and the market
+ * waiting for it failed): they rebuild until one retry is left for the person.
+ */
+export function mayAutoRebuild(a: { kind: AgentJobKind; retryCount: number; maxRetries: number }): boolean {
+  return a.kind === "world_piece" ? a.retryCount < a.maxRetries - 1 : a.retryCount === 0;
+}
 
 /**
  * Close every repair still pending (or, on a failed job, every repair) with `outcome`; returns the
@@ -1132,18 +1171,14 @@ export class AgentOrchestrator {
   }
 
   private needsPreview(run: Run): { preview: boolean; reasons: string[] } {
-    const reasons: string[] = [];
-    if (run.st.options.preview) reasons.push("you asked to preview");
-    if (run.st.plan?.preview) reasons.push("the plan asked for confirmation");
-    for (const c of Object.values(run.st.checkpoint.steps ?? {})) {
-      const f = c.output.flags;
-      if (f.destructive) reasons.push("it removes objects");
-      if (f.largeTerrain) reasons.push("it reshapes a large area of terrain");
-      if (f.expensive) reasons.push("it uses expensive generation");
-      if (f.needsConfirmation) reasons.push("it needs your confirmation");
-    }
-    if (run.job.costCategory === "expensive") reasons.push("it is expensive");
-    return { preview: reasons.length > 0, reasons: [...new Set(reasons)] };
+    const reasons = previewReasons({
+      kind: run.st.kind,
+      askedPreview: !!run.st.options.preview,
+      planPreview: !!run.st.plan?.preview,
+      flags: Object.values(run.st.checkpoint.steps ?? {}).map((c) => c.output.flags),
+      costCategory: run.job.costCategory,
+    });
+    return { preview: reasons.length > 0, reasons };
   }
 
   private async validate(run: Run): Promise<void> {
@@ -1359,7 +1394,7 @@ export class AgentOrchestrator {
           }
           const pureAdds = items.every((i) => i.proposal.changes.every((c) => c.op === "add" || c.op === "terrain.edit" || (c.op === "set" && c.field === "pending")));
           const valueHit = [...res.report.changes, ...res.report.reads].some((x) => x.class === "conflict:value" || x.class === "conflict:deleted");
-          const autoRebuild = phase === "commit" && operationIds.length === 0 && pureAdds && !valueHit && run.job.retryCount === 0;
+          const autoRebuild = phase === "commit" && operationIds.length === 0 && pureAdds && !valueHit && mayAutoRebuild({ kind: run.st.kind, retryCount: run.job.retryCount, maxRetries: run.job.maxRetries });
           // The conflict payload is only published when the job really stops for a decision; a safe
           // automatic rebuild must not leave the client holding a "two versions" report.
           if (!autoRebuild) await this.publish(job, "conflict", { stepId: item.stepId, report: res.report, committedOperationIds: operationIds });
