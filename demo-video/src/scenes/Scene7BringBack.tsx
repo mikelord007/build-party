@@ -34,7 +34,7 @@ const SplitPart: React.FC<{ applyAt: number; landAt: number }> = ({ applyAt, lan
       <StageBg />
       <Pane shot="s7_sam" box={left} accent={C.coral} chrome={1}>
         <PaneTab text={LABELS.original} fill={C.coral} inAt={-30} />
-        <PlayerChip player="sam" inAt={14} scale={left.w > 900 ? 1 : 0.8} style={{ left: 24, top: 40 }} />
+        <PlayerChip player="manu" inAt={14} scale={left.w > 900 ? 1 : 0.8} style={{ left: 24, top: 40 }} />
       </Pane>
       <Pane
         shot="s7_manu"

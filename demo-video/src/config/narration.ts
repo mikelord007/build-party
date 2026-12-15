@@ -30,7 +30,7 @@ export const NARRATION: VoLine[] = [
   { id: "vo-02b", scene: "s2", atSec: 2.3, estSec: 4.4, text: "You and your friends build a game from inside it. We start with one sentence." },
   { id: "vo-02c", scene: "s2", atSec: 9.0, estSec: 3.6, text: "Claude plans the island in pieces, so you can watch it take shape." },
   // Scene 3: multiplayer creation
-  { id: "vo-03a", scene: "s3", atSec: 0.2, estSec: 3.4, text: "Sam joins with a link. We each get a personal AI agent." },
+  { id: "vo-03a", scene: "s3", atSec: 0.2, estSec: 3.4, text: "My friend Sam joins with a link. We each get a personal AI agent." },
   { id: "vo-03b", scene: "s3", atSec: 4.8, estSec: 3.2, text: "I point at this hill and say, build a castle here.", italic: ["build", "a", "castle", "here."] },
   { id: "vo-03c", scene: "s3", atSec: 9.6, estSec: 3.6, text: "While my agent works, Sam asks for a forest behind the village." },
   { id: "vo-03e", scene: "s3", atSec: 19.9, estSec: 5.2, text: "I asked for two options. Each one builds in its own Archil sandbox fork, held aside until I pick one." },
@@ -45,17 +45,14 @@ export const NARRATION: VoLine[] = [
   { id: "vo-05b", scene: "s5", atSec: 5.9, estSec: 5.0, text: "With Archil branches, I can experiment in my own version while my friend continues playing in the original." },
   // Scene 6: the tractor
   { id: "vo-06a", scene: "s6", atSec: 0.3, estSec: 5.6, text: "In my version, I ask for a tractor. There's no tractor in the catalogue. Claude makes one out of simple shapes." },
-  { id: "vo-06b", scene: "s6", atSec: 9.0, estSec: 2.8, text: "Now for the important part. Is it fast?" },
+  { id: "vo-06b", scene: "s6", atSec: 9.0, estSec: 2.8, text: "Now for the important part. Is the tractor fast?" },
   // Scene 7: bringing it back (split for comic timing)
   { id: "vo-07a", scene: "s7", atSec: 0.15, estSec: 0.5, text: "No." },
   { id: "vo-07b", scene: "s7", atSec: 1.1, estSec: 0.9, text: "Am I keeping it?" },
   { id: "vo-07c", scene: "s7", atSec: 2.35, estSec: 0.7, text: "Absolutely." },
   { id: "vo-07d", scene: "s7", atSec: 3.4, estSec: 3.0, text: "I can bring just the tractor back to our shared island." },
-  { id: "vo-07e", scene: "s7", atSec: 10.2, estSec: 2.0, text: "Watch Sam's screen. There it is." },
   // Scene 8: playing the game
-  { id: "vo-08a", scene: "s8", atSec: 0.3, estSec: 2.2, text: "For the actual race, we stick to karts." },
-  { id: "vo-08b", scene: "s8", atSec: 7.6, estSec: 2.0, text: "That's the castle we built on the hill." },
-  { id: "vo-08c", scene: "s8", atSec: 10.0, estSec: 3.2, text: "And when the round ends, we can jump straight back into Build." },
+  { id: "vo-08b", scene: "s8", atSec: 7.9, estSec: 2.0, text: "That's the castle we built on the hill." },
   // Scene 9: publishing and closing
   { id: "vo-09a", scene: "s9", atSec: 0.15, estSec: 3.8, text: "Once we publish, anyone with the link can play this version or remix it." },
   { id: "vo-09b", scene: "s9", atSec: 5.4, estSec: 1.2, text: "That's Build Party." },

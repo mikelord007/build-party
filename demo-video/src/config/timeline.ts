@@ -135,7 +135,7 @@ export const SCENES: Record<SceneId, SceneDef> = {
       { id: "play", sec: 1.5 },
       { id: "countdown", sec: 3.0 },
       { id: "race", sec: 3.0 },
-      { id: "castle", sec: 2.5 },
+      { id: "castle", sec: 3.0 },
       { id: "results", sec: 2.0 },
       { id: "build", sec: 2.0, flex: true },
     ],
@@ -172,7 +172,7 @@ export const LABELS = {
   original: "Original World",
   fork: "Forked World",
   checkpointName: "Race Day",
-  strangerPlate: "opened from the link",
+  strangerPlate: "published",
 } as const;
 
 export const CAPTIONS = {
@@ -181,7 +181,7 @@ export const CAPTIONS = {
 };
 
 /** Burn the "PREVIEW RENDER: n clips missing" strip when any footage is a placeholder. */
-export const SHOW_PREVIEW_STRIP = true;
+export const SHOW_PREVIEW_STRIP = false;
 
 // ---------------------------------------------------------------------------- audio
 // Levels in dB (0 = unity). Bus levels multiply with per-shot volume from media.ts.
