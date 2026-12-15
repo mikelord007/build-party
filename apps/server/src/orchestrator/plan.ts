@@ -98,7 +98,26 @@ export function repairSchemaFor(plan: { steps: ReadonlyArray<{ id: string }> }):
  */
 export const PlaceRef = z.string().min(1).max(120);
 const Num = z.number().finite();
-const Params = z.record(z.string().max(40), z.union([z.string().max(256), z.number(), z.boolean()])).default({});
+const ParamScalar = z.union([z.string().max(256), z.number(), z.boolean()]);
+/** A JSON-array string ("[[0,0],[12,4]]") is parsed to the array the recipe expects; other strings stay strings. */
+const jsonArrayString = (v: unknown): unknown => {
+  if (typeof v !== "string" || !v.trim().startsWith("[")) return v;
+  try {
+    const parsed = JSON.parse(v) as unknown;
+    return Array.isArray(parsed) ? parsed : v;
+  } catch {
+    return v;
+  }
+};
+/**
+ * Recipe / prefab / behaviour params: scalars, or small arrays (path / race-track / village
+ * `points` as [[x,z],...], farm `crops` as ["wheat",...]). The model writes arrays naturally; the
+ * recipe's own schema still validates shape and ranges.
+ */
+const ParamValue = z.preprocess(jsonArrayString, z.union([ParamScalar, z.array(z.union([ParamScalar, z.array(z.number()).max(4)])).max(64)]));
+const Params = z.record(z.string().max(40), ParamValue).default({});
+/** Behaviour params stay scalar (behaviour compilers take string | number | boolean). */
+const ScalarParams = z.record(z.string().max(40), ParamScalar).default({});
 
 /** Allowed `place.relation` values (single source: act-tool schema, prompt reference, error messages). */
 export const PLACE_RELATIONS = ["behind", "inFrontOf", "leftOf", "rightOf", "near"] as const;
@@ -185,6 +204,8 @@ export const ActArgs = {
   }),
   generateModel: z.strictObject({
     prompt: z.string().min(1).max(600),
+    /** Object name shown in the world ("Fire hydrant"); defaults to the fallback's name or the prompt's head noun phrase. */
+    name: z.string().trim().min(1).max(80).optional(),
     targetHeight: z.number().min(0.1).max(100).default(2),
     rideable: z.boolean().default(false),
     place: Placement,
@@ -232,7 +253,7 @@ export const ActArgs = {
     z.strictObject({
       target: TargetRef,
       key: z.string().regex(/^[a-z][a-zA-Z0-9_-]{0,31}$/).optional(),
-      behaviour: z.strictObject({ kind: z.string().min(1).max(64), params: Params, document: z.unknown().optional() }),
+      behaviour: z.strictObject({ kind: z.string().min(1).max(64), params: ScalarParams, document: z.unknown().optional() }),
     }),
   ]),
   setRules: z.strictObject({
@@ -337,6 +358,7 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
 - generateStructure {kind, params?, seed?, place:{at, relation?, distance?, faceToward?, yawDeg?}, name?, levelGround?=true}
   place.relation (every tool) is one of: ${PLACE_RELATIONS.join(" | ")}; omit it for "at" the ref itself.
   Procedural recipe kinds: castle, tower, gate, wall, bridge, house, village, plant, rock, path, race-track, obstacle, farm, ride, floating-island, spawn-pad, quest-prop.
+  Point-list params (path / race-track / village points) are arrays of [x, z] in metres relative to place.at, e.g. {"points":[[-12,0],[0,6],[14,2]]}.
 - scatterInstances {prototypes:[{kind:"plant"|"rock", params?, weight?}], around, radius, innerRadius?=0, count, minSpacing?=3, keepEntrancesClear?=true, corridorWidth?=3, name?}
   Trees: {kind:"plant", params:{variant:"pine"|"oak"|"birch"|"palm"|"bush"|"flowers"|"mushroom"}}; rocks: {kind:"rock", params:{variant:"rock"|"boulder"|"pebbles"}}. Keeps entrances of structures in the area clear.
 - composePrefab {name, parts:[{key, prefab?|kind?, params?, offset:{x,y,z}, yawDeg?}], gaps:[{a,b,minGap}], place}
@@ -348,7 +370,7 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
   Example cart: {"name":"Hand cart","parts":[{"shape":"roundedBox","size":[1.2,0.4,0.8],"at":[0,0.55,0],"color":"#A0522D"},{"shape":"torus","size":[0.6,0.6,0.12],"at":[-0.3,0.3,0.45],"color":"#333333"},{"shape":"torus","size":[0.6,0.6,0.12],"at":[-0.3,0.3,-0.45],"color":"#333333"},{"shape":"cylinder","size":[0.06,1.0,0.06],"at":[0.95,0.6,0],"rot":[0,0,80],"color":"#6B4A2B"}],"place":{"at":"player","relation":"inFrontOf"}}
 - placePrefab {prefab, params?, place, count?=1, spacing?=4, name?, places?:[place,...]}  Library prefabs: dragon, horse, whale (rideable, rigged), treasure-chest, kart, cottage, shop, tavern, windmill, farm, tower, drawbridge, castle, flag, checkpoint-gate, npc-villager, carousel, ...
   places: one placement per instance (spread things out, e.g. chests hidden around the island); then count = places.length.
-- generateModel {prompt, targetHeight?=2, rideable?=false, place, referenceImage?:"job", fallback?:{name, parts, scale?}}  Text-to-3D, ONLY when the context says text-to-3D is available; otherwise use composeShapes. fallback = the composeShapes parts of a simple version (required when the context asks for it). Generated creatures are never rideable (use placePrefab dragon/horse/whale); generated vehicles are drivable with the vehicle behaviour.
+- generateModel {prompt, name?, targetHeight?=2, rideable?=false, place, referenceImage?:"job", fallback?:{name, parts, scale?}}  name = short object name shown in the world ("Fire hydrant"). Text-to-3D, ONLY when the context says text-to-3D is available; otherwise use composeShapes. fallback = the composeShapes parts of a simple version (required when the context asks for it). Generated creatures are never rideable (use placePrefab dragon/horse/whale); generated vehicles are drivable with the vehicle behaviour.
   referenceImage:"job" turns the picture the player attached to this request into the model (image-to-3D); only when the context says a reference image is attached. prompt then names the subject.
 - optimiseModel {fromStep, targetHeight?, triangleBudget?}
 - editEntities {edits:[{target, colour?:"#RRGGBB", scale? (uniform multiplier), scaleAxes?:[x,y,z] (per-axis multipliers: "wider" = [1.5,1,1.5], "taller" = [1,1.5,1], "flatter" = [1,0.6,1]), move?:{x,y,z}, moveTo?, rotateYawDeg?, rename?, delete?}]}

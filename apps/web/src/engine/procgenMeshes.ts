@@ -169,6 +169,17 @@ function isTreeRoot(req: MeshRequest): boolean {
   return !!req.assets.model && !!req.assets.recipe && !req.assets.instancing && !partOf(req);
 }
 
+/**
+ * A group with no model of its own (the scenery root, an agent's grouping node): a container, never
+ * drawn. The placeholder fallback would draw a block the size of its bounds; for the scenery root
+ * that is 512 x 80 x 512 m around the whole island, invisible from inside (back faces) but drawn
+ * into the sun's shadow map, which shadowed all ground within the shadow distance (a dark band
+ * around the player with a straight far edge).
+ */
+function isBareGroup(req: MeshRequest): boolean {
+  return req.entityType === "group" && !req.assets.model && !req.assets.prefab && !req.assets.instancing;
+}
+
 /** MeshProvider over a RecipeStore, with a fallback for everything else. */
 export class ProcgenMeshProvider implements MeshProvider {
   private readonly converted = new Map<string, MeshData>();
@@ -208,6 +219,7 @@ export class ProcgenMeshProvider implements MeshProvider {
       // (never a bounds-sized placeholder box: those swallowed players on race tracks and mounts).
       if (m) return this.store.model(m) ? `model:${m}#${part}` : `part-pending:${m}#${part}`;
     }
+    if (isBareGroup(req)) return `none:group:${req.entityId ?? req.name}`;
     return this.fallback.keyFor(req);
   }
 
@@ -286,6 +298,7 @@ export class ProcgenMeshProvider implements MeshProvider {
       if (tree) return { kind: "glb", cacheKey: `model:${m}`, bytes: tree.slice(0), colourSpace: "linear", node: part };
       return { kind: "none", cacheKey: `part-pending:${m}#${part}` };
     }
+    if (isBareGroup(req)) return { kind: "none", cacheKey: this.keyFor(req) };
     this.stats.fallbacks++;
     return this.fallback.resolve(req);
   }

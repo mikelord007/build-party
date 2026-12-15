@@ -8,6 +8,7 @@ import { type ClientProposal, type SurfaceType, SURFACE_TYPES, type TerrainEdit,
 import { announce } from "../lib/announcer";
 import { Button, IconButton, Segmented, Slider, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
+import { useRailPopover } from "../ui/railPopover";
 import type { WorldCtx } from "../world/hud";
 
 type Kind = "raise" | "lower" | "flatten" | "smooth" | "paint";
@@ -53,6 +54,8 @@ export function TerrainBrush({ ctx }: { ctx: WorldCtx }) {
   const [strength, setStrength] = useState(2);
   const [surface, setSurface] = useState<SurfaceType>("grass");
   const [busy, setBusy] = useState(false);
+  // Esc / click outside close it (clicks on the ground mark the spot, so they keep it open).
+  const pop = useRailPopover(open, () => setOpen(false), { grow: "up", keepOnCanvas: true });
   if (!net) return null;
 
   const stroke = async () => {
@@ -74,12 +77,12 @@ export function TerrainBrush({ ctx }: { ctx: WorldCtx }) {
   };
 
   return (
-    <span className="pop-anchor">
+    <span className="pop-anchor" ref={pop.anchorRef}>
       <IconButton label="Terrain brush" tipSide="left" pressed={open} onClick={() => setOpen((o) => !o)} data-testid="terrain-brush">
         <Icon.Hill size={24} />
       </IconButton>
       {open && (
-        <div className="popover terrain-pop glass-strong" role="dialog" aria-label="Terrain brush" data-testid="terrain-pop" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+        <div ref={pop.popRef} style={pop.style} className="popover terrain-pop glass-strong" role="dialog" aria-label="Terrain brush" data-testid="terrain-pop">
           <Segmented label="Brush" value={kind} options={KINDS} onChange={setKind} testId="terrain-kind" />
           <Slider label="Size" value={radius} min={2} max={30} step={1} onChange={setRadius} format={(v) => `${v} m`} />
           {(kind === "raise" || kind === "lower") && <Slider label="Height" value={strength} min={0.5} max={10} step={0.5} onChange={setStrength} format={(v) => `${v} m`} />}

@@ -83,7 +83,8 @@ export const DECOR_INFO: Readonly<Record<DecorSpecies, DecorSpeciesInfo>> = {
   "crystal-tree": tree("Crystal spire", 6, 0.4),
   saguaro: tree("Saguaro cactus", 4, 0.35),
   "banana-plant": { ...tree("Banana plant", 3.5, 0.2), radius: 1.2 },
-  kelp: { ...tree("Kelp", 5, 0.2), collider: null, shadows: false, cullDistance: 160 },
+  // Tall swaying stalks (a kelp forest's canopy); close-packed, walk-through, no shadows (thin).
+  kelp: { ...tree("Kelp", 9, 0.2), radius: 1.5, collider: null, shadows: false, cullDistance: 220 },
   bush: bush("Bush", 1.2, 1.0),
   "berry-bush": bush("Berry bush", 1.1, 0.9),
   hibiscus: bush("Hibiscus", 1.3, 0.9),

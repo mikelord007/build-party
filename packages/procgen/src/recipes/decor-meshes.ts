@@ -731,11 +731,12 @@ function kelp(b: B, M: Mats): void {
     M.use(b, s % 2 ? "leafLight" : "kelp");
     const a = (TAU * s) / stalks + b.rng.float();
     const ox = 0.25 * cos(a), oz = 0.25 * sin(a);
-    const h = 3.6 + b.rng.float() * 1.6;
-    const segs = L(b, 6, 4, 3);
+    // 6.5-10 m stalks: a kelp forest is tall.
+    const h = 6.5 + b.rng.float() * 3.5;
+    const segs = L(b, 9, 6, 4);
     const path: V3[] = [];
     for (let k = 0; k <= segs; k++) path.push([ox + 0.35 * sin(k * 1.1 + s), -0.2 + (h * k) / segs, oz + 0.2 * cos(k * 0.9 + s)]);
-    tube(b, path, path.map((_, k) => 0.1 - k * 0.008), 4, false);
+    tube(b, path, path.map((_, k) => 0.12 - (k * 0.07) / segs), 4, false);
     for (let k = 1; k < segs; k++) {
       const p = path[k]!;
       const sd2 = k % 2 ? 1 : -1;

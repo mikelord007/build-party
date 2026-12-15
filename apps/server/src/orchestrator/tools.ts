@@ -108,6 +108,8 @@ export interface ExecCtx {
   /** The player's "Detailed 3D models" Settings switch (only matters for ASSET_PROVIDER=livepeer). */
   detailedModels?: boolean;
   progress(fraction: number, label: string | null): void;
+  /** Server log line (info). Never pass prompts' secrets, tokens or signed URLs. */
+  log?(msg: string, data?: Record<string, unknown>): void;
   /** The branch's live head state / revision (decoration edits read the latest world, not the pinned one). */
   live?: () => WorldState;
   liveRevision?: () => number;
@@ -654,6 +656,7 @@ async function generateFallback(a: Parameters<Exec<"generateModel">>[0], ctx: Ex
     if (err) throw err;
     throw new ToolError("providerNotConfigured", "detailed 3D models are not available for this request", { hint: "model the object from primitives with composeShapes" });
   }
+  ctx.log?.("generated model fallback", { provider: ctx.assets.id, reason: err ? err.code : ctx.detailedModels === true ? "unavailable" : "detailedModelsOff", ...(err ? { detail: (err.extra.details as { reason?: string } | undefined)?.reason ?? null } : {}) });
   ctx.progress(0.1, "Building a simple version");
   const out = await composeShapes({ name: a.fallback.name, parts: a.fallback.parts, scale: a.fallback.scale, place: a.place }, ctx);
   out.tool = "generateModel";
@@ -679,6 +682,24 @@ const generateModel: Exec<"generateModel"> = async (a, ctx) => {
   }
 };
 
+/**
+ * World name of a generated model: the planner's `name`, else its fallback's name, else the head of
+ * the prompt ("a bright red fire hydrant, low poly, game asset" -> "Bright red fire hydrant").
+ */
+export function generatedModelName(a: { prompt: string; name?: string | undefined; fallback?: { name: string } | undefined }): string {
+  const given = (a.name ?? a.fallback?.name ?? "").trim();
+  if (given) return given.slice(0, 80);
+  const head = a.prompt
+    .split(/[,.;:\n(]|\s+-\s+|\b(?:with|in|on|for|that|which|low[\s-]?poly|stylised|stylized|game asset|3d model)\b/i)[0]!
+    .replace(/^\s*(?:a|an|the|one|some)\s+/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .slice(0, 5)
+    .join(" ");
+  return head ? (head[0]!.toUpperCase() + head.slice(1)).slice(0, 80) : "Model";
+}
+
 const generateModelWith: Exec<"generateModel"> = async (a, ctx) => {
   if (a.rideable && !classifyVehicle(a.prompt)) {
     // A generated static mesh is never a rideable creature: use a rigged library creature instead.
@@ -697,6 +718,7 @@ const generateModelWith: Exec<"generateModel"> = async (a, ctx) => {
   const generated = model.provider === "livepeer";
   const vehicle = generated && !!classifyVehicle(a.prompt);
   if (generated) ctx.progress(0.72, "Optimising the detailed model");
+  const name = generatedModelName(a);
   let worker: Awaited<ReturnType<typeof runWorker<"optimiseModel">>>;
   try {
     worker = await runWorker(
@@ -706,8 +728,8 @@ const generateModelWith: Exec<"generateModel"> = async (a, ctx) => {
         ? // Mandatory optimisation of a raw generated mesh (often 1M+ triangles, 2K textures): meshoptimizer
           // decimation, texture baked into vertex colours (the client renders world models untextured),
           // scaled, grounded, and for vehicles the longest horizontal axis turned to +z (= forward).
-          { input: "in/model.glb", pipeline: "generated", textures: "bake", alignLongestAxis: vehicle ? "z" : "none", targetHeight: a.targetHeight, triangleBudget: 12_000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" }
-        : { input: "in/model.glb", targetHeight: a.targetHeight, triangleBudget: 8000, collision: "box", name: "Generated model", type: "prop", preview: false, useBlender: "never" },
+          { input: "in/model.glb", pipeline: "generated", textures: "bake", alignLongestAxis: vehicle ? "z" : "none", targetHeight: a.targetHeight, triangleBudget: 12_000, collision: "box", name, type: "prop", preview: false, useBlender: "never" }
+        : { input: "in/model.glb", targetHeight: a.targetHeight, triangleBudget: 8000, collision: "box", name, type: "prop", preview: false, useBlender: "never" },
       { "in/model.glb": model.bytes },
     );
   } catch (err) {
@@ -717,6 +739,7 @@ const generateModelWith: Exec<"generateModel"> = async (a, ctx) => {
   }
   const { r, files } = worker;
   const res = r.result!;
+  ctx.log?.("generated model optimised", { provider: model.provider, name, trianglesBefore: res.before.triangles, trianglesAfter: res.after.triangles, bytesBefore: model.bytes.byteLength, bytesAfter: res.after.bytes ?? null });
   const doc = await readEntities(ctx.disk, res.files.entities.sha256);
   // The real model size is known now: move it clear of the players if its box still covers one.
   let pl = pl0;
@@ -737,7 +760,12 @@ const generateModelWith: Exec<"generateModel"> = async (a, ctx) => {
     ...e,
     id: idMap.get(e.id)!,
     parent: e.parent ? (idMap.get(e.parent) ?? null) : null,
-    ...(i === 0 ? { transform: { position: pl.position, rotation: yawQuat(yaw), scale: [1, 1, 1] as V3 } } : {}),
+    // The name the player asked for (an already-deployed worker bundle still writes "Generated model").
+    ...(i === 0 ? { name, transform: { position: pl.position, rotation: yawQuat(yaw), scale: [1, 1, 1] as V3 } } : {}),
+    // A generated mesh carries its colours baked into vertex colours, which the client MULTIPLIES by
+    // material.baseColour: white leaves them untouched (the default #CCCCCC greyed them ~20%), and a
+    // later "paint it blue" sets baseColour and tints the model blue while keeping its shading.
+    ...(generated ? { material: { ...e.material, baseColour: "#FFFFFF" } } : {}),
   }));
   out.rootIds = [id];
   out.assets = files.map((f) => ({ hash: f.hash, kind: f.kind }));

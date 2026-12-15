@@ -13,7 +13,7 @@ import { FixtureProvider } from "../src/ai/fixture.js";
 import { AgentError, type AgentProvider, type AgentTurnRequest, type AgentTurnResult, emptyUsage } from "../src/ai/provider.js";
 import { checkAnthropicRequestBudget, lintPortableSchema, toAnthropicSchema } from "../src/ai/schema.js";
 import { RECIPE_KINDS } from "@buildparty/procgen";
-import { FALLBACK_PLANNER, FALLBACK_WORLD_BUDGET, decideWorldPieces, orderPiecesForQueue, worldPieces, worldTemplateKind } from "../src/orchestrator/world-created.js";
+import { FALLBACK_PLANNER, FALLBACK_WORLD_BUDGET, afterScenery, decideWorldPieces, orderPiecesForQueue, sceneryPiece, worldPieces, worldTemplateKind } from "../src/orchestrator/world-created.js";
 import { WORLD_PIECE_TOOLS, WORLD_PLANNER_SYSTEM, WorldPlanDraft, closest, planWorldWithModel, recipeAcceptsParam, worldCreateMaxUsd, worldPlanCallBoundUsd, worldPlanModel } from "../src/orchestrator/world-plan.js";
 import { WorldView } from "../src/orchestrator/world-view.js";
 
@@ -211,6 +211,21 @@ describe("world creation planned by the model (fake provider)", () => {
     expect(d.provider.name).toBe("template");
     expect(d.fallbackReason).toBe(FALLBACK_PLANNER);
     expect(d.fallbackReason).not.toMatch(/output_invalid|400|schema/);
+  });
+});
+
+describe("scenery piece", () => {
+  it("a kelp forest grows lush underwater scenery, and area decorate pieces wait for the island-wide fill", () => {
+    const sc = sceneryPiece("Kelp forest at night with glowing jellyfish");
+    const args = JSON.parse(sc.plan.steps[0]!.argsJson) as { biome: string; density: string };
+    expect([args.biome, args.density]).toEqual(["underwater", "lush"]);
+    expect(JSON.parse(sceneryPiece("a quiet park").plan.steps[0]!.argsJson).density).toBe("normal");
+    const area = { name: "flowers", publicLabel: "Flowers", plan: { ...sc.plan, produces: ["flowers"], steps: [{ id: "f", tool: "decorate" as const, label: "Flowers by the pond", argsJson: JSON.stringify({ around: "landmark:lakeCentre", radius: 30, species: ["flowers"] }), dependsOn: [], waitFor: null }] } };
+    expect(afterScenery(area).plan.steps[0]!.waitFor).toBe("scenery");
+    // The scenery piece itself, and non-decorate steps, are left alone.
+    expect(afterScenery(sc)).toBe(sc);
+    const build = { ...area, plan: { ...area.plan, steps: [{ ...area.plan.steps[0]!, tool: "placePrefab" as const }] } };
+    expect(afterScenery(build)).toBe(build);
   });
 });
 

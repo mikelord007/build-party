@@ -36,6 +36,15 @@ export function cameraForward(yawDeg: number, pitchDeg: number): Vec3 {
   return [Math.sin(y) * Math.cos(p), -Math.sin(p), Math.cos(y) * Math.cos(p)];
 }
 
+/** Highest terrain at (x, z) and four points `r` metres around it. */
+function groundAround(hf: Heightfield, x: number, z: number, r: number): number {
+  let g = heightAt(hf, x, z);
+  for (const [dx, dz] of [[r, 0], [-r, 0], [0, r], [0, -r]] as const) {
+    if (isInsideTerrain(hf, x + dx, z + dz)) g = Math.max(g, heightAt(hf, x + dx, z + dz));
+  }
+  return g;
+}
+
 export class FollowCamera {
   yaw = 0;
   pitch: number = CAMERA_LIMITS.defaultPitch;
@@ -116,6 +125,12 @@ export class FollowCamera {
       const lag = Math.hypot(desired[0] - this.pivot[0], desired[1] - this.pivot[1], desired[2] - this.pivot[2]);
       if (lag > 2) this.pivot = desired;
     }
+    // The damped pivot lags in height: driving fast up a slope it could sink into the hill, and the
+    // arm's terrain ray would then start underground. Keep it above the ground.
+    if (hf && isInsideTerrain(hf, this.pivot[0], this.pivot[2])) {
+      const gp = groundAround(hf, this.pivot[0], this.pivot[2], 0.5) + 0.5;
+      if (this.pivot[1] < gp) this.pivot = [this.pivot[0], gp, this.pivot[2]];
+    }
     if (this.resetT > 0) {
       this.resetT = Math.min(1, this.resetT + dt / 0.35);
       const e = 1 - Math.pow(1 - this.resetT, 3);
@@ -151,7 +166,9 @@ export class FollowCamera {
     else this.armLength += (len - this.armLength) * (1 - Math.exp(-dt * 4));
     const pos: Vec3 = [this.pivot[0] + back[0] * this.armLength, this.pivot[1] + back[1] * this.armLength, this.pivot[2] + back[2] * this.armLength];
     if (hf && isInsideTerrain(hf, pos[0], pos[2])) {
-      const g = heightAt(hf, pos[0], pos[2]) + 0.35;
+      // Clear the ground under the whole near plane, not just the centre point: on a steep hillside
+      // (a vehicle against a slope) the terrain a metre to the side is far higher than below the lens.
+      const g = groundAround(hf, pos[0], pos[2], 0.8) + 0.45;
       if (pos[1] < g) pos[1] = g;
     }
     // Aim a little above the pivot so the player sits in the lower third and the horizon (castle

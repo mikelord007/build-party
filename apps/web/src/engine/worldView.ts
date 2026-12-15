@@ -12,6 +12,7 @@ import { Disposables, bumpCounter } from "./disposables";
 import type { EditResult, EditSink, InputSink, MeshProvider, PlayerSource, Vec3, WorldEvent, WorldSource } from "./sources";
 import { type Rig, type WorldPalette, DEFAULT_PALETTE, hexToRgb, lerpRig, mixRgb, playerColour, rigForHour, scaleRgb, withWaterColour } from "./palette";
 import { Sky, sunDirection } from "./sky";
+import { InputClock } from "./inputClock";
 import { Glints, OuterOcean, WaterBody } from "./water";
 import { WeatherVfx } from "./weather";
 import { TerrainView } from "./terrainView";
@@ -103,6 +104,8 @@ export interface WorldDebugState {
   entities: number;
   instances: number;
   instanceTiles: number;
+  /** Instanced decoration in the camera frustum vs. in tiles the renderer will actually draw. */
+  instanceVisibility: { inView: number; inViewDrawn: number; tilesDrawn: number; tiles: number } | null;
   avatars: number;
   chunks: number;
   visibleChunks: number;
@@ -280,7 +283,8 @@ class WorldViewImpl {
   private snowTarget = 0;
   private snow = 0;
   private time = 0;
-  private acc = 0;
+  /** Fixed 30 Hz `player.input` clock (independent of refresh rate and pointer events). */
+  private inputClock: InputClock | null = null;
   private seq = 0;
   private motionScale = 1;
   private quality: Quality;
@@ -485,8 +489,15 @@ class WorldViewImpl {
     this.buildWater(hf);
     this.overlays.setHeightfield(hf);
     this.emitProgress("objects", "Placing things", 0.62);
-    this.entities.setAll(snap.entities);
-    this.instances.setAll(snap.instanceBatches);
+    // Re-read the world now: while the terrain was building (seconds), entities may have changed and
+    // instanced batches finished loading, and their events had no listener yet. Reading the live
+    // snapshot and subscribing in the same task leaves no gap (decoration used to stay missing until
+    // its batch next changed).
+    const live = this.opts.world.snapshot();
+    this.env = live.environment;
+    this.revision = Math.max(this.revision, live.revision);
+    this.entities.setAll(live.entities);
+    this.instances.setAll(live.instanceBatches);
     this.unsubWorld = this.opts.world.subscribe((e) => this.onWorldEvent(e));
     this.unsubPlayers = this.opts.players.subscribe((e) => {
       if (e.type === "teleport") this.cam.snapTo(this.opts.players.local(1).position);
@@ -731,17 +742,13 @@ class WorldViewImpl {
 
     // Fixed-rate input frames.
     const step = this.opts.input.stepSeconds;
-    this.acc += dt;
-    let steps = 0;
-    while (this.acc >= step && steps < 5) {
-      this.acc -= step;
-      steps++;
+    if (!this.inputClock || this.inputClock.step !== step) this.inputClock = new InputClock(step);
+    for (let steps = this.inputClock.advance(dt); steps > 0; steps--) {
       const m = this.input?.movement() ?? { move: [0, 0] as [number, number], jump: false, sprint: false, flyUp: false, flyDown: false, interact: false };
       const { move, yawDeg } = this.facingInput(m.move, step);
       this.opts.input.send({ seq: this.seq++, dt: step, move, yawDeg, jump: m.jump, sprint: m.sprint, flyUp: m.flyUp, flyDown: m.flyDown, interact: m.interact });
     }
-    if (this.acc > step) this.acc = step;
-    const pose = this.opts.players.local(this.acc / step);
+    const pose = this.opts.players.local(this.inputClock.alpha);
     const hf = this.terrain?.heightfield ?? null;
     const riding = this.opts.players.riding?.() ?? null;
     this.cam.setFraming(riding?.kind ?? "none");
@@ -1958,6 +1965,7 @@ class WorldViewImpl {
       entities: this.entities?.size ?? 0,
       instances: this.instances?.count ?? 0,
       instanceTiles: this.instances?.drawTiles ?? 0,
+      instanceVisibility: this.instances && this.cameraEntity?.camera ? this.instances.visibility(this.cameraEntity.camera) : null,
       avatars: this.avatars?.count ?? 0,
       chunks: this.terrainView?.chunkTotal ?? 0,
       visibleChunks: this.cameraEntity?.camera && this.terrainView ? this.terrainView.visibleChunks(this.cameraEntity.camera) : 0,

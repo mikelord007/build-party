@@ -70,6 +70,9 @@ function PlayLayerInner({ ctx, client }: { ctx: WorldCtx; client: GameplayClient
     if (dbg) dbg.play = client;
   }, [client, ctx.view]);
 
+  // In Build, E does not mount / use things (matches the "Play to ..." hint).
+  useEffect(() => client.setBuildMode(hud.mode === "build"), [client, hud.mode]);
+
   // Round start -> everyone into Play; return -> builders back to building.
   useEffect(
     () =>
@@ -441,8 +444,9 @@ function ResultsCard({ client, ps, ctx, canStart, reduced }: { client: GameplayC
 
 function InteractPrompt({ client, ps, touch, build }: { client: GameplayClient; ps: PlayState; touch: boolean; build: boolean }) {
   const p = ps.prompt!;
-  // Review P2-15: in Build the key does nothing useful, so the prompt is a hint, not a button.
-  if (build)
+  // Review P2-15: in Build the key does nothing useful, so the prompt is a hint, not a button
+  // (E is ignored there too); getting off a mount still works in Build.
+  if (build && p.action !== "dismount")
     return (
       <div className="play-prompt" data-testid="interact-prompt" data-target={p.id} data-kind={p.kind} data-build="true">
         <span className="play-prompt__btn play-prompt__hint glass">

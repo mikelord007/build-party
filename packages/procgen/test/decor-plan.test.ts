@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_TERRAIN } from "@buildparty/protocol";
 import { buildTerrain } from "@buildparty/simulation";
 import { BIOME_KITS, biomeFor, decorBlocked, planDecoration, type DecorItem } from "../src/decor/index.js";
+import { DECOR_INFO } from "../src/recipes/decor.js";
 
 const terrain = buildTerrain(DEFAULT_TERRAIN);
 const base = { seed: "w1", heightfield: terrain.heightfield, landmarks: terrain.landmarks } as const;
@@ -49,5 +50,22 @@ describe("decoration planner", () => {
     expect(biomeFor("tropical beach resort")).toBe("tropical");
     expect(biomeFor("a quiet park")).toBe("temperate");
     expect(biomeFor("a floating island with a waterfall")).toBe("temperate");
+    // "forest" must not win over the kelp: a kelp forest is underwater scenery.
+    expect(biomeFor("Kelp forest at night with glowing jellyfish")).toBe("underwater");
+    expect(biomeFor("a seaweed garden on the sea floor")).toBe("underwater");
+  });
+
+  it("every biome has a tall layer: whole-island fills are never ground cover only", () => {
+    for (const biome of Object.keys(BIOME_KITS) as (keyof typeof BIOME_KITS)[]) {
+      const p = planDecoration({ ...base, biome, maxInstances: 6000 });
+      const trees = Object.entries(p.stats.bySpecies).filter(([s]) => DECOR_INFO[s as keyof typeof DECOR_INFO].category === "tree");
+      const count = trees.reduce((n, [, c]) => n + (c ?? 0), 0);
+      expect(count, biome).toBeGreaterThanOrEqual(200);
+      expect(Math.max(...trees.map(([s]) => DECOR_INFO[s as keyof typeof DECOR_INFO].height)), biome).toBeGreaterThanOrEqual(5);
+    }
+    // A kelp forest reads as one: tall kelp is the most common big thing.
+    const kelp = planDecoration({ ...base, biome: "underwater", maxInstances: 6000 });
+    expect(kelp.stats.bySpecies.kelp ?? 0).toBeGreaterThan(1200);
+    expect(DECOR_INFO.kelp.height).toBeGreaterThanOrEqual(8);
   });
 });

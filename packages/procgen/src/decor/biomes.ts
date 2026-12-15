@@ -176,22 +176,25 @@ const SCIFI: BiomeKit = {
   forestBias: -0.05,
 };
 
+// Kelp forests: tall kelp stalks are the canopy everywhere (a "kelp forest" must read as one), big
+// mossy boulders and coral heads under them, shells and glowing growths on the floor.
+const SEA_ROCKS: Weighted = [["mossy-boulder", 3], ["boulder", 2], ["rock", 1]];
 const UNDERWATER: BiomeKit = {
   label: "Underwater",
   theme: "underwater",
   zones: {
-    beach: Z([["kelp", 2]], [["rock", 2], ["mossy-boulder", 1]], [["coral", 3]], [["shells", 4], ["pebbles", 2]], D(0.04, 0.05, 0.1, 0.12)),
-    lakeshore: Z([["kelp", 3]], [["mossy-boulder", 2]], [["coral", 3], ["reeds", 1]], [["shells", 2], ["pebbles", 1]], D(0.1, 0.06, 0.2, 0.12)),
-    cliff: Z([["kelp", 1]], [["mossy-boulder", 3]], [["coral", 2]], [["pebbles", 2]], D(0.04, 0.2, 0.06, 0.05)),
-    slope: Z([["kelp", 3]], [["mossy-boulder", 2], ["rock", 1]], [["coral", 3]], [["shells", 2]], D(0.14, 0.1, 0.12, 0.08)),
-    high: Z([["kelp", 2]], [["mossy-boulder", 2]], [["coral", 2]], [["shells", 1], ["pebbles", 1]], D(0.1, 0.1, 0.1, 0.06)),
-    forest: Z([["kelp", 5]], [["mossy-boulder", 1]], [["coral", 3], ["fern", 1]], [["shells", 2], ["glow-shrooms", 1]], D(0.4, 0.04, 0.2, 0.1)),
-    plain: Z([["kelp", 2]], [["rock", 2]], [["coral", 4]], [["shells", 3], ["pebbles", 1]], D(0.04, 0.03, 0.1, 0.1)),
-    meadow: Z([["kelp", 1]], [["rock", 1]], [["coral", 5]], [["shells", 3], ["glow-shrooms", 1]], D(0.02, 0.01, 0.2, 0.18)),
+    beach: Z([["kelp", 2]], [["rock", 2], ["mossy-boulder", 1]], [["coral", 3]], [["shells", 4], ["pebbles", 2]], D(0.06, 0.05, 0.1, 0.12)),
+    lakeshore: Z([["kelp", 3]], SEA_ROCKS, [["coral", 3], ["reeds", 1]], [["shells", 2], ["pebbles", 1]], D(0.16, 0.08, 0.2, 0.12)),
+    cliff: Z([["kelp", 1]], SEA_ROCKS, [["coral", 2]], [["pebbles", 2]], D(0.05, 0.22, 0.06, 0.05)),
+    slope: Z([["kelp", 3]], SEA_ROCKS, [["coral", 3]], [["shells", 2]], D(0.22, 0.12, 0.12, 0.08)),
+    high: Z([["kelp", 2]], SEA_ROCKS, [["coral", 2]], [["shells", 1], ["pebbles", 1]], D(0.16, 0.12, 0.1, 0.06)),
+    forest: Z([["kelp", 5]], SEA_ROCKS, [["coral", 3], ["fern", 1]], [["shells", 2], ["glow-shrooms", 1]], D(0.55, 0.06, 0.2, 0.1)),
+    plain: Z([["kelp", 2]], SEA_ROCKS, [["coral", 4]], [["shells", 3], ["pebbles", 1]], D(0.12, 0.05, 0.12, 0.1)),
+    meadow: Z([["kelp", 1]], [["rock", 1], ["mossy-boulder", 1]], [["coral", 5]], [["shells", 3], ["glow-shrooms", 1]], D(0.06, 0.02, 0.2, 0.16)),
   },
   specials: [["bones", 1], ["coral", 2]],
   landmarks: ["rowboat", "ruined-arch", "standing-stones"],
-  forestBias: 0.05,
+  forestBias: 0.25,
 };
 
 const CANDY: BiomeKit = {
@@ -254,7 +257,7 @@ export const BIOME_KITS: Readonly<Record<DecorBiome, BiomeKit>> = {
 };
 
 const BIOME_WORDS: Array<[DecorBiome, RegExp]> = [
-  ["underwater", /\b(underwater|under the sea|coral|reefs?|ocean floor|mermaids?|atlantis)\b/],
+  ["underwater", /\b(underwater|under ?water|under the sea|undersea|coral|reefs?|kelp|seaweed|seabed|sea ?floor|ocean floor|deep sea|mermaids?|atlantis)\b/],
   ["scifi", /\b(sci-?fi|space\w*|alien\w*|robots?|futur\w*|moon ?base|mars|planet\w*|cyber\w*|rockets?)\b/],
   ["volcanic", /\b(volcan\w*|lava|magma|ash|inferno|hell\w*|dragon'?s? lair)\b/],
   ["snow", /\b(snow\w*|winter\w*|icy|ice|frozen|arctic|polar|alpine|igloos?|ski\w*|sled\w*|christmas)\b/],

@@ -146,6 +146,35 @@ describe("livepeer adapter (fake MCP)", () => {
     expect(tools.count("submit_plan")).toBe(1);
   });
 
+  it("logs every step at info level, with the host and byte counts but never the signed URL", async () => {
+    const tools = new FakeTools({ pollsUntilDone: 2 });
+    const lines: Array<{ msg: string; data: Record<string, unknown> }> = [];
+    const p = new LivepeerAssetProvider({
+      settings: LIVEPEER_DEFAULTS,
+      tools,
+      store: new MemoryLivepeerStore(),
+      signIn: () => ({ state: "connected", expiresAt: null, refreshable: true }),
+      fetch: fakeFetch,
+      sleep: async () => undefined,
+      random: () => 0.5,
+      pollBaseMs: 1,
+      pollMaxMs: 2,
+      reserveMs: 0,
+      log: (msg, data) => lines.push({ msg, data: data ?? {} }),
+    });
+    await p.generateModel(req());
+    const msgs = lines.map((l) => l.msg);
+    for (const m of ["livepeer plan priced", "livepeer run started", "livepeer run status", "livepeer run done", "livepeer model downloaded", "livepeer run finished"]) expect(msgs, m).toContain(m);
+    expect(lines.find((l) => l.msg === "livepeer model downloaded")!.data).toMatchObject({ host: "storage.googleapis.com", bytes: glb.byteLength });
+    expect(JSON.stringify(lines)).not.toMatch(/https?:\/\/|Signature|fixture-bucket/);
+    // Refusals are logged too.
+    const over: string[] = [];
+    const p2 = new LivepeerAssetProvider({ settings: LIVEPEER_DEFAULTS, tools: new FakeTools({ priceUsd: "0.80" }), store: new MemoryLivepeerStore(), signIn: () => ({ state: "connected", expiresAt: null, refreshable: true }), fetch: fakeFetch, sleep: async () => undefined, log: (msg) => over.push(msg) });
+    expect(await codeOf(p2.generateModel(req()))).toBe("providerPriceTooHigh");
+    expect(over).toContain("livepeer refused: price above per-build cap");
+    expect(over).toContain("livepeer run failed");
+  });
+
   it("over-cap price: refused before any spending call", async () => {
     const tools = new FakeTools({ priceUsd: "0.80" });
     const { p, store } = provider({ tools });

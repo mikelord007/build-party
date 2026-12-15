@@ -370,8 +370,15 @@ function stepVehicle(world: PhysicsWorld, d: VehicleDef, state: MountState, inpu
 
   // Steering: speed-dependent yaw rate (none when stopped, softer at very high speed).
   const sp = Math.abs(s.speed);
-  const turnRate = (d.maxTurnRateDeg * clampN(sp / d.turnFullSpeed, 0, 1)) / (1 + sp / d.turnFalloffSpeed);
-  if (onGround) s.yaw = wrapDeg(s.yaw - steer * turnRate * dt * (s.speed >= 0 ? 1 : -1) * (0.3 + 0.7 * tr));
+  // Stalled under throttle (pressed against a too-steep slope or a wall, where each tick's bump
+  // leaves almost no speed): steer as if rolling slowly, in the throttle's direction, so the
+  // vehicle can turn off the obstacle instead of steering going dead. Starting from rest on flat
+  // ground this only applies for the first ~0.1 s.
+  const stalled = onGround && throttle !== 0 && !input.jump && sp < 0.5;
+  const steerSp = stalled ? Math.max(sp, d.turnFullSpeed * 0.6 * Math.abs(throttle)) : sp;
+  const turnRate = (d.maxTurnRateDeg * clampN(steerSp / d.turnFullSpeed, 0, 1)) / (1 + sp / d.turnFalloffSpeed);
+  const steerDir = stalled ? Math.sign(throttle) : s.speed >= 0 ? 1 : -1;
+  if (onGround) s.yaw = wrapDeg(s.yaw - steer * turnRate * dt * steerDir * (0.3 + 0.7 * tr));
   const f = forwardFromYaw(s.yaw);
   const r = rightFromYaw(s.yaw);
   // Re-project the old horizontal velocity on the new heading: low grip keeps it as lateral slide.

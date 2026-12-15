@@ -58,6 +58,8 @@ interface Tile {
   reach: number;
   centre: Vec3;
   vbs: pc.VertexBuffer[];
+  /** Instance indices in this tile. */
+  idx: number[];
 }
 
 interface BatchRec {
@@ -110,6 +112,36 @@ export class InstanceView {
     const h = [0, 0, 0];
     for (const b of this.batches.values()) for (const t of b.tiles) h[t.lod] = (h[t.lod] ?? 0) + 1;
     return h;
+  }
+
+  /**
+   * Debug: instances whose position lies in the camera frustum (`inView`) versus instances in tiles
+   * the renderer will draw (enabled, and the mesh instance's bounds pass the same frustum test the
+   * renderer's culling uses). `drawn` far below `inView` means tiles are culled wrongly.
+   */
+  visibility(camera: pc.CameraComponent): { inView: number; inViewDrawn: number; tilesDrawn: number; tiles: number } {
+    const f = camera.frustum;
+    const p = new pc.Vec3();
+    let inView = 0, inViewDrawn = 0, tilesDrawn = 0, tiles = 0;
+    for (const b of this.batches.values()) {
+      const m = b.batch.matrices;
+      for (const t of b.tiles) {
+        tiles++;
+        const e = t.culled ? null : t.levels[t.lod];
+        const mi = e?.enabled ? e.render?.meshInstances[0] : undefined;
+        const tileDrawn = !!mi && f.containsAabb(mi.aabb);
+        if (tileDrawn) tilesDrawn++;
+        // Distance-culled tiles are out of range on purpose: only judge tiles within draw range.
+        if (t.culled) continue;
+        for (const i of t.idx) {
+          p.set(m[i * 16 + 12] as number, (m[i * 16 + 13] as number) + 0.3, m[i * 16 + 14] as number);
+          if (!f.containsPoint(p)) continue;
+          inView++;
+          if (tileDrawn) inViewDrawn++;
+        }
+      }
+    }
+    return { inView, inViewDrawn, tilesDrawn, tiles };
   }
 
   /** Per frame: pick each tile's LOD by distance from the camera (10% hysteresis); cull far small things. */
@@ -199,7 +231,8 @@ export class InstanceView {
     }
     const format = pc.VertexFormat.getDefaultInstancingFormat(device);
     const b = batch.bounds;
-    const r = Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
+    // Radius of the prototype's bounds about its pivot (bounds need not be centred on it).
+    const r = Math.hypot(Math.max(Math.abs(b.min[0]), Math.abs(b.max[0])), Math.max(Math.abs(b.min[1]), Math.abs(b.max[1])), Math.max(Math.abs(b.min[2]), Math.abs(b.max[2])));
     const tints = batch.tints;
     const tintsF = batch.tintsF;
     for (const idx of buckets.values()) {
@@ -214,7 +247,8 @@ export class InstanceView {
         }
         const sx = Math.hypot(batch.matrices[i * 16] as number, batch.matrices[i * 16 + 1] as number, batch.matrices[i * 16 + 2] as number);
         const sy = Math.hypot(batch.matrices[i * 16 + 4] as number, batch.matrices[i * 16 + 5] as number, batch.matrices[i * 16 + 6] as number);
-        const s = Math.max(sx, sy, 1) * r;
+        const sz = Math.hypot(batch.matrices[i * 16 + 8] as number, batch.matrices[i * 16 + 9] as number, batch.matrices[i * 16 + 10] as number);
+        const s = Math.max(sx, sy, sz) * r + 0.05;
         for (let d = 0; d < 3; d++) {
           const c = batch.matrices[i * 16 + 12 + d] as number;
           lo[d] = Math.min(lo[d] as number, c - s);
@@ -230,18 +264,24 @@ export class InstanceView {
           vbs.push(vb);
           const mi = new pc.MeshInstance(mesh, this.material(batch, part));
           mi.setInstancing(vb, true);
-          mi.setCustomAabb(aabb);
           return mi;
         });
         const entity = new pc.Entity(`instances:${batch.batchId}:lod${li}`);
         entity.addComponent("render", { meshInstances: mis, castShadows: (batch.castShadows ?? true) && li < 2, receiveShadows: true });
+        // The tile's world-space bounds (the entity sits at the origin, so local = world). This must
+        // go through the render component AFTER it takes the mesh instances: its meshInstances setter
+        // calls setCustomAabb(component.customAabb), and that null reset the bounds to the single
+        // source mesh at the world origin, so frustum culling dropped every tile as soon as the
+        // origin left the view (scenery vanishing when the camera turned), and shadow fitting used
+        // the same wrong bounds.
+        entity.render!.customAabb = aabb;
         entity.enabled = li === 0;
         this.root.addChild(entity);
         return entity;
       });
       const centre: Vec3 = [((lo[0] as number) + (hi[0] as number)) / 2, ((lo[1] as number) + (hi[1] as number)) / 2, ((lo[2] as number) + (hi[2] as number)) / 2];
       const reach = Math.hypot((hi[0] as number) - (lo[0] as number), (hi[2] as number) - (lo[2] as number)) / 2;
-      rec.tiles.push({ levels, lod: 0, culled: false, reach, centre, vbs });
+      rec.tiles.push({ levels, lod: 0, culled: false, reach, centre, vbs, idx });
     }
   }
 

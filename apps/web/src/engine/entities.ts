@@ -130,6 +130,11 @@ export function meshRequestFor(e: Pick<Entity, "id" | "type" | "name" | "assets"
   return { entityId: e.id.replace(/^(preview|stage):/, ""), entityType: e.type, name: e.name, assets: e.assets, bounds: e.bounds, material: e.material, tags: e.tags };
 }
 
+/** Ghost previews and volumes that are not solid things (trigger zones) never darken the world. */
+function castsShadow(rec: { preview: boolean; staged: boolean; data: Pick<Entity, "type"> }): boolean {
+  return (!rec.preview || rec.staged) && rec.data.type !== "trigger";
+}
+
 export function isHidden(e: Pick<Entity, "tags" | "material">): boolean {
   return e.tags.includes("hidden") || e.material.opacity <= 0.001;
 }
@@ -393,7 +398,7 @@ export class EntityView {
         const gpu = this.acquireParts(l.cacheKey, l.data);
         const visual = new pc.Entity(i === 0 ? "visual" : `visual-lod${i}`);
         const mis = gpu.parts.map(({ part, mesh }) => new pc.MeshInstance(mesh, this.partMaterial(rec, part)));
-        visual.addComponent("render", { meshInstances: mis, castShadows: (!rec.preview || rec.staged) && i < 2, receiveShadows: true });
+        visual.addComponent("render", { meshInstances: mis, castShadows: castsShadow(rec) && i < 2, receiveShadows: true });
         visual.enabled = i === 0;
         rec.node.addChild(visual);
         return { key: l.cacheKey, visual };
@@ -418,7 +423,7 @@ export class EntityView {
       }
       this.releaseVisual(rec);
       const container = entry.asset.resource as pc.ContainerResource;
-      let visual = container.instantiateRenderEntity({ castShadows: !rec.preview || rec.staged, receiveShadows: true });
+      let visual = container.instantiateRenderEntity({ castShadows: castsShadow(rec), receiveShadows: true });
       if (resolved.node !== undefined) {
         // One part of a part-tree GLB: keep only that node's own mesh, at the entity's origin (the
         // entity node already carries the part's transform; its child parts draw themselves).

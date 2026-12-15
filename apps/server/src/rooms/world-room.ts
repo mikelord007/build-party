@@ -1076,6 +1076,13 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       seat.buckets.set(type, bucket);
     }
     if (!bucket.take()) {
+      // Movement frames arrive in bursts whenever the socket or this event loop stalls (a tunnel
+      // hiccup, a long synchronous job): an honest 30 Hz client then delivers seconds of backlog at
+      // once. Excess frames are dropped (prediction reconciles), never counted as abuse.
+      if (type === "player.input") {
+        seat.rejectedInputs += 1;
+        return;
+      }
       this.strike(seat, `rateLimited:${type}`);
       if (type === "edit.propose" || type === "edit.undo" || type === "edit.redo") {
         const opId = (message as { operationId?: unknown } | null)?.operationId;

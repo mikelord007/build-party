@@ -68,7 +68,17 @@ export interface LivepeerProviderOptions {
   log?: (msg: string, data?: Record<string, unknown>) => void;
 }
 
-const defaultSleep = (ms: number, signal?: AbortSignal) =>
+/** Log-safe text: signed URLs (and any other URL) replaced by their host. */
+const noUrls = (s: string): string => s.replace(/\bhttps?:\/\/([^/\s?#]+)\S*/gi, "<url $1>");
+const hostOf = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "?";
+  }
+};
+
+const defaultSleep =(ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(new ToolError("cancelled", "the step was cancelled"));
     const t = setTimeout(resolve, ms);
@@ -144,19 +154,28 @@ export class LivepeerAssetProvider implements AssetProvider {
     return next;
   }
 
+  /** Info line with the job / step ids. Never tokens, prompts' images or signed URLs (host + sizes only). */
+  private info(req: GenerateModelRequest, msg: string, data: Record<string, unknown> = {}): void {
+    this.o.log?.(msg, { jobId: req.jobId, stepId: req.stepId, ...data });
+  }
+
   async generateModel(req: GenerateModelRequest): Promise<GeneratedModel> {
     const key = `livepeer-${req.jobId}-${req.stepId}`;
     const requestKey = `bp-${createHash("sha256").update(key).digest("hex").slice(0, 48)}`;
     const kind = req.image ? "image" : "text";
     const model = req.image ? this.s.i3dModel : this.s.t3dModel;
+    const t0 = this.now();
     let rec = await this.o.store.get(key);
+    if (rec) this.info(req, "livepeer resuming recorded run", { state: rec.state, model: rec.model });
     if (rec && (rec.state === "failed" || rec.state === "cancelled")) {
       // Terminal for this job step: never pay twice for the same request.
+      this.info(req, "livepeer run not retried (terminal for this step)", { state: rec.state, error: rec.error ?? null });
       throw new ToolError(rec.state === "cancelled" ? "providerTimeout" : "providerTaskFailed", `the detailed model was not generated (${rec.error ?? rec.state})`, { retryable: false });
     }
     try {
       if (!rec || rec.state === "refused" || rec.state === "planning") {
         const av = await this.availability(req.userId ?? null);
+        if (!av.textTo3D) this.info(req, "livepeer refused before planning", { reason: av.reason ?? null });
         if (!av.textTo3D) throw new ToolError(av.reason === "signin" ? "providerNotSignedIn" : "providerBudget", av.message ?? "detailed models are unavailable", { retryable: false, details: { reason: av.reason } });
         const t = this.now();
         rec = await this.save(rec && rec.state !== "refused" ? rec : { key, jobId: req.jobId, userId: req.userId ?? null, requestKey, kind, model, state: "planning", createdAt: t, updatedAt: t }, { state: "planning", model, kind });
@@ -165,15 +184,18 @@ export class LivepeerAssetProvider implements AssetProvider {
         const prompt = req.prompt.slice(0, 600);
         const plan = await this.api.submitPlan({ requestKey, request: prompt.slice(0, 200), label: prompt.slice(0, 60) || "3D model", model, prompt, ...(imageUrl ? { imageUrl } : {}) }, req.signal);
         rec = await this.save(rec, { state: "planned", runId: plan.runId, planHash: plan.planHash, totalUsd: plan.totalUsd, ...(plan.etaSeconds ? { etaSeconds: plan.etaSeconds } : {}) });
+        this.info(req, "livepeer plan priced", { kind, model, priceUsd: plan.totalUsd ?? null, capUsd: this.s.maxUsdPerBuild, etaSeconds: plan.etaSeconds ?? null, ms: this.now() - t0 });
       }
       if (rec.state === "planned") {
         if ((rec.totalUsd ?? Infinity) > this.s.maxUsdPerBuild + 1e-9) {
+          this.info(req, "livepeer refused: price above per-build cap", { priceUsd: rec.totalUsd ?? null, capUsd: this.s.maxUsdPerBuild });
           await this.save(rec, { state: "refused", error: `priced ${rec.totalUsd} > per-build cap ${this.s.maxUsdPerBuild}` });
           throw new ToolError("providerPriceTooHigh", `the detailed model was priced at $${rec.totalUsd?.toFixed(2)}, above the per-build cap of $${this.s.maxUsdPerBuild.toFixed(2)}`, { retryable: false, details: { priceUsd: rec.totalUsd, capUsd: this.s.maxUsdPerBuild } });
         }
         const starting: LivepeerRunRecord = { ...rec, state: "starting", capUsd: this.s.maxUsdPerBuild, startedAt: this.now(), updatedAt: this.now() };
         const r = await this.o.store.reserve(starting, { dailyCapUsd: this.s.dailyCapUsd, dailyGenerationsPerUser: this.s.dailyGenerationsPerUser });
         if (!r.ok) {
+          this.info(req, "livepeer refused: budget", { reason: r.reason, priceUsd: rec.totalUsd ?? null, dailyCapUsd: this.s.dailyCapUsd, dailyGenerationsPerUser: this.s.dailyGenerationsPerUser });
           await this.save(rec, { state: "refused", error: r.reason });
           throw new ToolError("providerBudget", r.reason === "dailyCap" ? LIVEPEER_UNAVAILABLE_COPY.dailyCap : LIVEPEER_UNAVAILABLE_COPY.userCount, { retryable: false, details: { reason: r.reason } });
         }
@@ -181,18 +203,24 @@ export class LivepeerAssetProvider implements AssetProvider {
         // The only spending call.
         await this.api.startRun(rec.runId!, rec.capUsd!, rec.planHash!, req.signal);
         rec = await this.save(rec, { state: "running" });
-        this.o.log?.("livepeer run started", { jobId: req.jobId, stepId: req.stepId, priceUsd: rec.totalUsd ?? null, model });
+        this.info(req, "livepeer run started", { priceUsd: rec.totalUsd ?? null, capUsd: rec.capUsd ?? null, model });
       } else if (rec.state === "starting") {
         // Restarted between reserving and seeing start_run's answer: ask the run before (re)starting.
         const st = await this.api.getRun(rec.runId!, req.signal);
         if (/^plan/i.test(st.phase)) await this.api.startRun(rec.runId!, rec.capUsd!, rec.planHash!, req.signal);
         rec = await this.save(rec, { state: "running" });
+        this.info(req, "livepeer run started (resumed)", { phase: st.phase, model: rec.model });
       }
       if (rec.state === "running") rec = await this.poll(rec, req);
       // done / downloaded: fetch (again) through a fresh signed URL.
-      return await this.fetchModel(rec, req);
+      const out = await this.fetchModel(rec, req);
+      this.info(req, "livepeer run finished", { ms: this.now() - t0, bytes: out.bytes.byteLength, costUsd: out.costUsd ?? null });
+      return out;
     } catch (err) {
-      throw this.toToolError(err);
+      const e = this.toToolError(err);
+      const code = e instanceof ToolError ? e.code : "internal";
+      this.info(req, code === "cancelled" ? "livepeer run cancelled" : "livepeer run failed", { code, state: rec?.state ?? null, ms: this.now() - t0 });
+      throw e;
     }
   }
 
@@ -204,6 +232,8 @@ export class LivepeerAssetProvider implements AssetProvider {
     const max = this.o.pollMaxMs ?? 30_000;
     let attempt = 0;
     let transient = 0;
+    let lastStatus = "";
+    const secs = () => Math.round((this.now() - started) / 100) / 10;
     for (;;) {
       if (req.signal?.aborted) throw new ToolError("cancelled", "the step was cancelled");
       let st: Awaited<ReturnType<LivepeerApi["getRun"]>> | null = null;
@@ -212,14 +242,22 @@ export class LivepeerAssetProvider implements AssetProvider {
         transient = 0;
       } catch (err) {
         if (!(err instanceof LivepeerError) || !err.retryable || ++transient > 5) throw err;
+        this.info(req, "livepeer poll error; retrying", { kind: err.kind, attempt: transient });
       }
       if (st) {
+        const status = `${st.phase}/${st.slotState ?? ""}`;
+        if (status !== lastStatus) {
+          this.info(req, "livepeer run status", { phase: st.phase, slotState: st.slotState ?? null, elapsedS: secs() });
+          lastStatus = status;
+        }
         if (st.failed) {
+          this.info(req, "livepeer run failed", { phase: st.phase, error: noUrls(st.error ?? "").slice(0, 120) || null, elapsedS: secs(), spentUsd: st.spentUsd ?? null });
           rec = await this.save(rec, { state: "failed", error: (st.error ?? st.phase).slice(0, 200), ...(st.spentUsd !== null ? { costUsd: st.spentUsd } : {}) });
           await this.api.finishRun(rec.runId!, "failed", [], "generation failed").catch(() => undefined);
           throw new ToolError("providerTaskFailed", `${modelDisplayName(rec.model)} could not generate the model (${st.error ?? st.phase})`.slice(0, 300), { retryable: false });
         }
         if ((/^done/i.test(st.slotState ?? "") || /^(done|result|complete)/i.test(st.phase)) && st.assetId) {
+          this.info(req, "livepeer run done", { elapsedS: secs(), spentUsd: st.spentUsd ?? null });
           return this.save(rec, { state: "done", assetId: st.assetId, ...(st.spentUsd !== null ? { costUsd: st.spentUsd } : {}) });
         }
         const elapsed = (this.now() - started) / 1000;
@@ -228,6 +266,7 @@ export class LivepeerAssetProvider implements AssetProvider {
       }
       const delay = Math.min(max, base * 1.25 ** attempt++) * (0.8 + 0.4 * this.random());
       if (this.now() + delay > deadline) {
+        this.info(req, "livepeer run timed out; cancelling", { elapsedS: secs(), lastStatus });
         await this.api.cancelRun(rec.runId!).catch(() => undefined);
         await this.save(rec, { state: "cancelled", error: "timed out" });
         throw new ToolError("providerTimeout", `the detailed model was not ready within ${Math.round((deadline - started) / 1000)} s; the run was cancelled`, { retryable: false });
@@ -240,9 +279,13 @@ export class LivepeerAssetProvider implements AssetProvider {
     req.onProgress?.(0.92, "Downloading the detailed model");
     const asset = await this.api.getAsset(rec.assetId!, req.signal);
     let bytes: Uint8Array;
+    const host = hostOf(asset.url);
+    const t = this.now();
     try {
       bytes = await guardedDownload(asset.url, { allowedHosts: this.s.allowedAssetHosts, maxBytes: this.s.maxDownloadBytes, magic: GLB_MAGIC, ...(req.signal ? { signal: req.signal } : {}), ...(this.o.fetch ? { fetch: this.o.fetch } : {}) });
+      this.info(req, "livepeer model downloaded", { host, bytes: bytes.byteLength, ms: this.now() - t });
     } catch (err) {
+      if (err instanceof DownloadError) this.info(req, "livepeer download failed", { host, kind: err.kind, ms: this.now() - t });
       if (err instanceof DownloadError) throw new ToolError(err.kind === "aborted" ? "cancelled" : "providerDownload", `the detailed model could not be downloaded: ${err.message}`.slice(0, 300), { retryable: err.kind === "network" || err.kind === "timeout" || err.kind === "expired" });
       throw err;
     }

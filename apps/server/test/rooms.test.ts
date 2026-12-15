@@ -84,6 +84,28 @@ describe("rooms: join, movement, authority", () => {
     await a.room.leave();
   });
 
+  it("a burst of player.input (a stalled socket flushing seconds of backlog) is dropped, never kicked", async () => {
+    const { worldId, owner } = await sharedWorld(s.baseUrl, "builder", 0);
+    const a = await joinWorld(s, owner, worldId);
+    await a.next("world.snapshot");
+    const me = () => a.room.state.players?.get(a.room.sessionId);
+    await waitFor(() => me()?.flags !== undefined, 5_000, "seated");
+    let closedCode: number | null = null;
+    void a.closed.then((c: number) => (closedCode = c));
+    // 10 s of 30 Hz frames arriving at once: far beyond the bucket (and the old 20-strike kick).
+    for (let i = 1; i <= 300; i++) a.send("player.input", input(i));
+    await new Promise((r) => setTimeout(r, 800));
+    expect(closedCode).toBeNull();
+    // Still seated and still simulated: new frames are accepted.
+    for (let i = 301; i <= 330; i++) {
+      a.send("player.input", input(i));
+      await new Promise((r) => setTimeout(r, 33));
+    }
+    await waitFor(() => (me()?.lastSeq ?? 0) > 300, 5_000, "fresh inputs simulated after the burst");
+    expect(closedCode).toBeNull();
+    await a.room.leave();
+  });
+
   it("malformed / oversized messages are rejected; flooding is rate limited then kicked with no reconnection window", async () => {
     const { worldId, owner } = await sharedWorld(s.baseUrl, "builder", 0);
     const a = await joinWorld(s, owner, worldId);

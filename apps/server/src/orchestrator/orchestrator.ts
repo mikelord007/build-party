@@ -419,24 +419,52 @@ export class AgentOrchestrator {
 
   private async execute(run: Run): Promise<void> {
     const jobId = run.job.jobId;
-    const hb = setInterval(() => {
-      if (run.stop === "crash") return;
+    // Lease heartbeat. Independent of the work: it keeps beating while the job waits in the
+    // builder's serial tool queue (Workspaces.runTool) and during long model calls. One beat at a
+    // time; a beat that throws (pool timeout, DB hiccup) is retried after 1 s instead of waiting a
+    // full interval, so two slow beats in a row cannot let a healthy lease lapse.
+    const every = Math.max(200, Math.floor(this.ttl / 4));
+    let hbTimer: NodeJS.Timeout | null = null;
+    let hbDone = false;
+    let lastBeat = Date.now();
+    const beat = (): void => {
+      hbTimer = null;
+      if (hbDone || run.stop === "crash") return;
       heartbeatAgentJob(this.o.db, { jobId, workerId: run.leased.workerId, leaseToken: run.leased.leaseToken, ttlMs: this.ttl })
         .then((r) => {
-          if (r.ok) return;
-          if (run.stop) return;
-          run.stop = r.status === "cancelled" ? "cancelled" : "leaseLost";
-          run.ctl.abort(new Stop(run.stop));
+          if (r.ok) {
+            const late = Date.now() - lastBeat;
+            if (late > this.ttl) this.o.logger.warn("agent lease renewed after it lapsed", { jobId, sinceLastBeatMs: late });
+            lastBeat = Date.now();
+            return every;
+          }
+          if (!run.stop) {
+            run.stop = r.status === "cancelled" ? "cancelled" : "leaseLost";
+            if (run.stop === "leaseLost") this.o.logger.warn("agent lease lost", { jobId, status: r.status, sinceLastBeatMs: Date.now() - lastBeat });
+            run.ctl.abort(new Stop(run.stop));
+          }
+          return null;
         })
-        .catch(() => undefined);
-    }, Math.max(200, Math.floor(this.ttl / 3)));
-    hb.unref();
+        .catch((err: unknown) => {
+          this.o.logger.warn("agent lease heartbeat failed; retrying", { jobId, err: (err as Error)?.message?.slice(0, 120), sinceLastBeatMs: Date.now() - lastBeat });
+          return 1_000;
+        })
+        .then((next) => {
+          if (next !== null && !hbDone) {
+            hbTimer = setTimeout(beat, next);
+            hbTimer.unref();
+          }
+        });
+    };
+    hbTimer = setTimeout(beat, every);
+    hbTimer.unref();
     try {
       await this.pipeline(run);
     } catch (err) {
       await this.onRunError(run, err);
     } finally {
-      clearInterval(hb);
+      hbDone = true;
+      if (hbTimer) clearTimeout(hbTimer);
       if (run.host) await this.o.services.registry.release(run.host).catch(() => undefined);
     }
   }
@@ -894,6 +922,7 @@ export class AgentOrchestrator {
       lastJob: lastJob?.result ? { jobId: lastJob.jobId, roots: lastJob.result.roots, inverse: lastJob.result.inverse as Change[] } : null,
       referenceImage: run.st.options.referenceImage ?? null,
       detailedModels: run.st.options.detailedModels === true,
+      log: (msg, data) => this.o.logger.info(msg, { jobId: job.jobId, stepId: step.id, ...(data ?? {}) }),
       live: () => host.service.state,
       liveRevision: () => host.service.head.revision,
       progress: (f, label) => {

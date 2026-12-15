@@ -27,6 +27,7 @@ import { type LocalPerson, personStore } from "../lib/identity";
 import { effectiveReducedMotion, settingsStore, updateSettings } from "../lib/settings";
 import { Badge, Button, Dialog, IconButton, Segmented, Sheet, Slider, Swatch, Switch, cx, toast } from "../ui/primitives";
 import { Icon } from "../ui/icons";
+import { useRailPopover } from "../ui/railPopover";
 import { HistoryPanel, type HistoryRow, PublishDialog, SharePanel, BehindTheWorld, type BehindData } from "../components/panels";
 import { AvatarPreviewCanvas, OptionGroup } from "../routes/JoinCard";
 import { BODY_OPTIONS, FACE_OPTIONS, HAT_OPTIONS, randomLook } from "../lib/identity";
@@ -713,8 +714,9 @@ function NetSaved({ ctx, onOpen }: { ctx: WorldCtx; onOpen: () => void }) {
 
 function ModeSwitch({ mode, onChange, canBuild }: { mode: "build" | "play"; onChange: (m: "build" | "play") => void; canBuild: boolean }) {
   // A mouse / touch switch hands the keyboard back to the world. Otherwise focus stays on the
-  // clicked radio: the "[E] Drive the tractor" prompt shows but E and WASD go to the button (and an
-  // arrow key flips the mode back). Keyboard users (Space / arrows on the radio) keep their focus.
+  // clicked button: the "[E] Drive the tractor" prompt shows but E and WASD go to the button.
+  // Two plain toggle buttons (Enter / Space activate), not a radiogroup: arrow keys on a focused
+  // switch used to flip the mode while the player was trying to move. Keyboard users keep focus.
   const byPointer = useRef(false);
   const change = (m: "build" | "play") => {
     onChange(m);
@@ -733,16 +735,18 @@ function ModeSwitch({ mode, onChange, canBuild }: { mode: "build" | "play"; onCh
         byPointer.current = false;
       }}
     >
-      <Segmented
-        label="Mode"
-        value={mode}
-        onChange={change}
-        testId="mode-switch"
-        options={[
-          { value: "build", label: "Build", disabled: !canBuild },
-          { value: "play", label: "Play" },
-        ]}
-      />
+      <div role="group" aria-label="Mode" className="segmented" data-testid="mode-switch">
+        {(
+          [
+            { value: "build", label: "Build", disabled: !canBuild },
+            { value: "play", label: "Play", disabled: false },
+          ] as const
+        ).map((o) => (
+          <button key={o.value} type="button" aria-pressed={o.value === mode} disabled={o.disabled} className={cx("segmented__opt", o.value === mode && "is-on")} onClick={() => o.value !== mode && change(o.value)}>
+            {o.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1249,6 +1253,7 @@ function ToolRail({ ctx, hud, gizmoMode, set }: { ctx: WorldCtx; hud: HudState; 
   const { view } = ctx;
   const [snap, setSnap] = useState(view.snap().grid !== null);
   const [colours, setColours] = useState(false);
+  const swatchPop = useRailPopover(colours, () => setColours(false), { grow: "down" });
   const role = useRole(ctx);
   const canEdit = EDIT_ROLES.includes(role);
   if (!canEdit) return null;
@@ -1272,12 +1277,12 @@ function ToolRail({ ctx, hud, gizmoMode, set }: { ctx: WorldCtx; hud: HudState; 
           <IconButton label="Delete" shortcut="Delete" tipSide="left" onClick={() => void view.deleteSelection()} data-testid="delete">
             <Icon.Trash />
           </IconButton>
-          <span className="pop-anchor">
+          <span className="pop-anchor" ref={swatchPop.anchorRef}>
             <IconButton label="Material" shortcut="M" tipSide="left" pressed={colours} onClick={() => setColours((c) => !c)} data-testid="material">
               <Icon.Palette />
             </IconButton>
             {colours && (
-              <div className="popover swatch-pop" role="dialog" aria-label="Material" onKeyDown={(e) => e.key === "Escape" && setColours(false)}>
+              <div ref={swatchPop.popRef} style={swatchPop.style} className="popover swatch-pop" role="dialog" aria-label="Material">
                 {MATERIALS.map((m) => (
                   <button
                     key={m.name}

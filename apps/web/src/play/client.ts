@@ -207,6 +207,12 @@ export class GameplayClient {
     this.view = view;
   }
 
+  /** Build mode: E / Use does not mount or use things (the prompt reads "Play to ..."); getting off still works. */
+  private buildMode = false;
+  setBuildMode(build: boolean): void {
+    this.buildMode = build;
+  }
+
   // ------------------------------------------------------------------------------------- events
 
   onCue(fn: (c: Cue) => void): () => void {
@@ -606,6 +612,10 @@ export class GameplayClient {
     if (this.state.get().passive) {
       // Another tab of mine controls the player: say so instead of ignoring E.
       toast("You're playing in another tab or window.");
+      return null;
+    }
+    if (this.buildMode && t.prompt.action !== "dismount") {
+      toast(`Switch to Play to ${t.prompt.text.charAt(0).toLowerCase()}${t.prompt.text.slice(1)}.`);
       return null;
     }
     if (t.prompt.disabled) {

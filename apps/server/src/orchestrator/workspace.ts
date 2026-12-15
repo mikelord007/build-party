@@ -244,6 +244,9 @@ export class Workspaces {
   async runTool<T extends ToolName>(owner: { userId: string; worldId: string; branchId: string }, run: ToolRun<T>): Promise<RunToolResult<T>> {
     const l = await this.open(owner.userId, owner.worldId, owner.branchId);
     const task = async (): Promise<RunToolResult<T>> => {
+      // A job stopped (cancelled / lease lost) while it waited in this queue gives its turn up
+      // instead of holding the builder's workspace for a result nobody will read.
+      if (run.signal?.aborted) throw new Error("tool run cancelled while queued");
       l.busy += 1;
       l.lastUsed = Date.now();
       try {

@@ -332,9 +332,9 @@ export async function approach(page: Page, id: string, o: { timeout?: number; ce
 
 /** Switch this page to Play (in Build, interaction prompts are hints and E does nothing). */
 export async function playMode(page: Page): Promise<void> {
-  const radio = page.getByTestId("mode-switch").getByRole("radio", { name: "Play", exact: true });
-  if ((await radio.getAttribute("aria-checked")) !== "true") await radio.click();
-  await expect(radio).toHaveAttribute("aria-checked", "true");
+  const btn = page.getByTestId("mode-switch").getByRole("button", { name: "Play", exact: true });
+  if ((await btn.getAttribute("aria-pressed")) !== "true") await btn.click();
+  await expect(btn).toHaveAttribute("aria-pressed", "true");
 }
 
 export async function interact(page: Page): Promise<string | null> {

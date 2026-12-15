@@ -52,7 +52,10 @@ export const DEFAULT_ROOM_CONFIG: RoomRuntimeConfig = {
   seatReservationSec: 15,
   strikeLimit: 20,
   strikeWindowMs: 10_000,
-  maxMessagesPerSecond: 200,
+  // Counted per clock second, and the clock does not advance while the event loop is blocked: a
+  // stall flushes its whole backlog into one "second". 600 = 20 s of 30 Hz input; the per-type
+  // buckets (CLIENT_RATE_LIMITS) do the real limiting.
+  maxMessagesPerSecond: 600,
   maxPayloadBytes: 512 * 1024,
   maxQueuedInputs: 30,
   maxInputLeadSec: 0.25,

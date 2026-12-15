@@ -63,6 +63,13 @@ describe("part-tree GLBs", () => {
     expect((await p.resolve(generated)).kind).toBe("none");
   });
 
+  it("a bare group (the scenery root) draws nothing: never a bounds-sized block casting a world-wide shadow", async () => {
+    const p = new ProcgenMeshProvider(new RecipeStore(), { keyFor: () => "ph:block", resolve: async () => { throw new Error("fallback must not be asked"); } });
+    const scenery = { ...base, entityType: "group", entityId: "scenery", name: "Scenery (temperate)", bounds: { min: [-256, -20, -256], max: [256, 60, 256] }, tags: ["decor", "scenery", "noPick"], assets: {} } as unknown as MeshRequest;
+    expect(p.keyFor(scenery)).toBe("none:group:scenery");
+    expect((await p.resolve(scenery)).kind).toBe("none");
+  });
+
   it("a re-themed model counts as pending until its bytes arrive", () => {
     const store = new RecipeStore();
     const p = new ProcgenMeshProvider(store, fallback);

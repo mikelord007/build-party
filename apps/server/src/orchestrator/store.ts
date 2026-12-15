@@ -313,12 +313,18 @@ export async function claimAgentJob(db: Db, a: { workerId: string; ttlMs: number
   });
 }
 
-/** Lease state + protocol status/fence in one read (heartbeats use it to notice cancellation). */
+/**
+ * Lease state + protocol status/fence in one read (heartbeats use it to notice cancellation).
+ * A lease that lapsed but is still held by this worker + token (no recovery sweep, cancel or
+ * re-claim touched the row: each of those clears or replaces the holder) is renewed rather than
+ * lost: a stalled event loop or a slow pool must not kill a healthy run. Recovery and this update
+ * serialise on the row lock, so at most one of them wins.
+ */
 export async function heartbeatAgentJob(q: Queryable, a: { jobId: string; workerId: string; leaseToken: number; ttlMs: number }): Promise<{ ok: boolean; status: string | null; fence: number | null }> {
   const r = await q.query<{ status: string; fence: number; ok: boolean }>(
     `WITH hb AS (
        UPDATE jobs SET lease_expires_at = now() + ($4::bigint * interval '1 millisecond'), updated_at = now()
-       WHERE job_id = $1 AND lease_worker_id = $2 AND lease_token = $3 AND lease_expires_at > now()
+       WHERE job_id = $1 AND lease_worker_id = $2 AND lease_token = $3
        RETURNING job_id)
      SELECT j.status, j.fence, EXISTS (SELECT 1 FROM hb) AS ok FROM jobs j WHERE j.job_id = $1`,
     [a.jobId, a.workerId, a.leaseToken, a.ttlMs],

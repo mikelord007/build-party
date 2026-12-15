@@ -296,7 +296,20 @@ export function sceneryPiece(prompt: string | null): WorldPiece {
   const biome = biomeFor(prompt ?? "");
   const label = BIOME_KITS[biome].label.toLowerCase();
   const what = `Growing ${label} scenery`;
-  return { name: "scenery", publicLabel: what, plan: piece(`${what}: trees, plants and rocks.`, "build", ["scenery"], [s("scenery", "decorate", `${what}: trees, plants and rocks`, { mode: "fill", biome, density: "normal" })], "cheap") };
+  // "a kelp forest", "dense jungle", "overgrown woods": the idea IS the vegetation, so grow it lush.
+  const density = /\b(forests?|woods|woodlands?|jungles?|rainforests?|groves?|lush|overgrown|dense|thick)\b/i.test(prompt ?? "") ? "lush" : "normal";
+  return { name: "scenery", publicLabel: what, plan: piece(`${what}: trees, plants and rocks.`, "build", ["scenery"], [s("scenery", "decorate", `${what}: trees, plants and rocks`, { mode: "fill", biome, density })], "cheap") };
+}
+
+/**
+ * Area decorate steps of the model's pieces run after the island-wide scenery piece has committed
+ * (waitFor its `scenery` tag). Run concurrently, a small area piece ("flowers by the pond") finished
+ * first and created the scenery root, so the island-wide fill (tens of seconds) then failed to commit
+ * with a conflict on that root, and the whole world kept only the area piece's few small plants.
+ */
+export function afterScenery(pc: WorldPiece): WorldPiece {
+  if (pc.plan.produces.includes("scenery") || !pc.plan.steps.some((st) => st.tool === "decorate" && !st.waitFor)) return pc;
+  return { ...pc, plan: { ...pc.plan, steps: pc.plan.steps.map((st) => (st.tool === "decorate" && !st.waitFor ? { ...st, waitFor: "scenery" } : st)) } };
 }
 
 /** setEnvironment changes of a piece (for de-duplicating the early sky against the plan's). */
@@ -684,7 +697,9 @@ export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logg
     const d = await decideWorldPieces({ db: a.db, config: a.config, logger: a.logger, orchestrator: a.orchestrator, world, prompt, view });
     const earlyEnv = early ? envChangesOf(early) : null;
     // The plan's own environment piece runs after the early sky only when it changes something.
-    const pieces = d.pieces.filter((pc) => !(earlyEnv && pc.name === "environment" && envChangesOf(pc) === earlyEnv) && !(scenery && pc.name === "scenery"));
+    const pieces = d.pieces
+      .filter((pc) => !(earlyEnv && pc.name === "environment" && envChangesOf(pc) === earlyEnv) && !(scenery && pc.name === "scenery"))
+      .map((pc) => (scenery ? afterScenery(pc) : pc));
     for (const pc of orderPiecesForQueue(pieces)) await create(pc, d);
     const how = d.provider.name === "template" ? (d.fallbackReason ? ` ${d.fallbackReason}` : " [Template: a built-in plan, not an AI model.]") : "";
     const all = [...(early ? [early] : []), ...(scenery ? [scenery] : []), ...pieces];
