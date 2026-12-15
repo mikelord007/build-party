@@ -11,7 +11,8 @@
 import { describe, expect, it } from "vitest";
 import { parseActArgs } from "../src/orchestrator/plan.js";
 import { mayAutoRebuild, previewReasons, sanitizeStepArgs, stepsWithCurrentArgs, WORLD_PIECE_MAX_RETRIES } from "../src/orchestrator/orchestrator.js";
-import { sanitizeRecipeParams } from "../src/orchestrator/world-plan.js";
+import { orderVillageProps, sanitizeRecipeParams } from "../src/orchestrator/world-plan.js";
+import { pickTarget } from "../src/orchestrator/behaviour-tools.js";
 import type { PlanStep } from "../src/orchestrator/plan.js";
 import { blockedAngle, spawnFacingYaw, spawnYawFor } from "../src/rooms/spawn-facing.js";
 import { generateStarterWorld, seedFromId } from "../src/world/starter.js";
@@ -58,6 +59,51 @@ describe("race track params the recipe rejects", () => {
   });
 });
 
+describe("village props wait for the village (live run 2)", () => {
+  const step = (id: string, tool: string, args: unknown, extra: Partial<{ dependsOn: string[]; waitFor: string | null }> = {}) => ({ id, tool, label: id, argsJson: JSON.stringify(args), dependsOn: [], waitFor: null, ...extra });
+  const pieces = () => [
+    { name: "village", publicLabel: "Village", produces: ["village"], costCategory: "standard", steps: [step("vil", "generateStructure", { kind: "village", params: { houses: 6 }, place: { at: "landmark:villageSite" } })] },
+    { name: "market", publicLabel: "Market", produces: ["market"], costCategory: "standard", steps: [step("stalls", "placePrefab", { prefab: "market-stall", count: 3, place: { at: "landmark:villageSite", relation: "near", distance: 20 } }), step("merchant", "placePrefab", { prefab: "npc-merchant", place: { at: "step:stalls" } }, { dependsOn: ["stalls"] })] },
+    { name: "signs", publicLabel: "Signs", produces: ["signs"], costCategory: "standard", steps: [step("sp", "placePrefab", { prefab: "signpost", places: [{ at: "landmark:spawn" }, { at: "landmark:villageSite", relation: "near", distance: 30 }] })] },
+    { name: "track", publicLabel: "Track", produces: ["track"], costCategory: "standard", steps: [step("rt", "generateStructure", { kind: "race-track", place: { at: "xz:110,-60" } }), step("karts", "placePrefab", { prefab: "kart", place: { at: "step:rt" } }, { dependsOn: ["rt"] })] },
+    { name: "palms", publicLabel: "Palms", produces: ["palms"], costCategory: "standard", steps: [step("dec", "decorate", { around: "landmark:villageSite" }, { waitFor: "scenery" })] },
+  ];
+
+  it("market stalls and village signposts wait for the village; others are untouched", () => {
+    const ps = pieces();
+    const notes: string[] = [];
+    orderVillageProps(ps, notes);
+    const w = Object.fromEntries(ps.flatMap((p) => p.steps.map((s) => [`${p.name}/${s.id}`, s.waitFor])));
+    expect(w).toEqual({ "village/vil": null, "market/stalls": "village", "market/merchant": null, "signs/sp": "village", "track/rt": null, "track/karts": null, "palms/dec": "scenery" });
+    expect(notes).toHaveLength(2);
+  });
+
+  it("no village piece: nothing changes", () => {
+    const ps = pieces().filter((p) => p.name !== "village");
+    orderVillageProps(ps);
+    expect(ps.find((p) => p.name === "market")!.steps[0]!.waitFor).toBeNull();
+  });
+});
+
+describe("race template target", () => {
+  // Live run 2: the track piece tagged its karts `track` too; tag:track resolved to karts-…-1 first.
+  const ent = (id: string, tags: string[], parent: string | null = null) => ({ id, tags, parent, pending: false });
+  const view = (entities: ReturnType<typeof ent>[]) => ({ state: { entities: Object.fromEntries(entities.map((e) => [e.id, e])) } }) as unknown as Parameters<typeof pickTarget>[2];
+  const v = view([ent("karts-e7-1", ["kart", "track"]), ent("karts-e7-2", ["kart", "track"]), ent("rt-e7", ["race-track", "track"]), ent("rt-e7-checkpoint-0", ["checkpoint"], "rt-e7")]);
+
+  it("picks the race-track root among the tagged entities", () => {
+    expect(pickTarget("race", ["karts-e7-1", "karts-e7-2", "rt-e7"], v)).toBe("rt-e7");
+  });
+
+  it("falls back to the world's only race track when the ref missed it", () => {
+    expect(pickTarget("race", ["karts-e7-1"], v)).toBe("rt-e7");
+  });
+
+  it("other templates keep the first id", () => {
+    expect(pickTarget("friendlyMount", ["karts-e7-1", "rt-e7"], v)).toBe("karts-e7-1");
+  });
+});
+
 describe("world-creation race track", () => {
   it("the live track step levels the ground (levelGround defaults on), which flags a large terrain edit", () => {
     const r = parseActArgs("generateStructure", LIVE_TRACK_ARGS);
@@ -78,7 +124,14 @@ describe("world-creation race track", () => {
 
   it("world pieces still ask for deletions, expensive generation and explicit confirmation", () => {
     const r = previewReasons({ kind: "world_piece", askedPreview: false, planPreview: false, flags: [{ destructive: true, expensive: true, needsConfirmation: true }], costCategory: "expensive" });
-    expect(r).toEqual(["it removes objects", "it uses expensive generation", "it needs your confirmation", "it is expensive"]);
+    expect(r).toEqual(["it removes objects", "it uses expensive generation", "it needs your confirmation"]);
+  });
+
+  it("live run 2: a world piece the planner labelled expensive (the track) commits without Apply", () => {
+    // Checkpoint flags of the live track: rt largeTerrain, drive / karts / reach clean; plan costCategory expensive.
+    const flags = [{ largeTerrain: true }, {}, {}, {}];
+    expect(previewReasons({ kind: "world_piece", askedPreview: false, planPreview: false, flags, costCategory: "expensive" })).toEqual([]);
+    expect(previewReasons({ kind: "prompt", askedPreview: false, planPreview: false, flags: [], costCategory: "expensive" })).toEqual(["it is expensive"]);
   });
 });
 

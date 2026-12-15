@@ -774,6 +774,7 @@ export function repairWorldPlan(d: WorldPlanDraft, features?: { prompt: string; 
     const others = new Set(pieces.filter((q) => q !== p).flatMap((q) => q.produces));
     for (const st of p.steps) if (st.waitFor && (!others.has(st.waitFor) || p.produces.includes(st.waitFor))) st.waitFor = null;
   }
+  orderVillageProps(pieces, notes);
   const produced = new Set(pieces.flatMap((p) => p.produces));
   const game = d.game.slice(0, 1).flatMap((g) => {
     const template = closest(g.template, TEMPLATE_IDS, TEMPLATE_SYNONYMS);
@@ -785,6 +786,30 @@ export function repairWorldPlan(d: WorldPlanDraft, features?: { prompt: string; 
     return [{ template, targetTag, args: g.args.slice(0, 16).filter((x) => x.name.trim()).map((x) => ({ name: x.name.trim().slice(0, 40), valueJson: String(x.valueJson).slice(0, 4000) })), label: text(g.label, 80, "Setting up the game") }];
   });
   return { plan: { reply: text(d.reply, 400, "Building your world."), theme, environment, terrainEdits, pieces, game }, notes };
+}
+
+const VILLAGE_PROP_TOOLS = new Set(["placePrefab", "composePrefab", "composeShapes", "scatterInstances"]);
+const AT_VILLAGE_RE = /landmark:villageSite\b|tag:[a-z0-9-]*village\b/;
+
+/**
+ * Small props placed at the village (market stalls, signposts, ...) wait for the village piece, so
+ * the village is laid out first and the props settle around it. Live Dec 2026 the market and a
+ * signpost landed on the village site first; the village's repairs moved it away three times, onto
+ * the race track, and it failed. Only a piece's free-standing steps (no waitFor, no dependsOn) change.
+ */
+export function orderVillageProps(pieces: DraftPiece[], notes: string[] = []): void {
+  const isVillage = (p: DraftPiece) => p.steps.some((s) => s.tool === "generateStructure" && /"kind"\s*:\s*"village"/.test(s.argsJson));
+  const village = pieces.find(isVillage);
+  const tag = village?.produces.find((t) => /village/.test(t)) ?? village?.produces[0];
+  if (!village || !tag) return;
+  for (const p of pieces) {
+    if (p === village || p.produces.includes(tag)) continue;
+    for (const st of p.steps) {
+      if (st.waitFor || st.dependsOn.length || !VILLAGE_PROP_TOOLS.has(st.tool) || !AT_VILLAGE_RE.test(st.argsJson)) continue;
+      st.waitFor = tag;
+      notes.push(`${p.name}/${st.id}: waits for '${tag}' (placed at the village)`);
+    }
+  }
 }
 
 /** Drop pieces (and the game) that fail validation, while at least 3 build pieces remain. */

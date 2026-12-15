@@ -211,7 +211,10 @@ export function previewReasons(a: { kind: AgentJobKind; askedPreview: boolean; p
     if (f.expensive) reasons.push("it uses expensive generation");
     if (f.needsConfirmation) reasons.push("it needs your confirmation");
   }
-  if (a.costCategory === "expensive") reasons.push("it is expensive");
+  // A creation piece's cost category is the planner's guess, already covered by the world creation
+  // (live Dec 2026: the track piece was labelled "expensive", built, passed its drive and reach checks,
+  // then parked as a preview, holding the race round). Expensive generation (flags) still asks.
+  if (a.costCategory === "expensive" && !creation) reasons.push("it is expensive");
   return [...new Set(reasons)];
 }
 

@@ -88,10 +88,33 @@ export function templateParams(input: TemplateInput, view: WorldView, lastJobRoo
     if (o.deferSteps && input.target.startsWith("step:")) deferred = true;
     else {
       const r = ids(input.target);
-      params[tp.param] = tp.many ? r : r[0];
+      params[tp.param] = tp.many ? r : pickTarget(input.template, r, view);
     }
   }
+  if (input.template === "race" && typeof params["track"] === "string") {
+    // An explicit track ref can resolve to a sibling too (e.g. step:/tag: refs).
+    params["track"] = pickTarget("race", [params["track"] as string, ...(input.target ? ids(input.target) : [])], view);
+  }
   return { params, deferred };
+}
+
+/**
+ * The one entity a single-target template means among several a ref resolved to. A race wants the
+ * race-track root: live Dec 2026 the world-setup track piece tagged its karts `track` too, `tag:track`
+ * resolved to a kart first, the start grid went on the kart and racers started on foot.
+ */
+export function pickTarget(template: string, ids: readonly string[], view: WorldView): string | undefined {
+  if (template === "race") {
+    // The recipe root carries "race" + "track"; generateStructure adds the kind tag "race-track".
+    const isTrackEnt = (e: { tags: readonly string[] } | undefined) => !!e && (e.tags.includes("race-track") || (e.tags.includes("race") && e.tags.includes("track")));
+    const isTrack = (id: string) => isTrackEnt(view.state.entities[id]);
+    const hit = ids.find(isTrack);
+    if (hit) return hit;
+    // None of them is a track: the world's only race track, if there is exactly one.
+    const tracks = Object.values(view.state.entities).filter((e) => e.parent === null && !e.pending && isTrackEnt(e));
+    if (tracks.length === 1) return tracks[0]!.id;
+  }
+  return ids[0];
 }
 
 /** Expand a template input against `view` (throws `templateInvalid` with the SDK diagnostics). */
