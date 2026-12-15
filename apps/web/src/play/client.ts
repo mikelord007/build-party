@@ -643,7 +643,7 @@ export class GameplayClient {
 
   private canControl(): boolean {
     const s = this.state.get();
-    return mayControlRound(this.session.role.get(), this.myUserId, s.round.hostLocked, s.hostLock?.locked ? s.hostLock.holderId : null);
+    return mayControlRound(this.session.role.get(), this.myUserId, s.round.hostLocked, s.hostLock?.locked ? s.hostLock.holderId : null, s.hostLock?.open === true);
   }
 
   /** Who holds the host lock (server `round.hostLock`), null when unlocked or unknown. */

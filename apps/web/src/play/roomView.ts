@@ -122,12 +122,14 @@ export interface HostLockView {
   holderId: string | null;
   source: "rules" | "session";
   changedAt: number;
+  /** Published-game room: while unlocked, any player may run rounds. */
+  open: boolean;
 }
 
 export function readHostLock(v: unknown): HostLockView | null {
   const o = v as Rec | null | undefined;
   if (!o || typeof o !== "object" || typeof o["locked"] !== "boolean") return null;
-  return { locked: o["locked"] as boolean, holderId: typeof o["holderId"] === "string" ? (o["holderId"] as string) : null, source: o["source"] === "session" ? "session" : "rules", changedAt: num(o["changedAt"]) };
+  return { locked: o["locked"] as boolean, holderId: typeof o["holderId"] === "string" ? (o["holderId"] as string) : null, source: o["source"] === "session" ? "session" : "rules", changedAt: num(o["changedAt"]), open: o["open"] === true };
 }
 
 /** The round summary with the server's host-lock message applied (it wins over the summary flag). */
@@ -137,10 +139,12 @@ export function withHostLock(round: RoundView, lock: HostLockView | null): Round
 
 /**
  * May this user start / end / restart / return rounds? Locked: only the lock holder (the world
- * owner; by role when the holder is unknown). Unlocked: owners and builders.
+ * owner; by role when the holder is unknown). Unlocked: owners and builders, or in an `open` room
+ * (a published game) every player who is not a spectator.
  */
-export function mayControlRound(role: string, userId: string, locked: boolean, holderId: string | null): boolean {
+export function mayControlRound(role: string, userId: string, locked: boolean, holderId: string | null, open = false): boolean {
   if (locked) return holderId ? userId === holderId : role === "owner";
+  if (open) return role !== "spectator";
   return role === "owner" || role === "builder";
 }
 

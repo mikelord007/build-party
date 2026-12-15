@@ -89,6 +89,11 @@ export interface SessionOptions {
   spawnTemplate?: (prefab: string) => SpawnTemplate;
   /** Freeze player movement during the countdown (default true). */
   freezeOnCountdown?: boolean;
+  /**
+   * Any seated player (not spectators) may start / end rounds while the host lock is off. Used for
+   * rooms of a published game, where every visitor is a `player` and no builder is present.
+   */
+  openRounds?: boolean;
 }
 
 export interface SessionPlayer extends HostPlayer {
@@ -255,6 +260,7 @@ export class GameSession implements GameHost {
   private descCache = new Map<string, string[]>();
   private hasCollisionRules = false;
   private readonly freeze: boolean;
+  private readonly openRounds: boolean;
   /** Mean / p95 of {@link tick} cost is measured by callers; this counts instructions. */
   get lastInstructions(): number {
     return this.runtime.lastTickInstructions;
@@ -266,6 +272,7 @@ export class GameSession implements GameHost {
     this.state = opts.state;
     this.tickHz = opts.tickHz ?? 30;
     this.freeze = opts.freezeOnCountdown ?? true;
+    this.openRounds = opts.openRounds ?? false;
     const seed = (opts.seed ?? 1) >>> 0;
     this.round = new RoundEngine(opts.state.rules, this.tickHz, seed);
     this.runtime = new Runtime(
@@ -1559,11 +1566,15 @@ export class GameSession implements GameHost {
   // Rounds
   // =============================================================================================
 
-  /** May this player start / end rounds? Host lock = owner only; otherwise owner and builders. */
+  /**
+   * May this player start / end rounds? Host lock = owner only; otherwise owner and builders, or
+   * with {@link SessionOptions.openRounds} every player who is not a spectator.
+   */
   canControlRound(userId: string | null): boolean {
     if (userId === null) return true;
     const role = this.playersById.get(userId)?.role ?? "player";
     if (this.hostLocked) return role === "owner";
+    if (this.openRounds) return role !== "spectator";
     return role === "owner" || role === "builder";
   }
 

@@ -255,6 +255,8 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
       physics: this.physics,
       tickHz: cfg.tickHz,
       seed: seedFromString(options.roomKey),
+      // A published game has no builders in the room: let any player start the round.
+      openRounds: options.target === "release",
       loadBehaviour: async (ref) => {
         const disk = this.host?.service.disk ?? this.releaseDisk;
         if (!disk) return null;
@@ -713,11 +715,11 @@ export class WorldRoom extends Room<{ state: InstanceType<typeof RoomState> }> i
   }
 
   /** `round.hostLock` payload: lock state, its holder (the world owner while locked), source, last change. */
-  private hostLockMessage(): { locked: boolean; holderId: string | null; source: "rules" | "session"; changedAt: number } {
+  private hostLockMessage(): { locked: boolean; holderId: string | null; source: "rules" | "session"; changedAt: number; open: boolean } {
     const l = this.gameplay.hostLock();
     let holder = this.ownerId;
     if (!holder) for (const s of this.seats.values()) if (s.role === "owner" && !s.kicked) holder = s.userId;
-    return { locked: l.locked, holderId: l.locked ? holder : null, source: l.source, changedAt: Math.round(this.hostLockAt) };
+    return { locked: l.locked, holderId: l.locked ? holder : null, source: l.source, changedAt: Math.round(this.hostLockAt), open: this.opts.target === "release" };
   }
 
   private writeRound(r: RoundView): void {

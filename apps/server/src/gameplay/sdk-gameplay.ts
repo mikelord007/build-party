@@ -30,6 +30,8 @@ export interface SdkGameplayOptions {
   onError?: (err: unknown) => void;
   /** Info-level log sink (refused interactions and their reason). */
   log?: (msg: string, fields: Record<string, unknown>) => void;
+  /** Rooms of a published game: any player may start / end rounds while the host lock is off. */
+  openRounds?: boolean;
 }
 
 const MAX_EVENTS_PER_MESSAGE = 256;
@@ -60,7 +62,7 @@ export class SdkGameplay implements GameplayHost {
   constructor(private readonly o: SdkGameplayOptions) {
     this.lib = o.library ?? behaviourLibrary();
     this.state = o.state;
-    this.session = new GameSession({ physics: o.physics, state: o.state, resolve: this.lib.resolve, seed: o.seed >>> 0, tickHz: o.tickHz });
+    this.session = new GameSession({ physics: o.physics, state: o.state, resolve: this.lib.resolve, seed: o.seed >>> 0, tickHz: o.tickHz, openRounds: o.openRounds ?? false });
     // Initial values are delivered to joiners (sendJoinViews / the room); broadcast changes only.
     this.lastRulesRef = this.roundRules();
     this.lastRulesKey = JSON.stringify(this.lastRulesRef);

@@ -166,7 +166,8 @@ describe("room protocol additions", () => {
 
   it("host lock: the server message wins and only the holder may run rounds", () => {
     const lock = readHostLock({ locked: true, holderId: "owner1", source: "rules", changedAt: 5 })!;
-    expect(lock).toEqual({ locked: true, holderId: "owner1", source: "rules", changedAt: 5 });
+    expect(lock).toEqual({ locked: true, holderId: "owner1", source: "rules", changedAt: 5, open: false });
+    expect(readHostLock({ locked: false, holderId: null, source: "rules", changedAt: 5, open: true })!.open).toBe(true);
     expect(readHostLock({ nope: 1 })).toBeNull();
     expect(withHostLock(EMPTY_ROUND, lock).hostLocked).toBe(true);
     expect(withHostLock(EMPTY_ROUND, null)).toBe(EMPTY_ROUND);
@@ -176,6 +177,10 @@ describe("room protocol additions", () => {
     expect(mayControlRound("owner", "o", true, null)).toBe(true);
     expect(mayControlRound("builder", "b1", false, null)).toBe(true);
     expect(mayControlRound("player", "p1", false, null)).toBe(false);
+    // Open room (a published game): any player may run rounds while unlocked, never a spectator.
+    expect(mayControlRound("player", "p1", false, null, true)).toBe(true);
+    expect(mayControlRound("spectator", "s1", false, null, true)).toBe(false);
+    expect(mayControlRound("player", "p1", true, "owner1", true)).toBe(false);
   });
 
   it("the objective follows the active round's rules, not queued document rules", () => {

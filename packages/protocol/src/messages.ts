@@ -240,6 +240,8 @@ export const RoundHostLock = z.strictObject({
   source: z.enum(["rules", "session"]),
   /** Server epoch ms of the last lock change (room creation time when it never changed). */
   changedAt: EpochMs,
+  /** True in rooms of a published game: while unlocked, any player (not only builders) may run rounds. */
+  open: z.boolean().optional(),
 });
 export type RoundHostLock = z.infer<typeof RoundHostLock>;
 
