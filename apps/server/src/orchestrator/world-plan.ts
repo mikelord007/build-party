@@ -118,6 +118,25 @@ export function acceptedParams(kind: string, params: Record<string, unknown>): R
   return Object.fromEntries(Object.entries(params).filter(([k, v]) => recipeAcceptsParam(kind, k, v)));
 }
 
+/**
+ * Params as the recipe will take them: unchanged when they already parse; otherwise the keys the
+ * recipe rejects are dropped, if what remains parses (else unchanged, so the worker reports it).
+ */
+export function sanitizeRecipeParams(kind: string, params: Record<string, unknown>): Record<string, unknown> {
+  const def = getRecipeDefinition(kind);
+  if (!def) return params;
+  const ok = (p: Record<string, unknown>) => {
+    try {
+      return (def.params as z.ZodType).safeParse(p).success;
+    } catch {
+      return false;
+    }
+  };
+  if (ok(params)) return params;
+  const kept = acceptedParams(kind, params);
+  return ok(kept) ? kept : params;
+}
+
 /** Param keys of a recipe kind with small enum value lists, for the planner context ("flow:sheet|curtain"). */
 function recipeParamSummary(kind: string): string | null {
   const def = getRecipeDefinition(kind);
@@ -488,7 +507,11 @@ function repairStepArgs(tool: string, a: Record<string, unknown>, prefabs: reado
   const kindFix = (k: unknown) => closest(k, RECIPE_KINDS, RECIPE_SYNONYMS);
   if (tool === "generateStructure") {
     const kind = kindFix(a.kind);
-    return kind ? { ...a, kind } : null;
+    if (!kind) return null;
+    // Drop params the recipe rejects (live Dec 2026: race-track `size: "medium"` failed the track
+    // piece with recipeInvalid twice, and the game piece behind it); defaults fill the gap.
+    const params = asObj(a.params);
+    return params ? { ...a, kind, params: sanitizeRecipeParams(kind, params) } : { ...a, kind };
   }
   if (tool === "placePrefab") {
     const prefab = closest(a.prefab, prefabs, PREFAB_SYNONYMS);

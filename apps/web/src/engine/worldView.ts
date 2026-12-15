@@ -499,12 +499,28 @@ class WorldViewImpl {
     this.entities.setAll(live.entities);
     this.instances.setAll(live.instanceBatches);
     this.unsubWorld = this.opts.world.subscribe((e) => this.onWorldEvent(e));
+    // The server chooses the facing of a first appearance (rooms/spawn-facing.ts). Our seat row often
+    // lands after this load, so the camera started at yaw 0 and the first idle input sent 0 back,
+    // overwriting it (live: server 100 deg, client 0). The first seat snap turns the view to the
+    // server's facing, unless the person already turned the camera themselves.
+    let firstSnap = true;
+    let yaw0 = Number.NaN;
     this.unsubPlayers = this.opts.players.subscribe((e) => {
-      if (e.type === "teleport") this.cam.snapTo(this.opts.players.local(1).position);
+      if (e.type !== "teleport") return;
+      const pose = this.opts.players.local(1);
+      this.cam.snapTo(pose.position);
+      if (firstSnap) {
+        firstSnap = false;
+        if (this.cam.yaw === yaw0) {
+          this.cam.reset(pose.yawDeg, true);
+          this.facingYaw = null;
+        }
+      }
     });
     this.applyEnvironment(this.env, true);
     const pose = this.opts.players.local(1);
     this.cam.reset(pose.yawDeg, true);
+    yaw0 = this.cam.yaw;
     this.cam.snapTo(pose.position);
     // Wait for meshes (GLB parses are async) with honest progress, max 10 s.
     const total = Math.max(1, this.entities.pendingLoads);

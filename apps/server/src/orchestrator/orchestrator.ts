@@ -68,6 +68,7 @@ import { needsHighCostConfirmation, planCostEstimate, spendCapCrossed } from "./
 import { ACT_TOOL_DEFS, type ExecCtx, readTools, solidBoxesOf, type StepOutput } from "./tools.js";
 import { findSafeSpawn, obstaclesFromWorld } from "@buildparty/simulation";
 import { type StepAnchorInfo, WorldView } from "./world-view.js";
+import { sanitizeRecipeParams } from "./world-plan.js";
 import type { Workspaces } from "./workspace.js";
 
 // ---------------------------------------------------------------------------------------------
@@ -215,6 +216,29 @@ export function previewReasons(a: { kind: AgentJobKind; askedPreview: boolean; p
 }
 
 /** Retries kept for the person's own Retry when a world piece rebuilds itself after a conflict. */
+/**
+ * The plan's steps as they now run: earlier repairs' args replace the planned ones. Live Dec 2026 the
+ * repair model saw the planned track args (size "medium", already fixed by repair 1) and rebuilt the
+ * track from them, failing it with recipeInvalid again.
+ */
+export function stepsWithCurrentArgs(steps: readonly PlanStep[], currentArgs?: Readonly<Record<string, string>>): PlanStep[] {
+  return steps.map((s) => (currentArgs?.[s.id] ? { ...s, argsJson: currentArgs[s.id]! } : s));
+}
+
+/** generateStructure args with the params its recipe rejects dropped (a repair can reintroduce them). */
+export function sanitizeStepArgs(tool: string, argsJson: string): string {
+  if (tool !== "generateStructure") return argsJson;
+  try {
+    const a = JSON.parse(argsJson) as Record<string, unknown>;
+    const p = a?.params;
+    if (typeof a?.kind !== "string" || !p || typeof p !== "object" || Array.isArray(p)) return argsJson;
+    const params = sanitizeRecipeParams(a.kind, p as Record<string, unknown>);
+    return params === p ? argsJson : JSON.stringify({ ...a, params });
+  } catch {
+    return argsJson;
+  }
+}
+
 export const WORLD_PIECE_MAX_RETRIES = 4;
 
 /**
@@ -896,7 +920,7 @@ export class AgentOrchestrator {
         throw new JobFailure(te.code, te.message, te.retryable, te.details, r.id);
       }
       const t0 = Date.now();
-      const repair = await this.repairTurn(run, plan, step, cp.args[r.id] ?? step.argsJson, te, attempts, outputs);
+      const repair = await this.repairTurn(run, plan, step, cp.args[r.id] ?? step.argsJson, te, attempts, outputs, cp.args);
       cp.repairsUsed += 1;
       const outcome = repair.action === "retry" ? "pending" : repair.action === "abort" ? "failed" : "skipped";
       run.st.planMeta?.repairs.push({ stepId: r.id, code: te.code, action: repair.action, reason: repair.reason, ms: Date.now() - t0, target: byId.has(repair.stepId) ? repair.stepId : r.id, outcome });
@@ -909,9 +933,10 @@ export class AgentOrchestrator {
         continue;
       }
       const target = byId.has(repair.stepId) ? repair.stepId : r.id;
-      const parsed = parseArgs(byId.get(target)!.tool, repair.argsJson);
+      const repaired = sanitizeStepArgs(byId.get(target)!.tool, repair.argsJson);
+      const parsed = parseArgs(byId.get(target)!.tool, repaired);
       if (!parsed.ok) throw new JobFailure("repairInvalid", `The repair produced invalid arguments: ${parsed.error}`, true);
-      cp.args[target] = repair.argsJson;
+      cp.args[target] = repaired;
       if (target !== r.id) cp.attempts[target] = (cp.attempts[target] ?? 0) + 1;
       // Re-run the target and everything downstream of it.
       for (const id of [target, ...dependents(target)]) {
@@ -1074,7 +1099,7 @@ export class AgentOrchestrator {
    * steps; invalid ones go back to the model once, with the errors naming the allowed values, before
    * the job fails with repairInvalid.
    */
-  private async repairTurn(run: Run, plan: Plan, step: PlanStep, argsJson: string, err: ToolError, attempt: number, outputs?: ReadonlyMap<string, StepOutput>): Promise<Repair> {
+  private async repairTurn(run: Run, plan: Plan, step: PlanStep, argsJson: string, err: ToolError, attempt: number, outputs?: ReadonlyMap<string, StepOutput>, currentArgs?: Readonly<Record<string, string>>): Promise<Repair> {
     const ai = this.o.ai;
     if ("error" in ai) throw new JobFailure(err.code, err.message, err.retryable);
     const failed = { stepId: step.id, tool: step.tool, argsJson, error: { code: err.code, message: err.message, hint: err.hint ?? null, details: err.details ?? null } };
@@ -1097,7 +1122,7 @@ export class AgentOrchestrator {
         effort: mp.effort,
         ...(ai.provider.id === "fixture" ? { fixture: async () => fixtureRepair({ failed: step, argsJson, code: err.code, details: err.details, plan, attempt }) } : {}),
         system: REPAIR_SYSTEM,
-        context: `Plan:\n${JSON.stringify({ intent: plan.intent, steps: plan.steps, successConditions: plan.successConditions })}\n\nFailed step:\n${JSON.stringify(failed).slice(0, 6000)}`,
+        context: `Plan:\n${JSON.stringify({ intent: plan.intent, steps: stepsWithCurrentArgs(plan.steps, currentArgs), successConditions: plan.successConditions })}\n\nFailed step:\n${JSON.stringify(failed).slice(0, 6000)}`,
         messages,
         tools: readTools(() => view),
         allowedPermissions: ["read"],

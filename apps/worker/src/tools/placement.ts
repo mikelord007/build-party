@@ -226,6 +226,9 @@ export function resolvePlacement(
     if (e.type === "light" || e.type === "marker" || e.type === "spawn" || e.type === "trigger") continue;
     // The decoration layer (tag `decor`) spans the map; builds clear it instead of avoiding it.
     if (e.tags.includes("decor")) continue;
+    // A painted path is flat ground, and its box is the box of a long winding line: live Dec 2026 the
+    // world-setup sand path (90 x 153 m box) blocked "Build a castle here" three times. Builds may cover it.
+    if (e.type === "terrainFeature" && e.tags.includes("path")) continue;
     const wb = worldBounds(world.state, id);
     if (wb.max[0] > fx0 && wb.min[0] < fx1 && wb.max[2] > fz0 && wb.min[2] < fz1) {
       overlaps.push({ id, name: e.name });

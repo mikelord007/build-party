@@ -10,7 +10,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { parseActArgs } from "../src/orchestrator/plan.js";
-import { mayAutoRebuild, previewReasons, WORLD_PIECE_MAX_RETRIES } from "../src/orchestrator/orchestrator.js";
+import { mayAutoRebuild, previewReasons, sanitizeStepArgs, stepsWithCurrentArgs, WORLD_PIECE_MAX_RETRIES } from "../src/orchestrator/orchestrator.js";
+import { sanitizeRecipeParams } from "../src/orchestrator/world-plan.js";
+import type { PlanStep } from "../src/orchestrator/plan.js";
 import { blockedAngle, spawnFacingYaw, spawnYawFor } from "../src/rooms/spawn-facing.js";
 import { generateStarterWorld, seedFromId } from "../src/world/starter.js";
 import { generateTerrain, heightAt } from "@buildparty/simulation";
@@ -18,6 +20,43 @@ import type { WorldState } from "@buildparty/protocol";
 
 /** The exact step the model planned for the track piece in the live world. */
 const LIVE_TRACK_ARGS = '{"kind":"race-track","params":{"points":[[-40,-20],[0,-35],[40,-15],[35,25],[0,35],[-35,20]],"width":10,"checkpoints":5,"startSlots":8,"barriers":true,"theme":"tropical"},"place":{"at":"landmark:forest0"}}';
+
+/** Live run #2 (Dec 2026): the model planned `size: "medium"`; the recipe wants a number. */
+const LIVE_TRACK_ARGS_2 = '{"kind":"race-track","params":{"size":"medium","width":10,"checkpoints":5,"barriers":false,"startSlots":8,"theme":"tropical"},"place":{"at":"landmark:forest0"}}';
+
+describe("race track params the recipe rejects", () => {
+  it("the live args fail as planned, and pass once the rejected param is dropped", () => {
+    const params = JSON.parse(LIVE_TRACK_ARGS_2).params as Record<string, unknown>;
+    const fixed = sanitizeRecipeParams("race-track", params);
+    expect(fixed.size).toBeUndefined();
+    expect(fixed).toMatchObject({ width: 10, checkpoints: 5, barriers: false, startSlots: 8, theme: "tropical" });
+  });
+
+  it("valid params (points, theme) are left untouched", () => {
+    const params = JSON.parse(LIVE_TRACK_ARGS).params as Record<string, unknown>;
+    expect(sanitizeRecipeParams("race-track", params)).toBe(params);
+  });
+
+  it("a repair's generateStructure args are sanitised; other tools pass through", () => {
+    const out = JSON.parse(sanitizeStepArgs("generateStructure", LIVE_TRACK_ARGS_2));
+    expect(out.params.size).toBeUndefined();
+    expect(out.place).toEqual({ at: "landmark:forest0" });
+    expect(parseActArgs("generateStructure", JSON.stringify(out)).ok).toBe(true);
+    expect(sanitizeStepArgs("placePrefab", '{"x":1}')).toBe('{"x":1}');
+  });
+
+  it("the repair model sees the args earlier repairs set, not the planned ones", () => {
+    const steps = [
+      { id: "trk", tool: "generateStructure", label: "Track", argsJson: LIVE_TRACK_ARGS_2, dependsOn: [] },
+      { id: "rch", tool: "simulate", label: "Check", argsJson: "{}", dependsOn: ["trk"] },
+    ] as unknown as PlanStep[];
+    const repaired = '{"kind":"race-track","params":{"size":60}}';
+    const out = stepsWithCurrentArgs(steps, { trk: repaired });
+    expect(out[0]!.argsJson).toBe(repaired);
+    expect(out[1]!.argsJson).toBe("{}");
+    expect(stepsWithCurrentArgs(steps)).toEqual(steps);
+  });
+});
 
 describe("world-creation race track", () => {
   it("the live track step levels the ground (levelGround defaults on), which flags a large terrain edit", () => {
