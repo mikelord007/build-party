@@ -1,0 +1,52 @@
+{
+  "name": "build-party-demo-video",
+  "version": "1.0.0",
+  "description": "Build Party hackathon submission video (Remotion). Independent of the app workspace.",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.550",
+    "@remotion/fonts": "4.0.550",
+    "@remotion/media": "4.0.550",
+    "@remotion/transitions": "4.0.550",
+    "mediabunny": "1.66.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.550",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@remotion/eslint-config-flat": "4.0.550",
+    "@types/node": "^22.10.0",
+    "@types/react": "19.3.0",
+    "@types/web": "0.0.166",
+    "eslint": "10.15.0",
+    "prettier": "3.8.1",
+    "tsx": "^4.23.16",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "manifest": "node scripts/build-manifest.mjs",
+    "predev": "node scripts/build-manifest.mjs",
+    "dev": "remotion studio src/index.ts",
+    "prerender": "node scripts/build-manifest.mjs",
+    "render": "tsx scripts/render.ts",
+    "prepreview": "node scripts/build-manifest.mjs",
+    "preview": "remotion render src/index.ts BuildPartyDemo out/preview.mp4 --scale=0.4 --crf=32 --log=warn",
+    "preview:infra": "node scripts/build-manifest.mjs && remotion render src/index.ts Scene4-Infra out/preview-infra.mp4 --scale=0.5 --crf=26 --log=warn",
+    "preview:branch": "node scripts/build-manifest.mjs && remotion render src/index.ts Scene5-Branch out/preview-branch.mp4 --scale=0.5 --crf=26 --log=warn",
+    "check-assets": "node scripts/build-manifest.mjs && tsx scripts/check-assets.ts",
+    "stills": "node scripts/build-manifest.mjs && tsx scripts/render-stills.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src && tsc",
+    "music": "node scripts/render-music.mjs",
+    "sfx": "node scripts/generate-sfx.mjs",
+    "tts": "tsx scripts/generate-tts.ts"
+  },
+  "allowScripts": {
+    "esbuild": false
+  }
+}

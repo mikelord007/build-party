@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="bp-mono-title" color="#2B1A3F">
+  <title id="bp-mono-title">Build Party</title>
+  <desc>Single-colour Build Party symbol. It draws in currentColor: set the CSS color property to recolour it.</desc>
+  <g id="symbol-mono">
+    <g id="rock">
+      <polygon id="rock-solid" points="13.56,66.98 48,84.2 82.44,66.98 63,89.43 39,93.7" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-b">
+      <polygon id="piece-b-side" points="89,50.7 64.61,62.9 64.61,72.9 89,60.7" fill="currentColor" stroke="currentColor" stroke-width="0" stroke-linejoin="round"/>
+      <polygon id="piece-b-top" points="48,27 89,47.5 64.61,59.7 45.95,50.37 57.43,44.63 35.09,33.46" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+    </g>
+    <g id="piece-a">
+      <polygon id="piece-a-side-left" points="7,50.7 46.3,71.2 46.3,81.2 7,60.7" fill="currentColor" stroke="currentColor" stroke-width="0" stroke-linejoin="round"/>
+      <polygon id="piece-a-side-right" points="60.92,64.74 49.7,71.2 49.7,81.2 60.92,74.74" fill="currentColor" stroke="currentColor" stroke-width="0" stroke-linejoin="round"/>
+      <polygon id="piece-a-top" points="31.4,35.3 50.05,44.63 38.57,50.37 60.92,61.54 48,68 7,47.5" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+    </g>
+    <g id="pennant">
+      <rect id="pennant-pole" x="53.18" y="9.61" width="4.4" height="27" rx="2.2" fill="currentColor"/>
+      <polygon id="pennant-flag" points="59.08,10.11 80.08,18.11 59.08,26.11" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

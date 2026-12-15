@@ -1,0 +1,13 @@
+node_modules
+out
+.DS_Store
+.env
+# Recordings and generated audio stay local (large / regenerable). Keep the folder markers.
+public/recordings/*
+!public/recordings/.gitkeep
+public/voiceover/*.mp3
+public/voiceover/*.wav
+public/music/*.wav
+public/music/*.mp3
+# Regenerated before every dev/render/preview
+src/generated/manifest.json
