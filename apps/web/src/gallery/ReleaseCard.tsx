@@ -52,11 +52,11 @@ export function ReleaseCard<C extends GalleryCardDto & Partial<Pick<GalleryCardE
         )}
         <div className="gcard__actions">
           <Button variant="primary" size="sm" aria-label={`Play ${card.title}`} onClick={() => navigate(href)} data-testid="gallery-play">
-            Play
+            <Icon.Play size={15} fill="currentColor" /> Play
           </Button>
           {card.remixAllowed && (
             <Button size="sm" aria-label={`Remix ${card.title}`} onClick={() => onRemix(card)} data-testid="gallery-remix">
-              Remix
+              <Icon.Block size={16} /> Remix
             </Button>
           )}
         </div>

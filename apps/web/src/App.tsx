@@ -1,6 +1,7 @@
 /**
  * Routes. The 3D engine (playcanvas) is only reachable through lazy imports, so Home stays light.
  *   /                Home
+ *   /privacy, /safety  Guest information
  *   /sandbox         Offline single-player sandbox (internal dev route; join card first)
  *   /w/:id           A shared world on the server (live room)
  *   /play/:releaseId A published game: card, Play (release room, player role), Remix, family tree
@@ -12,6 +13,7 @@ import { Component, type ReactNode, Suspense, lazy, useEffect } from "react";
 import { match, useLocation } from "./lib/router";
 import { Announcer } from "./lib/announcer";
 import { Toaster } from "./ui/primitives";
+import { InfoPage } from "./routes/InfoPage";
 import { Home } from "./routes/Home";
 import { NotFound } from "./routes/NotFound";
 
@@ -47,7 +49,9 @@ class Boundary extends Component<{ children: ReactNode }, { error: Error | null 
 
 function useTitle(path: string) {
   useEffect(() => {
-    document.title = path === "/" ? "Build Party" : path.startsWith("/dev") ? "Components · Build Party" : "Build Party";
+    document.title = path === "/privacy" ? "Privacy · Build Party"
+      : path === "/safety" ? "Safety · Build Party"
+      : path.startsWith("/dev") ? "Components · Build Party" : "Build Party";
   }, [path]);
 }
 
@@ -57,6 +61,7 @@ export function App() {
   let page: ReactNode;
   let m: Record<string, string> | null;
   if (path === "/") page = <Home />;
+  else if (path === "/privacy" || path === "/safety") page = <InfoPage path={path} />;
   else if (path === "/sandbox") page = <SandboxRoute />;
   else if ((m = match("/w/:id", path))) page = <WorldEntry worldId={m.id!} />;
   else if ((m = match("/play/:releaseId", path))) page = <PlayRoute key={m.releaseId} releaseId={m.releaseId!} />;
