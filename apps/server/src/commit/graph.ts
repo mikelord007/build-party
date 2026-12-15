@@ -6,6 +6,7 @@
  * Blobs a world state references (audited against what the room loads at runtime):
  *  - `entity.assets.model`            model / animation blob   (client renders it)
  *  - `entity.assets.recipe`           procgen recipe document   (client / worker regenerate it)
+ *  - `entity.assets.instancing.instances` instance list of a batch (client draws the instances)
  *  - `entity.behaviours[].ref`        behaviour document        (`SdkGameplay` loads it, kind `behaviour`)
  *  - `collision.shape.heights`        heightfield patch         (kind `terrain`)
  *  - `collision.shape.mesh`           BPCM collision mesh       (`CollisionMeshCache`, kind `collision`)
@@ -18,7 +19,7 @@ import { BUILTIN_NAMES, builtinDescriptor, builtinRef } from "@buildparty/game-s
 import { canonicalJson, type Entity, type RevisionManifest, utf8Encode, type WorldState } from "@buildparty/protocol";
 import { loadWorldState } from "../world/codec.js";
 
-export type RefField = "assets.model" | "assets.recipe" | "behaviours" | "collision.heights" | "collision.mesh" | "terrain.baked";
+export type RefField = "assets.model" | "assets.recipe" | "assets.instances" | "behaviours" | "collision.heights" | "collision.mesh" | "terrain.baked";
 
 export interface StateRef {
   hash: string;
@@ -34,6 +35,8 @@ export function entityBlobRefs(e: Entity): StateRef[] {
   const out: StateRef[] = [];
   if (e.assets.model) out.push({ hash: e.assets.model, kinds: ["model", "animation"], field: "assets.model", entityId: e.id });
   if (e.assets.recipe) out.push({ hash: e.assets.recipe, kinds: ["recipe"], field: "assets.recipe", entityId: e.id });
+  // Instance list of an instancing batch (scatter / decoration layer), an `instance-batch` JSON doc.
+  if (e.assets.instancing?.instances) out.push({ hash: e.assets.instancing.instances, kinds: ["object"], field: "assets.instances", entityId: e.id });
   for (const b of e.behaviours) out.push({ hash: b.ref, kinds: ["behaviour"], field: "behaviours", entityId: e.id });
   const s = e.collision.shape;
   if (s.kind === "heightfieldPatch") out.push({ hash: s.heights, kinds: ["terrain"], field: "collision.heights", entityId: e.id });

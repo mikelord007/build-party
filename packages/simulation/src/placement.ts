@@ -347,7 +347,9 @@ export function obstaclesFromWorld(state: WorldState, exclude: readonly string[]
     .sort()
     .filter((id) => {
       const e = state.entities[id] as Entity;
-      return !skip.has(id) && e.collision.mode === "solid" && e.collision.shape.kind !== "none";
+      // Decoration batches (map-wide forests / rock fields, tag `decor`) are not obstacles: their
+      // bounds cover the whole map and building over them clears the instances underneath instead.
+      return !skip.has(id) && e.collision.mode === "solid" && e.collision.shape.kind !== "none" && !e.tags.includes("decor");
     })
     .map((id) => ({ id, bounds: worldBounds(state, id) }));
 }

@@ -640,6 +640,12 @@ export class PhysicsWorld {
           for (let k = 0; k < v.length; k++) v[k] = (data.vertices[k] as number) * (s[k % 3] as number);
           desc = R.ColliderDesc.trimesh(v, new Uint32Array(data.indices), R.TriMeshFlags.FIX_INTERNAL_EDGES);
           centre = [0, 0, 0];
+        } else if (e.tags.includes("decor")) {
+          // A decoration layer's trunks / boulders span the whole map: never a stand-in box while
+          // the mesh loads (it would swallow everyone standing anywhere in the layer).
+          desc = R.ColliderDesc.ball(0.001).setTranslation(0, -1e4, 0);
+          centre = [0, -1e4, 0];
+          pending = true;
         } else {
           desc = boxDesc(bh);
           pending = true;

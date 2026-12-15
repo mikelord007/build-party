@@ -43,6 +43,7 @@ import { doneLine, jobErrorFor, previewLine, stripIdsAndCoords, uniqueLines } fr
 import { fixturePlanner, fixtureRepair } from "./fixture-planner.js";
 import { ACT_TOOLS, parseActArgs, Plan, type PlanStep, Repair, repairSchemaFor, STEP_ID_RE } from "./plan.js";
 import { ensureDrivableVehicles } from "./vehicles.js";
+import { SCENERY_ROOT, sceneryYield } from "./decorate.js";
 import {
   addThreadMessage,
   type AgentJobState,
@@ -893,6 +894,8 @@ export class AgentOrchestrator {
       lastJob: lastJob?.result ? { jobId: lastJob.jobId, roots: lastJob.result.roots, inverse: lastJob.result.inverse as Change[] } : null,
       referenceImage: run.st.options.referenceImage ?? null,
       detailedModels: run.st.options.detailedModels === true,
+      live: () => host.service.state,
+      liveRevision: () => host.service.head.revision,
       progress: (f, label) => {
         const now = Date.now();
         const lbl = label ? label.slice(0, 120) : null;
@@ -1216,9 +1219,49 @@ export class AgentOrchestrator {
       items = this.stepProposals(run, "live");
     }
     const r = await this.submit(run, items, "commit", extra);
+    await this.yieldScenery(run).catch((err) => this.o.logger.warn("scenery yield failed", { jobId: job.jobId, err: String(err) }));
     const prior = run.st.preview?.operationIds ?? [];
     await this.ev(run, { type: "committed", fence: job.fence, revision: r.revision ?? run.host!.service.head.revision, operationIds: [...prior, ...r.operationIds].slice(0, 200) });
     await this.finish(run, r.revision);
+  }
+
+  /**
+   * New builds clear the decoration layer under them: one small follow-up proposal computed on the
+   * live world right after the job's own commit (retried on a concurrent scenery edit). Its inverse
+   * joins the first build step's, so undoing the build brings the trees back.
+   */
+  private async yieldScenery(run: Run): Promise<void> {
+    const job = run.job;
+    const host = run.host!;
+    const outs = Object.values(run.st.checkpoint.steps ?? {}).map((c) => c.output);
+    const builds = outs.filter((o) => o.tool !== "decorate" && (o.adds.length > 0 || o.prefabAdds.length > 0));
+    const roots = [...new Set(builds.flatMap((o) => o.rootIds))];
+    if (roots.length === 0 || !host.service.state.entities[SCENERY_ROOT]) return;
+    for (let tries = 0; tries < 4; tries++) {
+      const w = await sceneryYield(host.service.disk, host.service.state, roots);
+      if (!w || w.changes.length + w.adds.length === 0) return;
+      const p = {
+        schemaVersion: 1,
+        operationId: opIdFor(job.jobId, "scenery", `yield-${tries}`),
+        worldId: job.worldId,
+        branchId: job.branchId,
+        baseRevision: host.service.head.revision,
+        label: "Cleared the scenery under the new build",
+        jobId: job.jobId,
+        groupId: run.st.groupId,
+        reads: w.reads,
+        changes: [...w.adds.map((e) => ({ op: "add", entity: e }) as Change), ...w.changes],
+        actor: { userId: job.creatorId, role: run.role, via: "agent", jobId: job.jobId },
+      } as AttributedProposal;
+      const [res] = (await this.o.services.bus.submitProposals(job.worldId, job.branchId, [p], w.assets.map((a) => ({ kind: a.kind, bytes: a.bytes, expectedHash: a.hash })))) as OpResult[];
+      if (res?.status === "committed" || res?.status === "duplicate") {
+        builds[0]!.inverse.push(...w.inverse);
+        await patchAgentState(this.o.db, job.jobId, { checkpoint: run.st.checkpoint }, job.fence).catch(() => undefined);
+        return;
+      }
+      if (res?.status === "rateLimited") await sleep(Math.max(50, res.retryAfterMs), run.ctl.signal);
+      else if (res?.status !== "conflict") return;
+    }
   }
 
   /**
@@ -1339,7 +1382,7 @@ export class AgentOrchestrator {
     if (bounds) {
       const mine = new Set(Object.values(state.entities).filter((e) => e.author?.jobId === run.job.jobId).map((e) => e.id));
       for (const e of Object.values(state.entities)) {
-        if (e.parent !== null || mine.has(e.id) || e.pending) continue;
+        if (e.parent !== null || mine.has(e.id) || e.pending || e.tags.includes("decor")) continue;
         if (overlaps(worldBounds(state, e.id), bounds)) return null;
       }
     }

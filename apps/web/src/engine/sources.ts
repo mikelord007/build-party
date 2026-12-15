@@ -44,6 +44,14 @@ export interface InstanceBatch {
   readonly tints?: Uint8Array;
   /** Entity id the batch's mesh belongs to (procgen scatter batch entity), passed to the MeshProvider. */
   readonly entityId?: string;
+  /** Per-instance RGB tint multipliers as floats (1 = none; may exceed 1). Takes precedence over `tints`. */
+  readonly tintsF?: Float32Array;
+  /** Instances are not hover / click targets (scenery). Default true. */
+  readonly pickable?: boolean;
+  /** Not drawn beyond this camera distance (m); null / absent = always (LODs only). */
+  readonly cullDistance?: number | null;
+  /** Spatial tile size for culling (m); default 96. */
+  readonly tileSize?: number;
 }
 
 export interface WorldSnapshot {
@@ -252,6 +260,11 @@ export interface MeshRequest {
   bounds: AABB;
   material: Material;
   tags: readonly string[];
+  /**
+   * The instanced renderer asks for the prototype mesh of an instancing batch. Without it, an entity
+   * carrying `assets.instancing` draws nothing itself (its instances are drawn by InstanceView).
+   */
+  instancePrototype?: boolean;
 }
 
 /** Procedural clips of an asset, evaluated on the client (procgen `AnimationClip` shape). */

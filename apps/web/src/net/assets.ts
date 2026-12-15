@@ -159,6 +159,17 @@ export class AssetLoader {
     await Promise.all(jobs);
   }
 
+  /** A JSON document blob (instance documents of instanced batches); null when it cannot be fetched. */
+  async fetchJson(hash: string, revision?: number): Promise<unknown> {
+    const b = await this.once(hash, ["snapshot", "other"], revision);
+    if (!b || this.disposed) return null;
+    try {
+      return JSON.parse(new TextDecoder().decode(b)) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     this.inflight.clear();

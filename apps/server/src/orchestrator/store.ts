@@ -282,7 +282,9 @@ export async function appendMemory(q: Queryable, a: { userId: string; worldId: s
 /**
  * Lease the next runnable agent job: queued jobs, or planning / committing jobs marked resumable
  * (clarification answered, preview accepted). One builder's jobs in one world run one at a time
- * (their workspace is serial); different builders run independently, bounded per world. Claims are
+ * (their workspace is serial); different builders run independently, bounded per world. World-creation
+ * pieces are the exception: they plan (model calls) concurrently and only their worker tool runs queue
+ * in the shared workspace (Workspaces.runTool is serial per builder); commits rebase. Claims are
  * serialised with a transaction-scoped advisory lock so two orchestrators never break those rules.
  */
 export async function claimAgentJob(db: Db, a: { workerId: string; ttlMs: number; perWorld: number }): Promise<LeasedJob | null> {
@@ -295,9 +297,11 @@ export async function claimAgentJob(db: Db, a: { workerId: string; ttlMs: number
          SELECT j.job_id FROM jobs j JOIN agent_job_state s ON s.job_id = j.job_id
          WHERE (j.lease_worker_id IS NULL OR j.lease_expires_at <= now())
            AND (j.status = 'queued' OR (j.status IN ('planning', 'committing') AND s.resumable))
-           AND NOT EXISTS (
-             SELECT 1 FROM jobs o WHERE o.creator_id = j.creator_id AND o.world_id = j.world_id AND o.branch_id = j.branch_id
-               AND o.job_id <> j.job_id AND o.lease_worker_id IS NOT NULL AND o.lease_expires_at > now())
+           AND (s.kind = 'world_piece' OR NOT EXISTS (
+             SELECT 1 FROM jobs o JOIN agent_job_state os ON os.job_id = o.job_id
+             WHERE o.creator_id = j.creator_id AND o.world_id = j.world_id AND o.branch_id = j.branch_id
+               AND o.job_id <> j.job_id AND o.lease_worker_id IS NOT NULL AND o.lease_expires_at > now()
+               AND os.kind <> 'world_piece'))
            AND (SELECT count(*) FROM jobs w WHERE w.world_id = j.world_id AND w.lease_worker_id IS NOT NULL AND w.lease_expires_at > now()) < $3
          ORDER BY j.created_at, j.job_id
          FOR UPDATE OF j SKIP LOCKED LIMIT 1)

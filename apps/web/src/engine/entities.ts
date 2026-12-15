@@ -5,6 +5,7 @@
  * Visibility: the `hidden` tag (or opacity 0) hides an entity. Ghost style is used for previews
  * (spec 10.7: 55% opacity, dashed outline drawn by the overlay layer).
  */
+import { enableFlow, flowKindOf } from "./flow";
 import { type Entity, type Material, isPendingEntity } from "@buildparty/protocol";
 import { rayAABB } from "@buildparty/simulation";
 import { pc, Resources, createMesh, type MaterialSpec } from "./pc";
@@ -472,7 +473,15 @@ export class EntityView {
           const src = (holder.__bpSource ??= mi.material as pc.Material) as pc.StandardMaterial;
           const d = src.diffuse ?? new pc.Color(1, 1, 1);
           const shiny = (src.gloss ?? 0) > 0.55 || (src.metalness ?? 0) > 0.5;
-          mi.material = this.res.material(this.specFor(rec, { colour: rgbToHex([d.r, d.g, d.b]), vertexColour: Boolean(hasColour), vertexColourLinear: true, finish: shiny ? "shiny" : "matte" }));
+          const flow = flowKindOf(src.name);
+          const spec = this.specFor(rec, { colour: rgbToHex([d.r, d.g, d.b]), vertexColour: Boolean(hasColour), vertexColourLinear: true, finish: shiny ? "shiny" : "matte" });
+          if (flow && spec.variant !== "ghost") {
+            spec.variant = `flow-${flow}`;
+            if ((src.opacity ?? 1) < 1) Object.assign(spec, { opacity: Math.min(spec.opacity ?? 1, src.opacity), depthWrite: false });
+          }
+          const m = this.res.material(spec);
+          if (flow && spec.variant === `flow-${flow}`) enableFlow(m, flow);
+          mi.material = m;
         } else if (hasColour) mi.material = this.res.material(this.specFor(rec, { colour: "#FFFFFF", vertexColour: true }));
       }
     }
@@ -516,6 +525,13 @@ export class EntityView {
     if (part.opacity !== undefined && part.opacity < 1) {
       spec.opacity = Math.min(spec.opacity ?? 1, part.opacity * (spec.opacity ?? 1));
       spec.depthWrite = false;
+    }
+    const flow = flowKindOf(part.name);
+    if (flow && spec.variant !== "ghost") {
+      spec.variant = `flow-${flow}`;
+      const m = this.res.material(spec);
+      enableFlow(m, flow);
+      return m;
     }
     return this.res.material(spec);
   }

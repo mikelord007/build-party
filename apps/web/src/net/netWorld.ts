@@ -23,7 +23,8 @@ import {
   createOperationLog,
   getEntityPath,
 } from "@buildparty/protocol";
-import type { EditResult, EditSink, UndoState, WorldEvent, WorldSnapshot, WorldSource } from "../engine/sources";
+import type { EditResult, EditSink, InstanceBatch, UndoState, WorldEvent, WorldSnapshot, WorldSource } from "../engine/sources";
+import { instanceBatchFromDoc } from "./instanceDocs";
 import { createStore, type Store } from "../lib/store";
 import type { AssetLoader } from "./assets";
 import { ReplayError, applyCommitted, terrainDirty } from "./replay";
@@ -102,6 +103,9 @@ export class NetWorld implements WorldSource, EditSink {
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
   private readonly loading = new Set<string>();
+  /** Instanced batches drawn from instance documents (entity id -> batch), and what each was built from. */
+  private readonly batches = new Map<string, InstanceBatch>();
+  private readonly batchSig = new Map<string, string>();
   /** Applied operations in order since join (history panel, activity feed). */
   readonly history: AppliedOperation[] = [];
   readonly conflicts: Store<ConflictCard[]> = createStore<ConflictCard[]>([]);
@@ -201,6 +205,43 @@ export class NetWorld implements WorldSource, EditSink {
     this.markSaved(s.state.revision);
     if (first) for (const w of this.snapshotWaiters.splice(0)) w();
     this.drainAhead();
+    this.syncInstances();
+  }
+
+  /**
+   * Keep the instanced batches in step with the instancing entities (forests, scenery): fetch each
+   * batch's instance document and prototype model, then hand InstanceView a typed batch. The batch
+   * entity itself draws nothing.
+   */
+  private syncInstances(): void {
+    if (!this.state) return;
+    const live = new Set<string>();
+    for (const e of Object.values(this.state.entities)) {
+      const inst = e.assets.instancing;
+      if (!inst?.instances || !e.assets.model || e.pending) continue;
+      live.add(e.id);
+      const sig = `${inst.instances}|${e.assets.model}|${e.tags.join(",")}`;
+      if (this.batchSig.get(e.id) === sig) continue;
+      this.batchSig.set(e.id, sig);
+      void this.loadBatch(e, inst.instances, sig);
+    }
+    for (const id of [...this.batchSig.keys()]) {
+      if (live.has(id)) continue;
+      this.batchSig.delete(id);
+      if (this.batches.delete(id)) this.emit({ type: "instances.remove", batchId: id });
+    }
+  }
+
+  private async loadBatch(e: Entity, instances: string, sig: string): Promise<void> {
+    const [doc] = await Promise.all([this.deps.assets.fetchJson(instances), this.deps.assets.preload([e])]);
+    if (this.disposed || this.batchSig.get(e.id) !== sig) return;
+    const batch = doc ? instanceBatchFromDoc(e, doc) : null;
+    if (!batch) {
+      this.batchSig.delete(e.id); // allow a retry on the next change
+      return;
+    }
+    this.batches.set(e.id, batch);
+    this.emit({ type: "instances.set", batch });
   }
 
   private emitDiff(prev: WorldState, next: WorldState): void {
@@ -259,6 +300,7 @@ export class NetWorld implements WorldSource, EditSink {
     // Link part-tree GLBs before the renderer sees the parts (no placeholder flash).
     this.deps.assets.link(changed);
     this.emitRecords(prev, op);
+    this.syncInstances();
     this.emit({ type: "revision", revision: next.revision });
     this.markSaved(next.revision);
     this.settle(op);
@@ -419,7 +461,7 @@ export class NetWorld implements WorldSource, EditSink {
 
   snapshot(): WorldSnapshot {
     const s = this.worldState;
-    return { worldId: s.worldId, branchId: s.branchId, revision: s.revision, terrain: { descriptor: s.terrain.descriptor, edits: s.terrain.edits }, environment: s.environment, entities: Object.values(s.entities), instanceBatches: [] };
+    return { worldId: s.worldId, branchId: s.branchId, revision: s.revision, terrain: { descriptor: s.terrain.descriptor, edits: s.terrain.edits }, environment: s.environment, entities: Object.values(s.entities), instanceBatches: [...this.batches.values()] };
   }
 
   subscribe(listener: (event: WorldEvent) => void): () => void {

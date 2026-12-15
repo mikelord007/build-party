@@ -6,7 +6,7 @@
  * step runs, and invalid arguments are a machine-readable error the repair turn sees.
  */
 import { TEMPLATE_IDS, templateCatalogueText, vocabularyText } from "@buildparty/game-sdk";
-import { SHAPE_KINDS, SHAPE_MATERIALS, SHAPES_LIMITS, ShapePart, ShapesParams } from "@buildparty/procgen";
+import { DECOR_BIOMES, DECOR_SPECIES, DECOR_ZONES, DecorSpeciesSchema, SHAPE_KINDS, SHAPE_MATERIALS, SHAPES_LIMITS, ShapePart, ShapesParams } from "@buildparty/procgen";
 import { WORLD_THEMES } from "@buildparty/protocol";
 import { z } from "zod";
 
@@ -28,6 +28,7 @@ export const ACT_TOOLS = [
   "proposeChanges",
   "requestAlternatives",
   "retheme",
+  "decorate",
 ] as const;
 export type ActTool = (typeof ACT_TOOLS)[number];
 
@@ -260,6 +261,17 @@ export const ActArgs = {
     target: z.string().min(1).max(120).default("all").describe('"all" (default) or a target ref (selected, tag:<tag>, entity:<id>, lastJob)'),
     environment: z.boolean().default(true).describe("also re-colour sky, fog and water for the theme"),
   }),
+  decorate: z.strictObject({
+    mode: z.enum(["fill", "clear"]).default("fill"),
+    biome: z.enum(["auto", ...DECOR_BIOMES]).default("auto"),
+    around: PlaceRef.optional().describe("centre of the area; omit for the whole island"),
+    radius: z.number().min(5).max(300).default(60),
+    zones: z.array(z.enum(DECOR_ZONES)).max(8).default([]),
+    as: z.enum(DECOR_ZONES).optional().describe("treat the whole area as this zone (meadow, forest...)"),
+    density: z.enum(["sparse", "normal", "lush"]).default("normal"),
+    species: z.array(DecorSpeciesSchema).max(8).default([]),
+    categories: z.array(z.enum(["tree", "bush", "ground", "rock", "log", "special", "landmark"])).max(7).default([]),
+  }),
 } as const satisfies Record<ActTool, z.ZodType>;
 
 export type ActArgsOf<T extends ActTool> = z.output<(typeof ActArgs)[T]>;
@@ -353,6 +365,9 @@ Act tools (use ONLY inside plan steps; their argsJson is validated server-side):
 - proposeChanges {changesJson}  Raw protocol changes (advanced).
 - requestAlternatives {count?, reason?}  Variants are not generated yet; returns a typed "not available".
 - retheme {theme:${WORLD_THEMES.map((t) => `"${t}"`).join("|")}, target?="all", environment?=true}  Alternate world: rebuilds the themed variant of existing structures, prefabs and trees IN PLACE (same positions, footprints, behaviours and rules; sci-fi trees become antennae, underwater ones kelp/coral) and re-colours sky, fog and water. One undoable change. "make this world sci-fi" / "underwater version" = one retheme step.
+- decorate {mode?:"fill"|"clear", biome?:"auto"|${DECOR_BIOMES.join("|")}, around?:place ref (omit = whole island), radius?=60, zones?:[${DECOR_ZONES.join("|")}], as?:zone, density?:"sparse"|"normal"|"lush", species?:[...], categories?:[tree|bush|ground|rock|log|special|landmark]}
+  The world's scenery layer: biome-aware instanced trees, bushes, flowers, rocks, logs and small landmarks, placed in a second, kept clear of buildings, paths, entrances, tracks, water and spawn; buildings placed later clear what is under them automatically. Use it (not scatterInstances) for natural decoration. fill without species re-decorates the area in the biome's own mix; fill with species ADDS those species; as:"meadow"/"forest" makes the area that kind of place; clear removes scenery (filter with species/categories). Examples: "fill this valley with a pine forest" = {around:"hit", radius:70, as:"forest", species:["pine","tall-pine"]}; "add rocks along the shore" = {zones:["beach","lakeshore"], species:["rock","boulder"]}; "make the island feel lush" = {density:"lush"}; "clear the trees here" = {mode:"clear", around:"hit", radius:30, categories:["tree"]}; "make this area a meadow" = {around:"hit", radius:50, as:"meadow"} after a clear of its trees.
+  Species: ${DECOR_SPECIES.join(", ")}.
 Place refs: hit (the point the player aimed at when they asked, frozen), selection, player, landmark:<hilltop|lakeCentre|villageSite|spawn|forest0|beach0>, entity:<id>[#anchor], tag:<tag>[#anchor], step:<stepId>[#anchor], xz:<x>,<z>.
 Gameplay placement (chests, checkpoints, tracks) must be validated: add simulate {test:"reachability", include:[the placing step], from:"landmark:spawn"}; a race track also gets simulate {test:"trackDriveable", subject:<track step>} (a kart laps it through the checkpoints).
 `.trim();

@@ -1014,6 +1014,15 @@ function classifyChange(cc: ConflictCtx, i: number, c: Change, ctx: Ctx): Change
   }
 }
 
+/**
+ * A decoration-layer entity (world scenery: instanced trees, rocks, flowers... tagged `decor`).
+ * Decoration yields to everything else: it never makes a spatial conflict, never blocks placement,
+ * and builds clear the decoration under their footprint.
+ */
+export function isDecorEntity(e: Pick<Entity, "tags">): boolean {
+  return e.tags.includes("decor");
+}
+
 function terrainStamp(r: TerrainEditRecord): EditStamp {
   return r.author.jobId !== undefined
     ? { revision: r.revision, operationId: r.operationId, userId: r.author.userId, via: r.author.via, jobId: r.author.jobId }
@@ -1030,6 +1039,9 @@ function classifyReads(cc: ConflictCtx, state: WorldState): ReadAssessment[] {
       const occupants = Object.keys(state.entities)
         .filter((id) => {
           const e = state.entities[id] as Entity;
+          // Decoration layers (map-wide scenery batches) never occupy a region: builds win over
+          // scenery, and the scenery under a new build is cleared instead (see isDecorEntity).
+          if (isDecorEntity(e)) return false;
           const changed =
             (e.createdAt > cc.base && intervening(cc, e.lastEdits.meta)) ||
             intervening(cc, e.lastEdits.transform) ||

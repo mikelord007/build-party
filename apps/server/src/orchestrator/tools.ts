@@ -43,6 +43,7 @@ import { type StepAnchorInfo, WorldView, aabbUnion } from "./world-view.js";
 import type { Workspaces } from "./workspace.js";
 import { alternativesFor } from "../alternatives/registry.js"; // --- branching/alternatives
 import { rethemeExec } from "./retheme.js";
+import { decorateExec } from "./decorate.js";
 
 type V3 = [number, number, number];
 type Box = { min: V3; max: V3 };
@@ -107,6 +108,9 @@ export interface ExecCtx {
   /** The player's "Detailed 3D models" Settings switch (only matters for ASSET_PROVIDER=livepeer). */
   detailedModels?: boolean;
   progress(fraction: number, label: string | null): void;
+  /** The branch's live head state / revision (decoration edits read the latest world, not the pinned one). */
+  live?: () => WorldState;
+  liveRevision?: () => number;
   /**
    * The step resolved where its build will land (before the worker runs): ground position and an
    * estimated placeholder box (half extents on x / z, height above the ground point).
@@ -441,7 +445,15 @@ const scatterInstances: Exec<"scatterInstances"> = async (a, ctx) => {
   const doc = await readEntities(ctx.disk, res.entities.sha256);
   const variant = String(a.prototypes[0]?.params["variant"] ?? a.prototypes[0]?.kind ?? "item");
   const out = emptyOutput("scatterInstances", a.prototypes[0]?.kind === "plant" ? `Planting ${res.placed} ${variant} trees` : `Scattering ${res.placed} ${prettyKind(variant)}s`, ctx.head.revision);
-  out.adds = doc.entities;
+  // Link each batch entity to its instance document (the client draws the instances from it and the
+  // commit manifest lists it, so the asset gateway serves it). Without this link a networked client
+  // only had the batch's single prototype model, drawn at the origin / as a placeholder.
+  const instancesOf: Record<string, string> = Object.fromEntries(res.batches.map((b) => [b.batch, b.instances.sha256]));
+  out.adds = doc.entities.map((e) => {
+    const inst = e.assets.instancing;
+    const hash = inst ? instancesOf[inst.batch] : undefined;
+    return inst && hash && !inst.instances ? { ...e, assets: { ...e.assets, instancing: { ...inst, instances: hash as never } } } : e;
+  });
   out.rootIds = [doc.rootId];
   out.assets = files.map((f) => ({ hash: f.hash, kind: f.kind }));
   out.files = { entities: res.entities.sha256, ...Object.fromEntries(res.batches.map((b, i) => [`instances${i}`, b.instances.sha256])) };
@@ -1296,6 +1308,7 @@ export const ACT_TOOL_DEFS: { [K in ActTool]: ActToolDef<K> } = {
   proposeChanges: { name: "proposeChanges", permission: "propose", costly: false, args: ActArgs.proposeChanges, publicLabel: () => "Making changes", execute: proposeChanges },
   requestAlternatives: { name: "requestAlternatives", permission: "propose", costly: true, args: ActArgs.requestAlternatives, publicLabel: () => "Considering alternatives", execute: requestAlternatives },
   retheme: { name: "retheme", permission: "generate", costly: false, args: ActArgs.retheme, publicLabel: (a) => `Turning the world ${a.theme === "scifi" ? "sci-fi" : a.theme}`, execute: (a, ctx) => rethemeExec(a, ctx) },
+  decorate: { name: "decorate", permission: "generate", costly: false, args: ActArgs.decorate, publicLabel: (a) => (a.mode === "clear" ? "Clearing scenery" : a.species.length ? `Adding ${a.species.slice(0, 2).join(" and ").replace(/-/g, " ")}` : "Decorating the landscape"), execute: (a, ctx) => decorateExec(a, ctx) },
 };
 
 // ---------------------------------------------------------------------------------------------

@@ -104,6 +104,12 @@ export type Material = z.infer<typeof Material>;
 export const InstancingRef = z.strictObject({
   /** Instancing batch id; all members share one draw call. */
   batch: Id,
+  /**
+   * The batch's instance list (content hash of an `instance-batch` JSON document: per instance
+   * position, yaw, scale, tint). Clients fetch it and draw every instance from `assets.model` with
+   * hardware instancing; without it the batch cannot be drawn (older scatter batches).
+   */
+  instances: ContentHash.optional(),
 });
 export type InstancingRef = z.infer<typeof InstancingRef>;
 

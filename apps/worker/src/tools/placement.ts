@@ -224,6 +224,8 @@ export function resolvePlacement(
     const e = world.state.entities[id]!;
     if (e.parent !== null) continue;
     if (e.type === "light" || e.type === "marker" || e.type === "spawn" || e.type === "trigger") continue;
+    // The decoration layer (tag `decor`) spans the map; builds clear it instead of avoiding it.
+    if (e.tags.includes("decor")) continue;
     const wb = worldBounds(world.state, id);
     if (wb.max[0] > fx0 && wb.min[0] < fx1 && wb.max[2] > fz0 && wb.min[2] < fz1) {
       overlaps.push({ id, name: e.name });

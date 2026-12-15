@@ -16,6 +16,7 @@
  */
 import type { BuiltAsset, MeshData as PgMesh, MaterialDef } from "@buildparty/procgen";
 import type { AnimationSet, Finish, MeshData, MeshPart, MeshProvider, MeshRequest, ResolvedMesh, Vec3 } from "./sources";
+import { decodePrototypeGlb } from "./glbMesh";
 
 interface EntityRef {
   asset: BuiltAsset;
@@ -188,14 +189,18 @@ export class ProcgenMeshProvider implements MeshProvider {
   }
 
   keyFor(req: MeshRequest): string {
+    // An instancing batch entity draws nothing itself: InstanceView draws its instances. (Drawing its
+    // prototype model at the batch transform, or a bounds-sized placeholder, is what put a lone slab
+    // labelled "plant (5)" at the middle of networked worlds.)
+    if (req.assets.instancing && !req.instancePrototype) return `none:instanced:${req.entityId ?? req.name}`;
     const ref = this.store.lookup(req.entityId);
     if (ref) {
       const mk = this.meshKeyOf(ref);
       return mk ? `pg:${ref.asset.recipeHash}${ref.salt}:${mk}` : `pg-none:${ref.asset.recipeHash}${ref.salt}:${ref.key}`;
     }
-    if (req.assets.model && this.store.model(req.assets.model)) return `model:${req.assets.model}${isTreeRoot(req) ? "#tree" : ""}`;
-    // A part-tree root still downloading: nothing yet (its bounds box would cover the whole asset).
-    if (req.assets.model && isTreeRoot(req)) return `model-pending:${req.assets.model}#tree`;
+    if (req.assets.model && this.store.model(req.assets.model)) return req.instancePrototype ? `proto:${req.assets.model}` : `model:${req.assets.model}${isTreeRoot(req) ? "#tree" : ""}`;
+    // A model still downloading (or one that failed): nothing yet, never a bounds-sized stand-in.
+    if (req.assets.model) return `model-pending:${req.assets.model}${isTreeRoot(req) ? "#tree" : ""}`;
     const part = partOf(req);
     if (part) {
       const m = this.store.modelForRecipe(req.assets.recipe);
@@ -225,6 +230,7 @@ export class ProcgenMeshProvider implements MeshProvider {
 
   async resolve(req: MeshRequest): Promise<ResolvedMesh> {
     this.stats.resolved++;
+    if (req.assets.instancing && !req.instancePrototype) return { kind: "none", cacheKey: this.keyFor(req) };
     const ref = this.store.lookup(req.entityId);
     if (ref) {
       const cacheKey = this.keyFor(req);
@@ -246,6 +252,30 @@ export class ProcgenMeshProvider implements MeshProvider {
       return { kind: "mesh", cacheKey, data, ...(lods.length ? { lods } : {}), ...(animations ? { animations } : {}) };
     }
     const bytes = this.store.model(req.assets.model);
+    if (bytes && req.instancePrototype) {
+      // Instanced prototype from a model GLB (networked scenery / scatter batches): typed meshes.
+      const cacheKey = `proto:${req.assets.model}`;
+      try {
+        let data = this.converted.get(cacheKey);
+        const lods: { cacheKey: string; data: MeshData }[] = [];
+        if (!data) {
+          const d = decodePrototypeGlb(bytes);
+          data = d.data;
+          this.converted.set(cacheKey, data);
+          d.lods.forEach((l, i) => this.converted.set(`${cacheKey}#lod${i + 1}`, l));
+          this.stats.converted++;
+        }
+        for (let i = 1; i < 4; i++) {
+          const l = this.converted.get(`${cacheKey}#lod${i}`);
+          if (l) lods.push({ cacheKey: `${cacheKey}#lod${i}`, data: l });
+        }
+        return { kind: "mesh", cacheKey, data, ...(lods.length ? { lods } : {}) };
+      } catch (err) {
+        console.warn("instanced prototype could not be decoded", req.assets.model, err);
+        return { kind: "none", cacheKey };
+      }
+    }
+    if (req.assets.model && !bytes) return { kind: "none", cacheKey: this.keyFor(req) };
     if (bytes) return { kind: "glb", cacheKey: `model:${req.assets.model}`, bytes: bytes.slice(0), colourSpace: "linear", ...(isTreeRoot(req) ? { tree: true } : {}) };
     if (req.assets.model && isTreeRoot(req)) return { kind: "none", cacheKey: `model-pending:${req.assets.model}#tree` };
     const part = partOf(req);

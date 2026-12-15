@@ -3,6 +3,7 @@
  * React talks to it only through the returned `WorldView` API and its typed `events` emitter.
  * `dispose()` destroys every GPU resource, listener and the WebGL context (StrictMode-safe).
  */
+import { setFlowTime } from "./flow";
 import { type ClientProposal, type Entity, type Environment, type SelectionContext, type Transform, createId, entityContentOf } from "@buildparty/protocol";
 import { type GeneratedTerrain, type Heightfield, heightAt, isInsideTerrain, raycastTerrain } from "@buildparty/simulation";
 import { pc, Resources } from "./pc";
@@ -801,6 +802,7 @@ class WorldViewImpl {
     const camV: Vec3 = [camPos.x, camPos.y, camPos.z];
     this.entities?.tick(dt, camV, this.opts.players.entityStates?.(performance.now()) ?? null, ms);
     this.instances?.update(camV);
+    setFlowTime(this.app.graphicsDevice, performance.now() / 1000);
     this.sky?.update(camPos, dt, ms);
     this.sea?.update(this.time, ms);
     this.lake?.update(this.time, ms);

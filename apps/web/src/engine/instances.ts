@@ -52,6 +52,10 @@ interface Tile {
   /** One render entity per LOD level. */
   levels: pc.Entity[];
   lod: number;
+  /** Beyond the batch's cull distance: every level disabled. */
+  culled: boolean;
+  /** Horizontal half-diagonal of the tile's instances (m), for distance culling. */
+  reach: number;
   centre: Vec3;
   vbs: pc.VertexBuffer[];
 }
@@ -108,12 +112,21 @@ export class InstanceView {
     return h;
   }
 
-  /** Per frame: pick each tile's LOD by distance from the camera (10% hysteresis). */
+  /** Per frame: pick each tile's LOD by distance from the camera (10% hysteresis); cull far small things. */
   update(camPos: Vec3): void {
     for (const b of this.batches.values()) {
+      const cull = b.batch.cullDistance ?? null;
       for (const t of b.tiles) {
-        if (t.levels.length < 2) continue;
         const d = Math.hypot(t.centre[0] - camPos[0], t.centre[2] - camPos[2]);
+        if (cull !== null) {
+          const far = d - t.reach > cull * (t.culled ? 0.95 : 1.05);
+          if (far !== t.culled) {
+            t.culled = far;
+            for (let i = 0; i < t.levels.length; i++) (t.levels[i] as pc.Entity).enabled = !far && i === t.lod;
+          }
+          if (far) continue;
+        }
+        if (t.levels.length < 2) continue;
         let want = 0;
         for (let i = 0; i < t.levels.length - 1; i++) {
           const base = INSTANCE_LOD_DISTANCES[i] ?? 300;
@@ -158,6 +171,7 @@ export class InstanceView {
       bounds: batch.bounds,
       material: batch.material,
       tags: [],
+      instancePrototype: true,
     });
     if (this.disposed || this.batches.get(batch.batchId) !== rec || rec.token !== token) return;
     if (resolved.kind !== "mesh") {
@@ -175,9 +189,10 @@ export class InstanceView {
     // Bucket instances into tiles.
     const buckets = new Map<string, number[]>();
     const count = batch.matrices.length / 16;
+    const tile = batch.tileSize ?? TILE;
     for (let i = 0; i < count; i++) {
       const x = batch.matrices[i * 16 + 12] as number, z = batch.matrices[i * 16 + 14] as number;
-      const k = `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
+      const k = `${Math.floor(x / tile)},${Math.floor(z / tile)}`;
       let arr = buckets.get(k);
       if (!arr) buckets.set(k, (arr = []));
       arr.push(i);
@@ -186,6 +201,7 @@ export class InstanceView {
     const b = batch.bounds;
     const r = Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
     const tints = batch.tints;
+    const tintsF = batch.tintsF;
     for (const idx of buckets.values()) {
       const data = new Float32Array(idx.length * 16);
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -193,7 +209,7 @@ export class InstanceView {
         data.set(batch.matrices.subarray(i * 16, i * 16 + 16), k * 16);
         // Tint (linearised: it multiplies the decoded vertex colour) in the w slots.
         for (let c = 0; c < 3; c++) {
-          const v = tints ? (tints[i * 3 + c] as number) / 255 : 1;
+          const v = tintsF ? (tintsF[i * 3 + c] as number) : tints ? (tints[i * 3 + c] as number) / 255 : 1;
           data[k * 16 + c * 4 + 3] = Math.pow(v, 2.2);
         }
         const sx = Math.hypot(batch.matrices[i * 16] as number, batch.matrices[i * 16 + 1] as number, batch.matrices[i * 16 + 2] as number);
@@ -224,7 +240,8 @@ export class InstanceView {
         return entity;
       });
       const centre: Vec3 = [((lo[0] as number) + (hi[0] as number)) / 2, ((lo[1] as number) + (hi[1] as number)) / 2, ((lo[2] as number) + (hi[2] as number)) / 2];
-      rec.tiles.push({ levels, lod: 0, centre, vbs });
+      const reach = Math.hypot((hi[0] as number) - (lo[0] as number), (hi[2] as number) - (lo[2] as number)) / 2;
+      rec.tiles.push({ levels, lod: 0, culled: false, reach, centre, vbs });
     }
   }
 
@@ -260,6 +277,7 @@ export class InstanceView {
     const o = new pc.Vec3(), d = new pc.Vec3(), lo = new pc.Vec3(), ld = new pc.Vec3();
     const inv = new pc.Mat4(), fwd = new pc.Mat4();
     for (const rec of this.batches.values()) {
+      if (rec.batch.pickable === false) continue;
       const n = rec.batch.matrices.length / 16;
       for (let i = 0; i < n; i++) {
         const tx = rec.batch.matrices[i * 16 + 12] as number, tz = rec.batch.matrices[i * 16 + 14] as number;

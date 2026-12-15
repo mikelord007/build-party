@@ -15,6 +15,8 @@ export interface PreviewItem {
   matrix: Readonly<Mat>;
   /** RGB multiplier (instance tint). */
   tint?: readonly number[];
+  /** Ground-plane stand-in: receives the projected shadow and casts none (preview staging only). */
+  receiver?: boolean;
 }
 
 export interface PreviewCamera {
@@ -37,6 +39,8 @@ export interface PreviewOptions {
   shadow?: boolean;
   outline?: boolean;
   supersample?: number;
+  /** Alpha-blend materials with `opacity` < 1 (back to front) instead of drawing them opaque. Default off. */
+  translucency?: boolean;
 }
 
 export interface PreviewImage {
@@ -54,6 +58,7 @@ const DEFAULT_OPTS: Required<Omit<PreviewOptions, "background">> & { background:
   shadow: true,
   outline: true,
   supersample: 2,
+  translucency: false,
 };
 
 function srgbToLin(c: number): number {
@@ -86,7 +91,7 @@ export function renderPreview(items: readonly PreviewItem[], camera: PreviewCame
   const gndC = hexToRgb(o.groundColour).map(srgbToLin);
 
   // Transform all vertices once; collect bounds in view space.
-  type Tri = { p: [V3, V3, V3]; c: V3 };
+  type Tri = { p: [V3, V3, V3]; c: V3; a: number; recv: boolean };
   const tris: Tri[] = [];
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, groundY = Infinity;
   const world: V3[] = [];
@@ -97,6 +102,7 @@ export function renderPreview(items: readonly PreviewItem[], camera: PreviewCame
       const mat = m.materials[g.material]!;
       const base = hexToRgb(mat.colour);
       const emiss = mat.emissive ? Math.min(1, mat.emissive.intensity / 1.5) : 0;
+      const alpha = o.translucency && mat.opacity !== undefined ? Math.max(0, Math.min(1, mat.opacity)) : 1;
       for (let i = g.indexStart; i < g.indexStart + g.indexCount; i += 3) {
         const pts: V3[] = [];
         for (let k = 0; k < 3; k++) {
@@ -123,7 +129,7 @@ export function renderPreview(items: readonly PreviewItem[], camera: PreviewCame
           const l = amb + sunC[k]! * ndl * 0.95;
           lit[k] = col[k]! * (l * (1 - emiss) + 1.15 * emiss);
         }
-        tris.push({ p: pts as [V3, V3, V3], c: lit });
+        tris.push({ p: pts as [V3, V3, V3], c: lit, a: alpha, recv: it.receiver === true });
       }
     }
   }
@@ -193,6 +199,7 @@ export function renderPreview(items: readonly PreviewItem[], camera: PreviewCame
 
   if (o.shadow) {
     for (const t of tris) {
+      if (t.recv || t.a < 0.5) continue;
       const q = t.p.map((p) => {
         const d = p[1] - groundY;
         return toScreen([p[0] + shadowDir[0] * d, groundY, p[2] + shadowDir[2] * d]);
@@ -200,20 +207,42 @@ export function renderPreview(items: readonly PreviewItem[], camera: PreviewCame
       raster(q[0]!, q[1]!, q[2]!, (i) => (shadow[i] = 1));
     }
   }
+  const recvPix = new Uint8Array(w * h);
+  const blended: { s: [V3, V3, V3]; t: Tri; z: number }[] = [];
   for (const t of tris) {
     const s = t.p.map(toScreen) as [V3, V3, V3];
     // back-face cull: screen-space winding (y down) — CCW in world appears CW on screen
     const area = (s[1][0] - s[0][0]) * (s[2][1] - s[0][1]) - (s[1][1] - s[0][1]) * (s[2][0] - s[0][0]);
     if (area >= 0) continue;
+    if (t.a < 1) {
+      blended.push({ s, t, z: (s[0][2] + s[1][2] + s[2][2]) / 3 });
+      continue;
+    }
     raster(s[0], s[1], s[2], (i, z) => {
       if (z > depth[i]!) {
         depth[i] = z;
         covered[i] = 1;
+        recvPix[i] = t.recv ? 1 : 0;
         colour[i * 3] = t.c[0];
         colour[i * 3 + 1] = t.c[1];
         colour[i * 3 + 2] = t.c[2];
       }
     });
+  }
+  // Translucent overlay (premultiplied, linear), composited back to front over the opaque image.
+  const over = blended.length ? new Float32Array(w * h * 4) : null;
+  if (over) {
+    blended.sort((p, q) => p.z - q.z);
+    for (const { s, t } of blended) {
+      raster(s[0], s[1], s[2], (i, z) => {
+        if (z <= depth[i]!) return;
+        const a = t.a;
+        over[i * 4] = t.c[0] * a + over[i * 4]! * (1 - a);
+        over[i * 4 + 1] = t.c[1] * a + over[i * 4 + 1]! * (1 - a);
+        over[i * 4 + 2] = t.c[2] * a + over[i * 4 + 2]! * (1 - a);
+        over[i * 4 + 3] = a + over[i * 4 + 3]! * (1 - a);
+      });
+    }
   }
 
   // Compose (supersampled) then downsample.
@@ -234,7 +263,12 @@ export function renderPreview(items: readonly PreviewItem[], camera: PreviewCame
             cr = linToSrgb(colour[i * 3]!);
             cg = linToSrgb(colour[i * 3 + 1]!);
             cb = linToSrgb(colour[i * 3 + 2]!);
-            if (o.outline) {
+            if (recvPix[i] && shadow[i]) {
+              cr = cr * 0.62 + shadowTint[0] * 0.38 * 0.6;
+              cg = cg * 0.62 + shadowTint[1] * 0.38 * 0.6;
+              cb = cb * 0.62 + shadowTint[2] * 0.38 * 0.6;
+            }
+            if (o.outline && !recvPix[i]) {
               const edge = [i - 1, i + 1, i - w, i + w].some((j) => j >= 0 && j < w * h && (!covered[j] || Math.abs(depth[j]! - depth[i]!) > (maxX - minX) * 0.04));
               if (edge) {
                 cr = cr * 0.55 + outline[0] * 0.45;
@@ -255,6 +289,20 @@ export function renderPreview(items: readonly PreviewItem[], camera: PreviewCame
           } else {
             cr = cg = cb = 0;
             ca = shadow[i] ? 0.35 : 0;
+          }
+          if (over && over[i * 4 + 3]! > 0) {
+            const oa = over[i * 4 + 3]!;
+            if (ca === 0) {
+              // translucent over a transparent background
+              cr = linToSrgb(over[i * 4]! / oa);
+              cg = linToSrgb(over[i * 4 + 1]! / oa);
+              cb = linToSrgb(over[i * 4 + 2]! / oa);
+              ca = oa;
+            } else {
+              cr = linToSrgb(over[i * 4]! + srgbToLin(cr) * (1 - oa));
+              cg = linToSrgb(over[i * 4 + 1]! + srgbToLin(cg) * (1 - oa));
+              cb = linToSrgb(over[i * 4 + 2]! + srgbToLin(cb) * (1 - oa));
+            }
           }
           r += cr * ca;
           g += cg * ca;

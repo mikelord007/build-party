@@ -12,9 +12,12 @@ import { bridgeRecipe, castleRecipe, gateRecipe, towerRecipe, wallRecipe } from 
 import { houseRecipe, villagePropRecipe, villageRecipe } from "./village.js";
 import { plantRecipe, rockRecipe, scatterRecipe } from "./vegetation.js";
 import { pathRecipe, raceTrackRecipe } from "./track.js";
-import { obstacleRecipe, farmRecipe, rideRecipe, floatingIslandRecipe, spawnPadRecipe, questPropRecipe } from "./play.js";
+import { obstacleRecipe, farmRecipe, rideRecipe, spawnPadRecipe, questPropRecipe } from "./play.js";
 import { LIBRARY_RECIPES } from "../library/recipes.js";
 import { shapesRecipe } from "./shapes.js";
+import { decorRecipe } from "./decor.js";
+import { waterfallRecipe } from "./water.js";
+import { floatingIslandRecipe } from "./island.js";
 
 export const RECIPE_DEFINITIONS: readonly RecipeDefinition[] = [
   castleRecipe,
@@ -37,6 +40,8 @@ export const RECIPE_DEFINITIONS: readonly RecipeDefinition[] = [
   spawnPadRecipe,
   questPropRecipe,
   shapesRecipe,
+  decorRecipe,
+  waterfallRecipe,
   ...LIBRARY_RECIPES,
 ] as unknown as RecipeDefinition[];
 

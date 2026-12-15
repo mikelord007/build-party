@@ -16,6 +16,7 @@ import { apply, mul, rotationX, rotationY, rotationZ, scaling, translation, type
 import { bevelBox, boxC, cylinder, extrude, lathe, sphere, torus } from "../mesh/primitives.js";
 import type { MaterialDef, V2, V3 } from "../mesh/types.js";
 import { ProcgenError } from "../errors.js";
+import { cos as dcos, hypot as dhypot, sin as dsin } from "../util/dmath.js";
 import { defineRecipe, HexColour } from "./define.js";
 import type { AssetSpec } from "./types.js";
 
@@ -132,11 +133,11 @@ function primitive(b: MeshBuilder, kind: ShapeKind, s: readonly number[]): void 
       const prof: V2[] = [];
       for (let i = 0; i <= k; i++) {
         const a = (Math.PI / 2) * (i / k);
-        prof.push([i === 0 ? 0 : Math.sin(a), -sy / 2 + r * (1 - Math.cos(a))]);
+        prof.push([i === 0 ? 0 : dsin(a), -sy / 2 + r * (1 - dcos(a))]);
       }
       for (let i = k; i >= 0; i--) {
         const a = (Math.PI / 2) * (i / k);
-        prof.push([i === 0 ? 0 : Math.sin(a), sy / 2 - r * (1 - Math.cos(a))]);
+        prof.push([i === 0 ? 0 : dsin(a), sy / 2 - r * (1 - dcos(a))]);
       }
       const clean = prof.filter((q, i) => i === 0 || Math.abs(q[1] - prof[i - 1]![1]) > 1e-6 || Math.abs(q[0] - prof[i - 1]![0]) > 1e-6);
       b.with(() => {

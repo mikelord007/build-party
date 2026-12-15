@@ -12,8 +12,9 @@ import type { AgentProviderBundle } from "../src/ai/factory.js";
 import { FixtureProvider } from "../src/ai/fixture.js";
 import { AgentError, type AgentProvider, type AgentTurnRequest, type AgentTurnResult, emptyUsage } from "../src/ai/provider.js";
 import { checkAnthropicRequestBudget, lintPortableSchema, toAnthropicSchema } from "../src/ai/schema.js";
-import { FALLBACK_PLANNER, decideWorldPieces, worldPieces, worldTemplateKind } from "../src/orchestrator/world-created.js";
-import { WorldPlanDraft, closest } from "../src/orchestrator/world-plan.js";
+import { RECIPE_KINDS } from "@buildparty/procgen";
+import { FALLBACK_PLANNER, FALLBACK_WORLD_BUDGET, decideWorldPieces, orderPiecesForQueue, worldPieces, worldTemplateKind } from "../src/orchestrator/world-created.js";
+import { WORLD_PIECE_TOOLS, WORLD_PLANNER_SYSTEM, WorldPlanDraft, closest, planWorldWithModel, recipeAcceptsParam, worldCreateMaxUsd, worldPlanCallBoundUsd, worldPlanModel } from "../src/orchestrator/world-plan.js";
 import { WorldView } from "../src/orchestrator/world-view.js";
 
 const EXAMPLES = [
@@ -62,7 +63,10 @@ class FakeModel implements AgentProvider {
   readonly id = "anthropic" as const;
   readonly model = "claude-opus-5-5";
   readonly requests: Array<AgentTurnRequest<unknown>> = [];
-  constructor(private readonly answer: (prompt: string) => unknown) {}
+  constructor(
+    private readonly answer: (prompt: string) => unknown,
+    private readonly tokens = { inputTokens: 1000, outputTokens: 500 },
+  ) {}
   async run<P>(req: AgentTurnRequest<P>): Promise<AgentTurnResult<P>> {
     this.requests.push(req as AgentTurnRequest<unknown>);
     const raw = this.answer(req.messages.at(-1)!.text);
@@ -70,7 +74,7 @@ class FakeModel implements AgentProvider {
     // Like the real adapters: the final output is validated with the request's Zod schema.
     const parsed = req.output.schema.safeParse(raw);
     if (!parsed.success) throw new AgentError("output_invalid", "anthropic", "final output failed schema validation");
-    return { provider: "anthropic", model: this.model, output: parsed.data, toolCalls: [], usage: { ...emptyUsage(), inputTokens: 1000, outputTokens: 500, requests: 1 }, requestIds: ["req_fake"], stopReason: "end_turn", iterations: 1, latencyMs: 5, firstTokenMs: 1, transcript: [] };
+    return { provider: "anthropic", model: this.model, output: parsed.data, toolCalls: [], usage: { ...emptyUsage(), ...this.tokens, requests: 1 }, requestIds: ["req_fake"], stopReason: "end_turn", iterations: 1, latencyMs: 5, firstTokenMs: 1, transcript: [] };
   }
 }
 
@@ -264,5 +268,135 @@ describe("template worlds (fixture mode)", () => {
     // Underwater / sci-fi themes reach the environment piece.
     const reefEnv = JSON.parse(worldPieces("Coral reef under the sea", view)[0]!.plan.steps[0]!.argsJson).changes;
     expect(reefEnv).toEqual(expect.arrayContaining([{ field: "theme", value: "underwater" }]));
+  });
+});
+
+describe("richer world plans (Opus, up to 12 pieces, composeShapes / area decorate, features, per-world cap)", () => {
+  const argsOf = (d: { pieces: Array<{ plan: { steps: Array<{ tool: string; argsJson: string }> } }> }) => d.pieces.flatMap((p) => p.plan.steps).map((st) => ({ tool: st.tool, a: JSON.parse(st.argsJson) as Record<string, any> }));
+  const fi = (d: Parameters<typeof argsOf>[0]) => argsOf(d).filter((x) => x.tool === "generateStructure" && x.a.kind === "floating-island");
+  const hasWaterfallRecipe = RECIPE_KINDS.includes("waterfall");
+
+  it("world planning uses the planning model (Opus by default), effort low unless WORLD_PLAN_EFFORT / WORLD_PLAN_MODEL say otherwise", () => {
+    const models = { planningModel: "claude-opus-5-5", fastModel: "claude-sonnet-5-5", planningEffort: "high" } as never;
+    expect(worldPlanModel(models, "tiny idea", {})).toMatchObject({ role: "planning", model: "claude-opus-5-5", effort: "low" });
+    expect(worldPlanModel(models, "x", { WORLD_PLAN_EFFORT: "medium", WORLD_PLAN_MODEL: "claude-fable-1" })).toMatchObject({ model: "claude-fable-1", effort: "medium" });
+    expect(WORLD_PIECE_TOOLS).toEqual(expect.arrayContaining(["composeShapes", "decorate"]));
+    expect(WORLD_PLANNER_SYSTEM).toContain("floating-island");
+    expect(worldCreateMaxUsd({})).toBe(1);
+    expect(worldCreateMaxUsd({ WORLD_CREATE_MAX_USD: "0.4" })).toBe(0.4);
+    expect(worldCreateMaxUsd({ WORLD_CREATE_MAX_USD: "nope" })).toBe(1);
+    // One Opus planning call is bounded well under the default per-world cap, so a retry fits.
+    const b = worldPlanCallBoundUsd("anthropic", "claude-opus-5-5", 8000);
+    expect(b).toBeGreaterThan(0.2);
+    expect(b * 2).toBeLessThan(1);
+  });
+
+  it("accepts up to 12 pieces with composeShapes landmarks and area decorate; whole-island decorate is dropped", async () => {
+    const shapes = { name: "Lighthouse", parts: Array.from({ length: 12 }, (_, i) => ({ shape: "cylinder", size: [3, 1, 3], at: [0, 0.5 + i, 0], color: i % 2 ? "#C8323C" : "#F4F1EA" })), place: { at: "landmark:beach0" } };
+    const model = new FakeModel((p) => {
+      const plan = fakeModelPlan(p) as { pieces: unknown[] };
+      const extra = Array.from({ length: 6 }, (_, i) => ({ name: `stall-${i}`, publicLabel: `Market stall ${i}`, produces: [`stall-${i}`], costCategory: "cheap", steps: [step("stall", "placePrefab", { prefab: "market-stall", params: {}, place: { at: "landmark:villageSite", relation: "near", distance: 8 + i * 4 } })] }));
+      plan.pieces.push(
+        { name: "lighthouse", publicLabel: "Raising a lighthouse", produces: ["lighthouse"], costCategory: "cheap", steps: [step("lighthouse", "composeShapes", shapes)] },
+        { name: "pines", publicLabel: "Pine forest on the hill", produces: ["pines"], costCategory: "cheap", steps: [step("pines", "decorate", { around: "landmark:hilltop", radius: 45, as: "forest", species: ["pine", "Tall Pine"] })] },
+        { name: "everywhere", publicLabel: "Trees everywhere", produces: ["everywhere"], costCategory: "cheap", steps: [step("all", "decorate", { mode: "fill", density: "lush" })] },
+        ...extra,
+      );
+      return plan;
+    });
+    const d = await decide(model, EXAMPLES[0]!);
+    expect(d.meta.source).toBe("model");
+    const names = d.pieces.map((p) => p.name);
+    expect(names).toContain("lighthouse");
+    expect(names).toContain("pines");
+    expect(names).not.toContain("everywhere");
+    expect(names.filter((n) => n !== "environment" && n !== "terrain" && n !== "game").length).toBe(11); // 12 drafted (the maximum), the whole-island decorate dropped
+    const pines = argsOf(d).find((x) => x.tool === "decorate")!.a;
+    expect(pines.species).toEqual(["pine", "tall-pine"]);
+  });
+
+  it("floating island + waterfall: box-modelled versions become the real recipes, and the island floats", async () => {
+    const model = new FakeModel((p) => {
+      const plan = fakeModelPlan(p) as { pieces: unknown[] };
+      plan.pieces.push(
+        { name: "island", publicLabel: "Floating island", produces: ["island"], costCategory: "cheap", steps: [step("slab", "composeShapes", { name: "Floating island", parts: [{ shape: "box", size: [16, 2, 16], color: "#4CAF50" }], place: { at: "landmark:hilltop" } })] },
+        { name: "falls", publicLabel: "Pouring the waterfall", produces: ["falls"], costCategory: "cheap", steps: [step("falls", "composeShapes", { name: "Waterfall", parts: [{ shape: "box", size: [3, 10, 0.2], color: "#4FC3F7" }], place: { at: "landmark:hilltop" } })] },
+      );
+      return plan;
+    });
+    const d = await decide(model, "floating island with waterfall");
+    expect(d.meta.source).toBe("model");
+    expect(argsOf(d).some((x) => x.tool === "composeShapes" && /island|waterfall/i.test(String(x.a.name)))).toBe(false);
+    const islands = fi(d);
+    expect(islands.length).toBe(1);
+    expect(islands[0]!.a).toMatchObject({ levelGround: false, params: { waterfall: true } });
+    if (recipeAcceptsParam("floating-island", "altitude", 18)) expect(islands[0]!.a.params.altitude).toBeGreaterThanOrEqual(14);
+    expect(argsOf(d).some((x) => x.a.kind === "waterfall")).toBe(hasWaterfallRecipe);
+  });
+
+  it("a plan that forgets the floating island gets one added", async () => {
+    const d = await decide(new FakeModel(fakeModelPlan), "a castle on a floating island in the sky");
+    expect(d.meta.source).toBe("model");
+    expect(fi(d).length).toBe(1);
+    expect(d.pieces.map((p) => p.name)).toContain("sky-island");
+  });
+
+  it("fixture / template path: 'floating island with waterfall' builds the real recipes", () => {
+    const ps = worldPieces("floating island with waterfall", view);
+    expect(worldTemplateKind("floating island with waterfall")).toBe("composed");
+    const d = { pieces: ps };
+    expect(fi(d).length).toBe(1);
+    expect(fi(d)[0]!.a).toMatchObject({ levelGround: false, params: { waterfall: true } });
+    expect(argsOf(d).some((x) => x.a.kind === "waterfall")).toBe(hasWaterfallRecipe);
+    expect(argsOf(d).some((x) => x.tool === "composeShapes")).toBe(false);
+    // Hand-made templates get it too.
+    expect(fi({ pieces: worldPieces("A knight's castle next to a sky island", view) }).length).toBe(1);
+  });
+
+  it("per-world cap: the retry is skipped when it would exceed WORLD_CREATE_MAX_USD; fallback says so", async () => {
+    const bad = (p: string) => {
+      const plan = fakeModelPlan(p) as { pieces: Array<{ steps: Array<{ argsJson: string }> }> };
+      for (const pc of plan.pieces) for (const st of pc.steps) st.argsJson = JSON.stringify({ prefab: "zeppelin", kind: "zeppelin", place: { at: "landmark:spawn" } });
+      return plan;
+    };
+    // First call reports ~$0.20 of Opus output; cap 0.5 leaves no room for a worst-case retry.
+    const model = new FakeModel(bad, { inputTokens: 1000, outputTokens: 10_000 });
+    const r = await planWorldWithModel({ ai: bundle(model), prompt: EXAMPLES[3]!, view, maxUsd: 0.5 });
+    expect(model.requests).toHaveLength(1);
+    expect(r.ok).toBe(false);
+    expect(r.ok ? null : r.budget).toBe(true);
+    // A cap below one call: no call at all, labelled template.
+    const none = new FakeModel(fakeModelPlan);
+    process.env["WORLD_CREATE_MAX_USD"] = "0.05";
+    try {
+      const d = await decide(none, EXAMPLES[0]!);
+      expect(none.requests).toHaveLength(0);
+      expect(d.provider).toEqual({ name: "template" });
+      expect(d.fallbackReason).toBe(FALLBACK_WORLD_BUDGET);
+    } finally {
+      delete process.env["WORLD_CREATE_MAX_USD"];
+    }
+  });
+
+  it("lenient argsJson (double-encoded, trailing commas); steps that need a dropped step are dropped too", async () => {
+    const model = new FakeModel((p) => {
+      const plan = fakeModelPlan(p) as { pieces: Array<{ steps: Array<{ argsJson: string }> }> };
+      plan.pieces[0]!.steps[0]!.argsJson = JSON.stringify(plan.pieces[0]!.steps[0]!.argsJson); // double-encoded castle
+      (plan.pieces as unknown[]).push({ name: "chests", publicLabel: "Hiding chests", produces: ["chests"], costCategory: "cheap", steps: [step("c", "placePrefab", { prefab: "treasure-chest", places: [{ at: "landmark:beach0" }, { at: "landmark:forest0" }] })] });
+      (plan.pieces as unknown[]).push({ name: "shrine", publicLabel: "Flight shrine", produces: ["shrine"], costCategory: "cheap", steps: [step("sh", "zeppelinate", { name: "Shrine" }), step("fly", "attachBehaviour", { template: "grantFlight", target: "step:sh", args: [] }, ["sh"])] });
+      (plan.pieces[2]!.steps[0] as { argsJson: string }).argsJson = plan.pieces[2]!.steps[0]!.argsJson.replace(/}$/, ",}");
+      return plan;
+    });
+    const d = await decide(model, EXAMPLES[0]!);
+    expect(d.meta.source).toBe("model");
+    expect(d.pieces.map((p) => p.name)).toEqual(expect.arrayContaining(["castle", "forest", "chests"]));
+    expect(d.pieces.map((p) => p.name)).not.toContain("shrine");
+  });
+
+  it("pieces are queued producers-first so a waiter never holds the owner's lease before its producer", () => {
+    const pc = (name: string, produces: string[], waitFor: string | null) => ({ name, publicLabel: name, plan: { reply: "", intent: "build", costCategory: "cheap", clarification: null, affectedEntityIds: [], produces, steps: [{ id: "s", tool: "placePrefab", label: "x", argsJson: "{}", dependsOn: [], waitFor }], successConditions: [], preview: false } }) as never;
+    const order = orderPiecesForQueue([pc("game", [], "flag"), pc("palms", ["palms"], "ships"), pc("flag", ["flag"], null), pc("ships", ["ships"], null)]).map((p: { name: string }) => p.name);
+    expect(order.indexOf("flag")).toBeLessThan(order.indexOf("game"));
+    expect(order.indexOf("ships")).toBeLessThan(order.indexOf("palms"));
   });
 });

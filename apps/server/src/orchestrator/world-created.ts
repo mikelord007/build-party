@@ -10,7 +10,7 @@
  *   Home examples keep hand-made templates, other settings / game modes get a composed world.
  */
 import { createId, type SelectionContext } from "@buildparty/protocol";
-import type { Theme } from "@buildparty/procgen";
+import { BIOME_KITS, biomeFor, type Theme } from "@buildparty/procgen";
 import type { ServerConfig } from "../config/config.js";
 import type { Db } from "../db/db.js";
 import { recordUsage } from "../db/repos/usage.js";
@@ -24,7 +24,7 @@ import { validatePlan } from "./orchestrator.js";
 import type { Plan, PlanStep } from "./plan.js";
 import { addThreadMessage, type PlanMeta } from "./store.js";
 import { createAgentJob, spendCapCrossed } from "./submit.js";
-import { applyTheme, environmentChanges, planWorldWithModel, worldPlanModel, type WorldPiece, type WorldPlan } from "./world-plan.js";
+import { applyTheme, environmentChanges, featureRequests, featureWorldPieces, planWorldWithModel, worldCreateMaxUsd, worldPlanCallBoundUsd, worldPlanContext, worldPlanModel, type WorldPiece, type WorldPlan } from "./world-plan.js";
 import { WorldView } from "./world-view.js";
 
 export type { WorldPiece } from "./world-plan.js";
@@ -240,6 +240,10 @@ const MODE_RES: Array<[string, RegExp]> = [
 export function promptFeatures(prompt: string): PromptFeatures {
   const p = prompt.toLowerCase();
   const settings = new Set(SETTING_RES.filter(([, re]) => re.test(p)).map(([k]) => k));
+  // Floating / sky islands and waterfalls (keyword rules shared with the model path, world-plan.ts).
+  const feat = featureRequests(p);
+  if (feat.floatingIsland) settings.add("floatingIsland");
+  if (feat.waterfall) settings.add("waterfall");
   const modes = new Set(MODE_RES.filter(([, re]) => re.test(p)).map(([k]) => k));
   if (/\bfarm\b/.test(p) && /\bharvest/.test(p)) modes.add("harvest");
   if (settings.has("farm")) modes.add("harvest");
@@ -278,6 +282,21 @@ export function earlySkyPiece(prompt: string): WorldPiece {
   const f = promptFeatures(prompt);
   const p = envPiece(keywordEnvironment(f), f.theme);
   return { ...p, name: "sky" };
+}
+
+/**
+ * The scenery piece: the biome-aware decoration layer (trees, bushes, flowers, rocks, small
+ * landmarks) from the prompt's keywords, started at once (no model call, about a second). Builds
+ * that land later clear what is under them.
+ */
+/** `WORLD_SCENERY=0` turns the automatic scenery piece off (tests, operators); on by default. */
+export const sceneryEnabled = () => process.env["WORLD_SCENERY"] !== "0";
+
+export function sceneryPiece(prompt: string | null): WorldPiece {
+  const biome = biomeFor(prompt ?? "");
+  const label = BIOME_KITS[biome].label.toLowerCase();
+  const what = `Growing ${label} scenery`;
+  return { name: "scenery", publicLabel: what, plan: piece(`${what}: trees, plants and rocks.`, "build", ["scenery"], [s("scenery", "decorate", `${what}: trees, plants and rocks`, { mode: "fill", biome, density: "normal" })], "cheap") };
 }
 
 /** setEnvironment changes of a piece (for de-duplicating the early sky against the plan's). */
@@ -403,6 +422,9 @@ function composedPieces(p: string, view: WorldView): WorldPiece[] {
     add("windmill", "Raising a windmill", ["windmill"], [s("windmill", "placePrefab", "Raising a windmill", { prefab: "windmill", params: {}, place: { at, relation: "near", distance: 22 }, name: "Windmill" })]);
   }
 
+  // --- features: real floating-island / waterfall recipes, never boxes --------------------------------
+  for (const fp of featureWorldPieces(p, view, theme)) if (!out.some((x) => x.name === fp.name)) out.push(fp);
+
   // --- settings ---------------------------------------------------------------------------------
   if (f.settings.has("scifi")) {
     add("rocket", "Landing a spaceship", ["rocket"], [s("rocket", "placePrefab", "Landing a spaceship", { prefab: "spaceship", params: {}, place: { at: site("landmark:hilltop", "landmark:villageSite") }, name: "Spaceship" })]);
@@ -446,7 +468,34 @@ export function worldPieces(prompt: string, view: WorldView): WorldPiece[] {
   const p = prompt.toLowerCase();
   const kind = worldTemplateKind(p);
   const out = kind === "pirate" ? piratePieces(p, view) : kind === "snowRace" ? snowRacePieces(p, view) : kind === "dragon" ? dragonPieces(p, view) : kind === "composed" ? composedPieces(p, view) : castlePieces(p, view);
+  // Hand-made templates too get the idea's floating island / waterfall ("a castle on a floating island").
+  const theme: Theme = kind === "pirate" ? "tropical" : kind === "snowRace" ? "winter" : kind === "composed" ? promptFeatures(p).theme : "medieval";
+  for (const fp of featureWorldPieces(p, view, theme)) if (!out.some((x) => x.name === fp.name)) out.push(fp);
   return out.filter((x) => validatePlan(x.plan, "owner").length === 0);
+}
+
+/**
+ * Order pieces so every piece that produces a tag is submitted before the pieces that waitFor it.
+ * The job queue leases one owner's jobs in one world one at a time, in creation order (store.ts
+ * claimAgentJob), so a waiter submitted before its producer would hold the lease until its deadline.
+ */
+export function orderPiecesForQueue(pieces: WorldPiece[]): WorldPiece[] {
+  const byTag = new Map<string, WorldPiece>();
+  for (const pc of pieces) for (const t of pc.plan.produces) if (!byTag.has(t)) byTag.set(t, pc);
+  const out: WorldPiece[] = [];
+  const state = new Map<WorldPiece, "visiting" | "done">();
+  const visit = (pc: WorldPiece) => {
+    if (state.get(pc)) return; // done, or a cycle (left in place)
+    state.set(pc, "visiting");
+    for (const st of pc.plan.steps) {
+      const dep = st.waitFor ? byTag.get(st.waitFor) : undefined;
+      if (dep && dep !== pc) visit(dep);
+    }
+    state.set(pc, "done");
+    out.push(pc);
+  };
+  for (const pc of pieces) visit(pc);
+  return out;
 }
 
 export function defaultSelection(revision: number): SelectionContext {
@@ -459,8 +508,7 @@ const emptyMeta = (): PlanMeta => ({ source: "template", provider: "template", m
 export const FALLBACK_PLANNER = "The AI planner had a problem, so this world was built from a template.";
 export const FALLBACK_BUDGET = "Today's AI budget is used up, so this world was built from a template.";
 
-/** Rough upper bound of one world-planning call (USD), checked against the daily caps first. */
-const WORLD_PLAN_COST_USD = 0.25;
+export const FALLBACK_WORLD_BUDGET = "This world's AI planning budget was reached, so it was built from a template.";
 
 export interface WorldPiecesDecision {
   pieces: WorldPiece[];
@@ -478,16 +526,34 @@ export async function decideWorldPieces(a: { db: Db; config: ServerConfig; logge
   const ai = a.orchestrator.o.ai;
   const template = (fallbackReason: string | null): WorldPiecesDecision => ({ pieces: worldPieces(a.prompt, a.view), meta: { ...emptyMeta(), ...(fallbackReason ? { fallbackReason } : {}) }, provider: { name: "template" }, fallbackReason });
   if ("error" in ai || ai.provider.id === "fixture") return template(null);
-  const over = await spendCapCrossed(a.db, a.config, { userId: a.world.ownerId, addUsd: WORLD_PLAN_COST_USD }).catch(() => null);
+  try {
+    return await decideWithModel(a, ai, template);
+  } catch (err) {
+    // Never fail a world because of planning code: log and build the template.
+    a.logger.warn("world planning threw; using the template", { err, worldId: a.world.worldId });
+    return template(FALLBACK_PLANNER);
+  }
+}
+
+async function decideWithModel(
+  a: Parameters<typeof decideWorldPieces>[0],
+  ai: Exclude<AgentOrchestrator["o"]["ai"], { error: unknown }>,
+  template: (fallbackReason: string | null) => WorldPiecesDecision,
+): Promise<WorldPiecesDecision> {
+  // Daily caps first, with a realistic upper bound of one planning call for the chosen model.
+  const mp = worldPlanModel(ai.models, a.prompt);
+  const callUsd = worldPlanCallBoundUsd(ai.provider.id, mp.model ?? ai.provider.model ?? null, worldPlanContext(a.view).length, a.prompt.length + 60);
+  const over = await spendCapCrossed(a.db, a.config, { userId: a.world.ownerId, addUsd: callUsd }).catch(() => null);
   if (over) return template(FALLBACK_BUDGET);
-  const r = await planWorldWithModel({ ai, prompt: a.prompt, view: a.view });
+  // Per-world cap (WORLD_CREATE_MAX_USD, default 1.00) on the estimated cost of planning + any retry.
+  const r = await planWorldWithModel({ ai, prompt: a.prompt, view: a.view, maxUsd: worldCreateMaxUsd() });
   if (r.turn) {
     const u = r.turn.usage;
     await recordUsage(a.db, { jobId: `wplan_${a.world.worldId}`.slice(0, 64), category: "ai:world-plan", userId: a.world.ownerId, worldId: a.world.worldId, provider: r.turn.provider, inputTokens: u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens, outputTokens: u.outputTokens, estimatedCostMicros: estimateCostMicros(r.turn.provider, r.turn.model, u) }).catch((err) => a.logger.warn("world plan usage not recorded", { err, worldId: a.world.worldId }));
   }
   if (!r.ok) {
     a.logger.warn("world planning failed; using the template", { worldId: a.world.worldId, reason: r.reason, errors: r.errors.slice(0, 5) });
-    return template(FALLBACK_PLANNER);
+    return template(r.budget ? FALLBACK_WORLD_BUDGET : FALLBACK_PLANNER);
   }
   const t = r.turn;
   if (r.notes.length) a.logger.info("world plan repaired", { worldId: a.world.worldId, notes: r.notes.slice(0, 8) });
@@ -510,7 +576,41 @@ export async function decideWorldPieces(a: { db: Db; config: ServerConfig; logge
 
 export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logger; services: () => WorldServices; orchestrator: AgentOrchestrator }): WorldCreatedHook {
   return async (world, prompt, onStep) => {
-    if (!prompt || !prompt.trim()) return;
+    if (!prompt || !prompt.trim()) {
+      // A plain starter island still gets its scenery (an empty world stays empty).
+      if (!world.startEmpty && sceneryEnabled()) {
+        let pc: WorldPiece;
+        try {
+          pc = sceneryPiece(null);
+        } catch (err) {
+          a.logger.warn("scenery piece not started", { err, worldId: world.worldId });
+          return;
+        }
+        await createAgentJob(a.db, {
+          jobId: createId("job"),
+          creatorId: world.ownerId,
+          worldId: world.worldId,
+          branchId: world.branchId,
+          baseRevision: world.revision,
+          prompt: "World setup: scenery",
+          selection: defaultSelection(world.revision),
+          costCategory: pc.plan.costCategory,
+          provider: { name: "template" },
+          kind: "world_piece",
+          groupId: `grp_world_${world.worldId}`.slice(0, 64),
+          options: { piece: pc.name, theme: "", role: "owner" },
+          idempotencyKey: `world-${world.worldId}-${pc.name}`,
+          publicLabel: pc.publicLabel,
+          plan: pc.plan,
+          planMeta: emptyMeta(),
+          produces: pc.plan.produces,
+          thread: false,
+          deadlineSec: a.config.quotas.jobDeadlineSec,
+        }).catch((err) => a.logger.warn("scenery piece not started", { err, worldId: world.worldId }));
+        a.orchestrator.kick();
+      }
+      return;
+    }
     if (a.orchestrator.aiError && a.config.hosted) {
       a.logger.warn("world created from a prompt but the AI provider is not configured", { worldId: world.worldId });
       return;
@@ -564,15 +664,30 @@ export function worldCreatedHook(a: { db: Db; config: ServerConfig; logger: Logg
         a.orchestrator.kick();
       } else early = null;
     }
+    // Scenery straight away (keyword biome, no model): the island fills while the plan is drawn up.
+    let scenery: WorldPiece | null = null;
+    // Decoration is optional: any failure here is logged and the world is built without it.
+    if (!world.startEmpty && sceneryEnabled()) {
+      try {
+        scenery = sceneryPiece(prompt);
+        if (validatePlan(scenery.plan, "owner").length === 0) {
+          await create(scenery, { provider: { name: "template" }, meta: { ...emptyMeta(), source: "template" } });
+          a.orchestrator.kick();
+        } else scenery = null;
+      } catch (err) {
+        a.logger.warn("scenery piece not started", { err, worldId: world.worldId });
+        scenery = null;
+      }
+    }
     onStep?.({ key: "wake", label: "Agents waking up", status: "done", ms: Date.now() - t0, detail: early ? "Setting the sky while the plan is drawn up." : null });
-    if (modelPlans) onStep?.({ key: "plan", label: "Planning your world", status: "pending", ms: null, detail: worldPlanModel(ai.models, prompt).role === "fast" ? "Fast planner" : "Full planner (long idea)" });
+    if (modelPlans) onStep?.({ key: "plan", label: "Planning your world", status: "pending", ms: null, detail: "Full planner" });
     const d = await decideWorldPieces({ db: a.db, config: a.config, logger: a.logger, orchestrator: a.orchestrator, world, prompt, view });
     const earlyEnv = early ? envChangesOf(early) : null;
     // The plan's own environment piece runs after the early sky only when it changes something.
-    const pieces = d.pieces.filter((pc) => !(earlyEnv && pc.name === "environment" && envChangesOf(pc) === earlyEnv));
-    for (const pc of pieces) await create(pc, d);
+    const pieces = d.pieces.filter((pc) => !(earlyEnv && pc.name === "environment" && envChangesOf(pc) === earlyEnv) && !(scenery && pc.name === "scenery"));
+    for (const pc of orderPiecesForQueue(pieces)) await create(pc, d);
     const how = d.provider.name === "template" ? (d.fallbackReason ? ` ${d.fallbackReason}` : " [Template: a built-in plan, not an AI model.]") : "";
-    const all = [...(early ? [early] : []), ...pieces];
+    const all = [...(early ? [early] : []), ...(scenery ? [scenery] : []), ...pieces];
     await addThreadMessage(a.db, { worldId: world.worldId, branchId: world.branchId, ownerId: world.ownerId, authorKind: "agent", body: `Building your world in ${all.length} pieces: ${all.map((x) => x.name).join(", ")}. Each piece appears as it's ready, and any piece can be retried on its own.${how}`, jobId: null });
     a.orchestrator.kick();
   };

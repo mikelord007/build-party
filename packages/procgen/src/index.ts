@@ -28,7 +28,6 @@ export {
   obstacleRecipe,
   farmRecipe,
   rideRecipe,
-  floatingIslandRecipe,
   spawnPadRecipe,
   questPropRecipe,
   OBSTACLE_VARIANTS,
@@ -38,11 +37,14 @@ export {
   ObstacleParams,
   FarmParams,
   RideParams,
-  FloatingIslandParams,
   SpawnPadParams,
   QuestPropParams,
 } from "./recipes/play.js";
 export { shapesRecipe, buildShapes, shapesBounds, partCorners, partMatrix, ShapePart, ShapesParams, SHAPE_KINDS, SHAPE_MATERIALS, SHAPES_LIMITS, type ShapeKind, type ShapeMaterial } from "./recipes/shapes.js";
+export { decorRecipe, decorMesh, DECOR_SPECIES, DECOR_INFO, DecorParams, DecorSpeciesSchema, type DecorSpecies, type DecorSpeciesInfo, type DecorCategory } from "./recipes/decor.js";
+export * from "./decor/index.js";
+export { floatingIslandRecipe, FloatingIslandParams } from "./recipes/island.js";
+export { waterfallRecipe, drawFall, fallReach, waterMats, WaterfallParams, WATERFALL_FLOWS, WATERFALL_BASES, type WaterfallFlow, type WaterfallBase, type FallOptions } from "./recipes/water.js";
 export { groundSampler, ribbonMesh, ribbonEdges, type Ground, type RibbonOptions } from "./recipes/ribbon.js";
 
 // Export

@@ -4,6 +4,8 @@
  * which swallowed racers on the race-track deck), and nothing while the GLB downloads.
  */
 import { describe, expect, it } from "vitest";
+// Source import: the test needs the scenery model builder, which the web bundle never ships.
+import { decorModel } from "../../../../packages/procgen/src/decor/model";
 import { ProcgenMeshProvider, RecipeStore } from "./procgenMeshes";
 import type { MeshProvider, MeshRequest } from "./sources";
 
@@ -37,12 +39,28 @@ describe("part-tree GLBs", () => {
     expect(p.keyFor(root)).not.toBe(p.keyFor(kerbs));
   });
 
-  it("instancing batches are not part trees", async () => {
+  it("instancing batch entities draw nothing themselves; the instanced renderer gets typed meshes", async () => {
     const store = new RecipeStore();
-    store.registerModel("sha256:m2", new ArrayBuffer(8));
-    const r = await new ProcgenMeshProvider(store, fallback).resolve(batch);
-    expect(r).toMatchObject({ kind: "glb", cacheKey: "model:sha256:m2" });
-    expect((r as { tree?: boolean }).tree).toBeUndefined();
+    const glb = decorModel("pine", "medieval").glb;
+    store.registerModel("sha256:m2", glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength) as ArrayBuffer);
+    const p = new ProcgenMeshProvider(store, fallback);
+    // The batch entity itself: nothing (never the lone prototype at the origin, never a placeholder).
+    expect((await p.resolve(batch)).kind).toBe("none");
+    expect(p.keyFor(batch)).toMatch(/^none:instanced:/);
+    // The instanced renderer's prototype request: typed meshes with LOD levels.
+    const r = await p.resolve({ ...batch, instancePrototype: true });
+    expect(r.kind).toBe("mesh");
+    if (r.kind !== "mesh") return;
+    expect(r.data.parts.length).toBeGreaterThan(0);
+    expect(r.data.parts[0]!.colors?.length).toBe((r.data.parts[0]!.positions.length / 3) * 4);
+    expect(r.data.bounds.max[1]).toBeGreaterThan(1);
+  });
+
+  it("a model-backed entity whose model has not arrived draws nothing (no placeholder slab)", async () => {
+    const p = new ProcgenMeshProvider(new RecipeStore(), fallback);
+    const generated = { ...base, entityId: "ent_g", name: "Statue", assets: { model: "sha256:m7" } } as unknown as MeshRequest;
+    expect(p.keyFor(generated)).toBe("model-pending:sha256:m7");
+    expect((await p.resolve(generated)).kind).toBe("none");
   });
 
   it("a re-themed model counts as pending until its bytes arrive", () => {
