@@ -68,7 +68,7 @@ const Split: React.FC<{ swapAt: number; samOutAt: number; voB: number }> = ({ sw
         style={{ left: fl.left.x + 40, top: fl.left.y + 110 }}
       />
       <PromptHighlight
-        kicker="Sam asks"
+        kicker="Manu's friend asks"
         text="Plant a forest behind the village."
         keyWords="forest"
         dot={PLAYERS.sam.color}

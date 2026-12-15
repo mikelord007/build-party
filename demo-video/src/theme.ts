@@ -61,5 +61,5 @@ export type PlayerId = "manu" | "sam";
 export const PLAYERS: Record<PlayerId, { name: string; color: string; on: string; shape: "circle" | "triangle" }> = {
   // Defaults from the game's player-colour slots. Override if the recorded avatars differ.
   manu: { name: "Manu", color: "#F04C12", on: C.dusk900, shape: "circle" },
-  sam: { name: "Sam", color: "#FBC82A", on: C.dusk900, shape: "triangle" },
+  sam: { name: "Manu's friend", color: "#FBC82A", on: C.dusk900, shape: "triangle" },
 };

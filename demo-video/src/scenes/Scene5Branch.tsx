@@ -50,7 +50,7 @@ const SplitPart: React.FC<{ samLineAt: number }> = ({ samLineAt }) => {
         <PaneTab text={LABELS.fork} fill={C.teal} inAt={-30} />
         <PlayerChip player="manu" inAt={samLineAt + 6} scale={0.8} style={{ left: 24, top: 40 }} />
       </Pane>
-      <PaneSub box={SPLIT_LEFT} text="Sam's screen" />
+      <PaneSub box={SPLIT_LEFT} text="Manu's friend's screen" />
       <PaneSub box={SPLIT_RIGHT} text="Manu's screen" />
     </>
   );

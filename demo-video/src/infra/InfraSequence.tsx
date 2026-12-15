@@ -584,7 +584,7 @@ export const InfraSequence: React.FC<InfraProps> = ({ durationInFrames, vo }) =>
         <>
           <InfraKicker text="Under the world" frame={f} inAt={A.kicker} outAt={A.kicker + 68} />
           <TechLabel kicker="AI agent 01" title="Manu's agent" anchors={[P([PED_M[0] - 30, 277])]} plate={[236, P([0, 277])[1]]} frame={f} inAt={B.agentL} outAt={B.isolated - 6} />
-          <TechLabel kicker="AI agent 02" title="Sam's agent" anchors={[P([PED_S[0] + 30, 277])]} plate={[1684, P([0, 277])[1]]} frame={f} inAt={B.agentL + 6} outAt={B.isolated - 4} />
+          <TechLabel kicker="AI agent 02" title="Friend's agent" anchors={[P([PED_S[0] + 30, 277])]} plate={[1684, P([0, 277])[1]]} frame={f} inAt={B.agentL + 6} outAt={B.isolated - 4} />
           <TechLabel
             title="Isolated execution"
             anchors={[]}

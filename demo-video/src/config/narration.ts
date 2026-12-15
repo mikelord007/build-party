@@ -30,9 +30,9 @@ export const NARRATION: VoLine[] = [
   { id: "vo-02b", scene: "s2", atSec: 2.3, estSec: 4.4, text: "You and your friends build a game from inside it. We start with one sentence." },
   { id: "vo-02c", scene: "s2", atSec: 9.0, estSec: 3.6, text: "Claude plans the island in pieces, so you can watch it take shape." },
   // Scene 3: multiplayer creation
-  { id: "vo-03a", scene: "s3", atSec: 0.2, estSec: 3.4, text: "My friend Sam joins with a link. We each get a personal AI agent." },
+  { id: "vo-03a", scene: "s3", atSec: 0.2, estSec: 3.4, text: "My friend joins with a link. We each get a personal AI agent." },
   { id: "vo-03b", scene: "s3", atSec: 4.8, estSec: 3.2, text: "I point at this hill and say, build a castle here.", italic: ["build", "a", "castle", "here."] },
-  { id: "vo-03c", scene: "s3", atSec: 9.6, estSec: 3.6, text: "While my agent works, Sam asks for a forest behind the village." },
+  { id: "vo-03c", scene: "s3", atSec: 9.6, estSec: 3.6, text: "While my agent works, my friend asks for a forest behind the village." },
   { id: "vo-03e", scene: "s3", atSec: 19.9, estSec: 5.2, text: "I asked for two options. Each one builds in its own Archil sandbox fork, held aside until I pick one." },
   // vo-03d "Now we can see both." dropped: Scene 3 now ends mid-build and Scene 4 pulls back from the split.
   // Scene 4: Archil infrastructure (fact-checked against the codebase)

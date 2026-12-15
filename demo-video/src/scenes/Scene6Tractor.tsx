@@ -41,7 +41,7 @@ const SplitPart: React.FC<{ equalAt: number; mergeAt: number; appearAt: number }
         <PaneTab text={LABELS.fork} fill={C.teal} inAt={-30} outAt={mergeAt - 8} />
         <PlayerChip player="manu" inAt={-30} outAt={mergeAt - 8} scale={0.8} style={{ left: 24, top: 40 }} />
       </Pane>
-      <PaneSub box={left} text="Sam's screen" opacity={1 - merging} />
+      <PaneSub box={left} text="Manu's friend's screen" opacity={1 - merging} />
       <PaneSub box={right} text="Manu's screen" opacity={1 - merging} />
       <PromptHighlight
         kicker="Manu asks"

@@ -71,6 +71,7 @@ const ClosingCard: React.FC<{ durationInFrames: number }> = ({ durationInFrames 
 
 const Inner: React.FC = () => {
   const stranger = useSegment("stranger");
+  void stranger;
   const closing = useSegment("closing");
   // Let the closing shot breathe ~18 frames before the card.
   const cardAt = closing.from + 18;
@@ -79,7 +80,6 @@ const Inner: React.FC = () => {
       <ShotSequence shot="s9_publish" />
       <ShotSequence shot="s9_gallery" />
       <ShotSequence shot="s9_stranger" />
-      <PlateLabel text={LABELS.strangerPlate} inAt={stranger.from + 6} outAt={stranger.from + stranger.durationInFrames - 8} style={{ left: 96, top: 64 }} />
       <ShotSequence shot="s9_closing" />
       <Sfx name="thud" at={closing.from} db={-6} />
       <Sequence from={cardAt} durationInFrames={closing.durationInFrames - 18} name="Closing card">
@@ -94,3 +94,6 @@ export const Scene9Close: React.FC = () => (
     <Inner />
   </SceneShell>
 );
+
+void LABELS;
+void PlateLabel;
